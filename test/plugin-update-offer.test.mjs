@@ -28,7 +28,7 @@ test('one exact owner confirmation pins the final target and every stage without
   };
   const connector={check:async()=>({state:'available',current:'0.2.23',latest:'0.2.26',automaticUpdate:false,managedBy:'user'})};
   const service=createPluginUpdates(options,join(dir,'instance.json'),{
-    host,connector,discover,launch:id=>{launches.push(id);},
+    host,connector,platform:{status:async()=>({selected:{id:'platform'},running:{id:'platform',version:'0.2.26',health:{ready:true,connected:true,identity:'bot'}}})},discover,launch:id=>{launches.push(id);},
   });
   const offer=await service.perform(route,{action:'check'},'检查更新');
   assert.equal(offer.target,finalVersion);

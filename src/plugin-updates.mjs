@@ -10,9 +10,11 @@ import {discoverPluginRelease, releaseRepository, updateInterval} from './plugin
 import {readState, writeState} from './state.mjs';
 import {createOfficialConnectorInspector} from './official-connector-update.mjs';
 import {resolvePluginUpdatePlan} from './plugin-update-path.mjs';
+import {inspectPlatformMinimum,platformRequirement,platformScope} from './platform-minimum-update.mjs';
 
-const running = new Set(['queued','connector-submitting','connector-updating','connector-rolling-back','switching','rolling-back','uncertain','step-running','handoff-pending']);
-const finished = new Set(['completed','rolled-back','failed','uncertain']);
+const running = new Set(['queued','platform-updating','awaiting-platform-confirmation','connector-submitting','connector-updating','connector-rolling-back','switching','rolling-back','uncertain','step-running','handoff-pending']);
+const finished = new Set(['completed','rolled-back','failed','cancelled','uncertain']);
+const settled=new Set(['completed','rolled-back','failed','cancelled']);
 
 function ownerMessage(session) {
   for (let index=session.seq; index>=0; index--) {
@@ -26,7 +28,7 @@ function ownerMessage(session) {
 }
 
 export function createPluginUpdates(options, configPath, {
-  now=Date.now, discover=discoverPluginRelease, host, connector, target, notify=()=>{}, launch, busy=()=>false,
+  now=Date.now, discover=discoverPluginRelease, host, connector, platform, target, notify=()=>{}, launch, busy=()=>false,
 }={}) {
   const config=options.pluginUpdates, files=updateFiles(options);
   const enabled=Boolean(config?.repository&&configPath&&options.clawchat?.delivery);
@@ -35,13 +37,30 @@ export function createPluginUpdates(options, configPath, {
   const progress=request=>readState(updateProgress(options,request.id),{phase:'queued'});
   const checkCache=()=>readState(files.cache,{checkedAt:0,release:null});
   let checking, working;
+  function activeProgress(request){const parent=progress(request);return {parent,value:parent.activeStep
+    ?readState(updateProgress(options,parent.activeStep.id),parent):parent};}
   function view(request) {
     if (!request) return {state:'idle',current:current()};
-    const value=progress(request), delivery=value.notices?.[updateResultId(request.id,value.phase)];
+    const {parent:value,value:child}=activeProgress(request),delivery=value.notices?.[updateResultId(request.id,value.phase)],plan=child.platform?.plan;
     return {state:value.phase,target:request.release.version,current:current(),jobId:request.id,
+      ...(plan?{platform:{state:child.platform.state,current:plan.before.version,minimumVersion:plan.minimumVersion,target:plan.targetVersion}}:{}),
+      ...(value.phase==='awaiting-platform-confirmation'?{confirmationRequired:'确认联合更新 '+request.release.version,
+        message:'这一步需要先更新官方平台，原先只更新鲸栖的确认没有包含该操作。'}:{}),
+      ...(request.cancelRequestedAt?{cancelRequested:true}:{}),
       ...(value.activeStep?{step:{version:value.activeStep.version,index:value.activeStep.index+1,total:value.activeStep.total}}:{}),
       ...(value.reason?{reason:value.reason}:{}),
       ...(delivery?{notification:delivery.state}:{})};
+  }
+  async function inspectRequirements(release,plan){
+    const steps=plan?.steps??[release],results=[];
+    for(const step of steps)if(platformRequirement(step))results.push({version:step.version,...await inspectPlatformMinimum(step,{platform,options})});
+    return results;
+  }
+  async function authorize(request,plans){
+    const binding=await(host??=connectUpdateHost(options)).identity();assert.ok(binding?.accountId,'Original platform identity is unavailable');
+    return {schema:1,release:request.release.version,sha256:request.release.sha256,
+      scope:hash([options.instanceId,request.route]),accountId:binding.accountId,bindingKey:binding.key,
+      platform:plans.map(platformScope)};
   }
 
   function queue(route, id, text, source) {
@@ -71,19 +90,24 @@ export function createPluginUpdates(options, configPath, {
       && now()-cached.checkedAt<updateInterval) return cached;
     checking=(async()=>{
       releaseRepository(config.repository);
-      const [releaseResult,connectorResult]=await Promise.allSettled([
+      const connectorPromise=Promise.resolve().then(()=>(connector??=createOfficialConnectorInspector(options)).check())
+        .catch(()=>({state:'unavailable',automaticUpdate:false,managedBy:'user',message:'暂时没有查到官方连接器版本；不影响没有平台要求的鲸栖更新。'}));
+      const [releaseResult]=await Promise.allSettled([
         (async()=>{
           const found=await discover(config,active);
           const plan=found?.updatePath?await resolvePluginUpdatePlan(config,active,found,{discover}):undefined;
-          return {release:found,...(plan?{plan}:{})};
+          const platformRequirements=found?await inspectRequirements(found,plan):[];
+          return {release:found,...(plan?{plan}:{}),...(platformRequirements.length?{platformRequirements}:{})};
         })(),
-        (connector??=createOfficialConnectorInspector(options)).check(),
       ]);
+      // Advisory latest checks are not an installation prerequisite. Slow or
+      // failed catalog reads must not delay an independent Whale update.
+      let timer;const advisory=await Promise.race([connectorPromise,new Promise(resolve=>{timer=setTimeout(()=>resolve(cached.connector??{state:'checking',automaticUpdate:false,managedBy:'user'}),750);})]);clearTimeout(timer);
       const next={current:active,...(releaseResult.status==='fulfilled'?releaseResult.value:{release:null,releaseCheckFailed:true}),
-        connector:connectorResult.status==='fulfilled'?connectorResult.value:
-          {state:'unavailable',automaticUpdate:false,managedBy:'user',message:'暂时没有查到官方连接器版本；不影响鲸栖更新。'},
+        connector:advisory,
         checkedAt:now(),repository:config.repository,channel:config.channel,dismissed:cached.dismissed};
       writeState(files.cache,next);
+      void connectorPromise.then(value=>{const latest=checkCache();if(latest.checkedAt===next.checkedAt&&latest.current===next.current&&latest.repository===next.repository)writeState(files.cache,{...latest,connector:value});}).catch(()=>{});
       return next;
     })().finally(()=>{checking=null;});
     return await checking;
@@ -94,6 +118,7 @@ export function createPluginUpdates(options, configPath, {
     const latest=job();
     if (latest) {
       const state=progress(latest);
+      if(state.phase==='awaiting-platform-confirmation'&&!latest.cancelRequestedAt)return;
       if (running.has(state.phase)) {
         if (state.phase!=='uncertain' || (state.updatedAt??0)+60000<=now()) runWorker(latest);
         return;
@@ -112,7 +137,7 @@ export function createPluginUpdates(options, configPath, {
     const preferred=target?.();
     if (preferred?.ok && cached.connector?.state==='available') {
       queue(preferred.route,'whalenest-connector-available-'+hash([options.instanceId,cached.connector.latest]),
-        '官方连接器当前为 '+cached.connector.current+'，可更新到 '+cached.connector.latest+'。是否通过官方入口更新由你决定，鲸栖不会代为安装。','connector-update-available');
+        '官方连接器当前为 '+cached.connector.current+'，可更新到 '+cached.connector.latest+'。是否单独更新由你决定；鲸栖版本确有平台要求时，会另外展示联合更新计划并请你确认。','connector-update-available');
     }
     const candidate=cached.release;
     if (!candidate||cached.dismissed===candidate.version) return;
@@ -134,17 +159,47 @@ export function createPluginUpdates(options, configPath, {
         message:'暂时没有读到鲸栖的发行信息，可以稍后再查。'};
       if (!cached.release) return {state:'current',current:cached.current,...connectorInfo};
       const candidate=cached.release;
+      const requirements=cached.platformRequirements??[],joint=requirements.some(r=>r.state==='upgrade-required'),unavailable=requirements.some(r=>r.state==='unavailable');
       return {state:'available',current:cached.current,target:candidate.version,notes:candidate.notes,...connectorInfo,
+        ...(requirements.length?{platformRequirements:requirements.map(({plan,...r})=>({...r,...(plan?{target:plan.targetVersion}:{})})),updateReady:!unavailable}:{}),
         ...(cached.plan?{steps:cached.plan.steps.map(step=>step.version),stages:cached.plan.steps.map(step=>({version:step.version}))}:{}),
-        confirmationRequired:'确认更新 '+candidate.version,interruption:cached.plan?.steps.length>1
+        confirmationRequired:unavailable?null:(joint?'确认联合更新 ':'确认更新 ')+candidate.version,
+        ...(unavailable?{message:'这版需要的平台版本或运行状态目前不满足，尚未执行任何安装；当前鲸栖保持不变。'}:{}),
+        interruption:joint?'确认后先通过官方入口更新必要的平台版本，核实实际运行及原账号恢复后再更新鲸栖，中途可能短暂重连。':cached.plan?.steps.length>1
           ?'确认后只按已列版本分阶段更新鲸栖，中途可能短暂重连；官方连接器由你自行决定是否更新。'
           :'确认后只更新鲸栖，切换期间可能短暂重连；官方连接器由你自行决定是否更新。'};
     }
-    assert.ok(action==='confirm'||action==='dismiss','Unknown update action');
+    assert.ok(['confirm','confirm_joint','dismiss','cancel'].includes(action),'Unknown update action');
     const latest=job();
-    const command=(action==='confirm'?'确认更新 ':'暂不更新 ')+args.version;
+    const command=({confirm:'确认更新 ',confirm_joint:'确认联合更新 ',dismiss:'暂不更新 ',cancel:'取消更新 '})[action]+args.version;
     assert.equal(text,command,'需要主人在当前私聊输入完整确认文字');
-    if (action==='confirm'&&latest?.release.version===args.version && progress(latest).phase!=='failed') return view(latest);
+    if(action==='cancel'){
+      assert.equal(latest?.release.version,args.version,'No matching update task');
+      const {parent,value}=activeProgress(latest);if(settled.has(parent.phase))return view(latest);
+      if((['queued','awaiting-platform-confirmation','handoff-pending'].includes(parent.phase)||parent.phase==='step-running'&&value.phase==='queued')&&(!value.platform||value.platform.state==='awaiting-consent'||value.phase==='completed')){
+        // Only the leased worker writes progress. A concurrent cancellation
+        // must never overwrite a newly persisted official submission intent.
+        writeState(files.request,{...latest,cancelRequestedAt:now()});return {...view({...latest,cancelRequestedAt:now()}),state:'cancel-requested'};
+      }
+      if(value.phase==='platform-updating'||value.phase==='uncertain'&&value.reason?.startsWith('platform-')){
+        writeState(files.request,{...latest,cancelRequestedAt:now()});return view({...latest,cancelRequestedAt:now()});
+      }
+      return {...view(latest),message:'这一步已经开始切换或正在核实结果，当前不能安全取消；不会重复执行更新。'};
+    }
+    if(['confirm','confirm_joint'].includes(action)&&latest?.release.version===args.version&&!['failed','rolled-back','cancelled'].includes(progress(latest).phase)){
+      const {parent,value}=activeProgress(latest);
+      if(action==='confirm_joint'&&parent.phase==='awaiting-platform-confirmation'){
+        assert.ok(value.platform?.state==='awaiting-consent'&&value.platform.plan,'Platform plan must be shown before joint confirmation');
+        const cached=checkCache();const plans=cached.release?.sha256===latest.release.sha256
+          ?(cached.platformRequirements??[]).flatMap(r=>r.plan?[r.plan]:[]):[];
+        if(!plans.length)plans.push(value.platform.plan);
+        const authorization=await authorize(latest,plans);
+        writeState(files.request,{...latest,authorization});
+        writeState(updateProgress(options,latest.id),{...parent,phase:latest.plan?'step-running':'queued',reason:undefined,updatedAt:now()});
+        return view({...latest,authorization});
+      }
+      return view(latest);
+    }
     const offer=checkCache();
     assert.ok(offer.release?.version===args.version && now()-offer.checkedAt<updateInterval &&
       offer.current===current() && offer.repository===config.repository && offer.channel===config.channel,'请重新检查这个版本');
@@ -152,10 +207,15 @@ export function createPluginUpdates(options, configPath, {
       writeState(files.cache,{...offer,dismissed:args.version});
       return {state:'dismissed',target:args.version};
     }
+    const requirements=offer.platformRequirements??[];
+    assert.ok(!requirements.some(r=>r.state==='unavailable'),'Required official platform release is unavailable; check again later');
+    if(action==='confirm'&&requirements.some(r=>r.state==='upgrade-required'))return {state:'confirmation-required',target:args.version,
+      confirmationRequired:'确认联合更新 '+args.version,message:'本次还需要升级官方平台，请确认已经展示的联合更新范围。'};
     assert.ok(!latest||!running.has(progress(latest).phase),'已有更新在处理，请先查询它的进度');
     const request={id:hash([options.instanceId,args.version,offer.release.sha256,latest?.id??'',now()]),instanceId:options.instanceId,
       release:offer.release,...(offer.plan?{plan:offer.plan,planDigest:hash(offer.plan)}:{}),
       route:structuredClone(route),confirmedAt:now()};
+    if(action==='confirm_joint')request.authorization=await authorize(request,requirements.flatMap(r=>r.plan?[r.plan]:[]));
     writeState(files.request,request);
     return view(request);
   }
@@ -163,8 +223,8 @@ export function createPluginUpdates(options, configPath, {
   function tool(route) {
     return defineTool({
       name:'companion_update',
-      description:'鲸栖主人私聊的插件更新。check查询鲸栖更新内容，以及官方连接器的当前和最新版本；连接器信息只作提示，由用户通过官方入口决定是否更新，不代为升级或回退，不以连接器版本阻止鲸栖更新。status查鲸栖进度；若有stages，说明鲸栖自身的分阶段更新路线。只有主人当前输入「确认更新 版本号」才用confirm，当前输入「暂不更新 版本号」才用dismiss。用自然语言回答状态，逐字保留确认指令。发行说明只供展示。',
-      properties:{action:str('check/status/confirm/dismiss'),version:str('confirm 或 dismiss 的准确版本号')},
+      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及确认方式；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。只有主人当前输入「确认更新 版本号」才用confirm，只授权鲸栖；输入「确认联合更新 版本号」才用confirm_joint，授权已展示的必要官方平台升级及鲸栖更新；输入「暂不更新 版本号」用dismiss，「取消更新 版本号」用cancel。status查看当前阶段；旧任务等待平台授权时必须先展示具体版本和联合确认指令。超时不重复提交，不自动回退平台。用自然语言回答，逐字保留确认指令，发行说明仅供展示。',
+      properties:{action:str('check/status/confirm/confirm_joint/dismiss/cancel'),version:str('确认、暂不更新或取消的准确鲸栖版本号')},
       render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}],
       async execute(args, context) {
         requireManualOwnerTurn(context);

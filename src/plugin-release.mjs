@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {wantsUnstable} from '../vendor/aurabot/src/core/update.js';
 
 export const pluginId = 'whalenest.runtime.deepseek-harness';
@@ -7,12 +8,16 @@ export const updateTarget = 'linux-x64';
 export const updateProtocol = 1;
 export const updateCompatibility = {
   dataSchema: 1,
+  updaterFeatures:['platform-minimum-v1'],
 };
-// Historical metadata is still parsed below, but new releases do not declare a
-// connector version prerequisite or an automatic upgrade target.
-export const updatePrerequisites = undefined;
-export const updateInterval = 6 * 3600_000;
 const versionPattern = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*))?$/;
+// Publisher defaults only. Admission always uses the target release's own
+// authenticated metadata, never a minimum inherited from this installation.
+const publicationPolicy=JSON.parse(readFileSync(new URL('./assets/update-requirements.json',import.meta.url),'utf8'));
+assert.equal(publicationPolicy.schema,1);
+export const updatePrerequisites = validateUpdatePrerequisites(publicationPolicy.prerequisites??undefined);
+export const updateBootstrap = publicationPolicy.bootstrap??undefined;
+export const updateInterval = 6 * 3600_000;
 const digestPattern = /^sha256:([a-f0-9]{64})$/;
 const metadataName = 'distribution.json';
 
@@ -47,12 +52,13 @@ export function validateUpdatePrerequisites(value) {
   assert.ok(Object.keys(connector).every(key=>['minimumVersion','upgradeVersion','officialOnly'].includes(key)),
     'Unsupported official connector requirement');
   const numeric=/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
-  for (const version of [connector.minimumVersion,connector.upgradeVersion]) {
+  for (const version of [connector.minimumVersion,connector.upgradeVersion??connector.minimumVersion]) {
     assert.ok(typeof version==='string' && version.length<60 && numeric.test(version),'Invalid official integration version');
   }
-  assert.ok(comparePluginVersions(connector.upgradeVersion,connector.minimumVersion)>=0,'Connector upgrade target is below the minimum');
+  const normalized={...connector,upgradeVersion:connector.upgradeVersion??connector.minimumVersion};
+  assert.ok(comparePluginVersions(normalized.upgradeVersion,normalized.minimumVersion)>=0,'Connector upgrade target is below the minimum');
   if (connector.officialOnly!==undefined) assert.equal(typeof connector.officialOnly,'boolean');
-  return structuredClone(value);
+  return {clawchatIntegration:normalized};
 }
 
 export function verifyUpdateCompatibility(actual, required) {

@@ -167,3 +167,12 @@ test('an explicit stable channel never installs a prerelease bridge',async()=>{
   const config={repository,channel:'stable'},final=await f.discover(config,base,{tag:'v'+end});
   await assert.rejects(resolvePluginUpdatePlan(config,base,final,{discover:f.discover}),/release channel/);
 });
+
+test('a release declaring a minimum-update bootstrap must pin a helper with that capability',async()=>{
+ const fields={updateProtocol,compatibility:{dataSchema:1,minimumUpdateBootstrap:reference(first)},prerequisites:{clawchatIntegration:{minimumVersion:'0.2.27'}}};
+ const missing=fixture([[target,fields]]);await assert.rejects(resolvePluginUpdatePlan(missing.config,current,await missing.final(),{discover:missing.discover}),/pinned updater/);
+ const unsupported=fixture([[first,{updateProtocol}],[target,{...fields,updatePath:path([first])}]]);
+ await assert.rejects(resolvePluginUpdatePlan(unsupported.config,current,await unsupported.final(),{discover:unsupported.discover}),/does not support platform/);
+ const supported=fixture([[first,{updateProtocol,compatibility:{dataSchema:1,updaterFeatures:['platform-minimum-v1']}}],[target,{...fields,updatePath:path([first])}]]);
+ assert.deepEqual((await resolvePluginUpdatePlan(supported.config,current,await supported.final(),{discover:supported.discover})).steps.map(r=>r.version),[first,target]);
+});

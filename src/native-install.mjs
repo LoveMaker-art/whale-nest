@@ -12,6 +12,7 @@ import {sdkProcesses,waitForSdkExit} from './recovery.mjs';
 import {probeRuntimeReady} from './runtime-activation.mjs';
 import {inspectPreparedRuntimeBundle} from './live-update.mjs';
 import {workspaceInstructionsSource,planWorkspaceInstructions,applyWorkspaceInstructions} from './workspace-instructions.mjs';
+import {assertPlatformMinimumSync} from './platform-minimum-update.mjs';
 const id='whalenest.runtime.deepseek-harness',read=p=>JSON.parse(readFileSync(p)),sha=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
 export const launcherFiles=programFiles();
 function rollbackBundle(selected){
@@ -26,6 +27,7 @@ function rollbackBundle(selected){
 export function inspectNativeInstall(options,bundlePath,projectRoot,{run=execFileSync}={}){
  assert.ok(isAbsolute(bundlePath)&&isAbsolute(projectRoot));
  const bundle=read(bundlePath);inspectPreparedRuntimeBundle(bundlePath,bundle.manifest.version);
+ assertPlatformMinimumSync(options,read(join(dirname(bundlePath),'distribution.json')),{run});
  const state=platformState(options,{run});assert.ok(state.available&&state.connected&&state.running===0&&state.queued===0&&!activeCall(options)&&state.ownerId===options.clawchat.route.sender&&state.conversationId===options.clawchat.route.conversation,'Original conversation must be healthy, owned and idle');
  const config=platformConfig(options,{run}),selected=installedPlugin(options,id,{run});
  assert.equal(config.agents?.[options.clawchat.route.account]?.runtime?.pluginId,id,'Update the existing Whale binding only');

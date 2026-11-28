@@ -18,6 +18,7 @@ import {pendingPlatformOperations} from '../src/platform-operations.mjs';
 import {sdkProcesses,waitForSdkExit} from '../src/recovery.mjs';
 import {inspectOfficialDeliveryCapabilities} from '../src/official-delivery-preflight.mjs';
 import {pendingOfficialDeliveries} from '../src/official-delivery.mjs';
+import {assertPlatformMinimumSync} from '../src/platform-minimum-update.mjs';
 
 const [action,instancePath,sourcePath,projectPath]=process.argv.slice(2);
 const flags=process.argv.slice(6),values={};let recovery=false,enableCall=false;
@@ -138,6 +139,8 @@ if(action==='rollback'){
   const candidate={schema:1,mode:'source-test',identity:sourceIdentity(options),target:sourceTarget(selected),
     root:resolve(sourcePath),version:manifest.version,manifestSha256:sha(bytes)};
   inspectSourceCandidate(options,selected,{record:candidate});
+  const requirementsPath=join(sourcePath,'src/assets/update-requirements.json');
+  if(existsSync(requirementsPath))assertPlatformMinimumSync(options,{prerequisites:read(requirementsPath).prerequisites??undefined});
   const stickerCatalog=inspectDefaultStickerCatalog(options);
   // The own-source Bun preload now resolves our filesystem provider entry too;
   // the signed official Core, artifact and installed package remain untouched.

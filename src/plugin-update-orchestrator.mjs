@@ -5,10 +5,14 @@ import {hash} from './routing.mjs';
 import {comparePluginVersions,updateTarget} from './plugin-release.mjs';
 import {validatePluginUpdatePlan} from './plugin-update-path.mjs';
 
-const terminal=new Set(['completed','failed','rolled-back']);
+const terminal=new Set(['completed','failed','rolled-back','cancelled']);
 const selection=entry=>({version:entry?.version,integrity:entry?.integrity,
   ...(Number.isSafeInteger(entry?.activationGeneration)?{activationGeneration:entry.activationGeneration}:{})});
 const completedSelection=entry=>({...selection(entry),target:entry?.target,source:entry?.source});
+function stepRequest(request,release,id){return {id,instanceId:request.instanceId,release,route:request.route,
+  confirmedAt:request.confirmedAt,parentId:request.id,
+  ...(request.authorization?{authorization:{...request.authorization,release:release.version,sha256:release.sha256}}:{}),
+  ...(request.cancelRequestedAt?{cancelRequestedAt:request.cancelRequestedAt}:{})};}
 
 export const plannedUpdateStepId=(parentId,index,release)=>hash([parentId,'step',index,release.version,release.sha256]);
 
@@ -43,10 +47,27 @@ export async function runPluginUpdatePlan(options,request,{
     assert.ok(Number.isSafeInteger(progress.cursor??0),'Invalid update path cursor');
     const cursor=progress.cursor??0;
     assert.ok(cursor>=0&&cursor<plan.steps.length,'Invalid update path cursor');
-    assert.ok(['queued','step-running','handoff-pending','uncertain',...terminal].includes(progress.phase),'Invalid update path phase');
+    assert.ok(['queued','step-running','handoff-pending','awaiting-platform-confirmation','uncertain',...terminal].includes(progress.phase),'Invalid update path phase');
     if(terminal.has(progress.phase))return progress;
-    const identity=await host.identity();
-    if(!identity)return save({reason:'update-path-host-unavailable'});
+    if(request.cancelRequestedAt){
+      const child=progress.activeStep&&readProgress(progress.activeStep.id);
+      if(!child||['queued','awaiting-platform-confirmation','completed'].includes(child.phase)&&(!child.platform||['awaiting-consent','done'].includes(child.platform.state)))return save({phase:'cancelled',reason:undefined});
+    }
+    let identity;try{identity=await host.identity();}catch{identity=null;}
+    if(!identity){
+      // The official platform legitimately stops Core/SDK during its update.
+      // An already admitted child may observe that one operation offline;
+      // it cannot submit a new operation or switch Whale without identity.
+      const child=progress.activeStep&&readProgress(progress.activeStep.id),release=plan.steps[cursor];
+      if(child?.platform&&['submitting','observing','done'].includes(child.platform.state)
+        &&progress.activeStep.id===plannedUpdateStepId(request.id,cursor,release)
+        &&progress.stepOwner&&await isCurrentWorker(progress.stepOwner)){
+        const observed=await runStep(stepRequest(request,release,progress.activeStep.id));
+        return save({phase:terminal.has(observed?.phase)?observed.phase:observed?.phase==='uncertain'?'uncertain':'step-running',
+          reason:observed?.reason??'platform-runtime-restoring'});
+      }
+      return save({reason:'update-path-host-unavailable'});
+    }
     const binding={key:hash({instanceId:options.instanceId,route:options.clawchat.route}),accountId:identity.accountId??null};
     if(progress.stableBinding)assert.deepEqual(binding,progress.stableBinding,'Update path binding changed');
     else {
@@ -94,8 +115,7 @@ export async function runPluginUpdatePlan(options,request,{
       ...(installedBefore?.ownedRoot?{ownedRoot:installedBefore.ownedRoot}:{}),
       ...(installedBefore?.ownedSourceRoot?{ownedSourceRoot:installedBefore.ownedSourceRoot}:{})};
     save({phase:'step-running',activeStep:active,stepOwner,reason:undefined});
-    const childRequest={id:childId,instanceId:request.instanceId,release,
-      route:request.route,confirmedAt:request.confirmedAt,parentId:request.id};
+    const childRequest=stepRequest(request,release,childId);
     const child=await runStep(childRequest);
     if(!child)return save({phase:'uncertain',reason:'update-step-result-unavailable'});
     if(child.phase==='completed') {
@@ -115,7 +135,7 @@ export async function runPluginUpdatePlan(options,request,{
     }
     if(terminal.has(child.phase))return save({phase:child.phase,version:host.installed()?.version,
       reason:child.reason??'update-step-failed',failedStep:active,connectorVersion:child.connectorVersion});
-    return save({phase:child.phase==='uncertain'?'uncertain':'step-running',reason:child.reason,
+    return save({phase:child.phase==='uncertain'?'uncertain':child.phase==='awaiting-platform-confirmation'?'awaiting-platform-confirmation':'step-running',reason:child.reason,
       connectorVersion:child.connectorVersion});
   }catch(error) {
     return save({phase:'uncertain',reason:'update-path-verification-failed',

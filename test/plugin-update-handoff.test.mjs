@@ -138,23 +138,12 @@ test('three steps use the same owner job while each child freezes its own bindin
   assert.equal(f.progress().stableBinding.key,hash({instanceId:f.options.instanceId,route:f.options.clawchat.route}));
 });
 
-test('historical connector prerequisites do not block or mutate the connector at any Whale Nest update stage',async t=>{
+test('a final minimum does not affect the compatible bridge and an already sufficient platform skips upgrade',async t=>{
   const f=await fixture(t,{finalPrerequisites:{clawchatIntegration:{minimumVersion:'0.2.24',upgradeVersion:'0.2.24',officialOnly:true}}});
-  const connectorCalls=[];
-  const connector={async inspect(){connectorCalls.push('inspect');return {
-    status:'running',selected:{id:'official-023',version:'0.2.23'},
-    running:{id:'official-023',version:'0.2.23',health:{version:'0.2.23',identity:'same-agent',ready:true,connected:true,draining:false}},
-    effective:{version:'0.2.23',custom:true},job:{id:'old-job',status:'succeeded'},
-  };},async prepare(){throw Error('A custom base cannot be silently replaced');},async upgrade(){throw Error('Unexpected official upgrade');}};
-  assert.equal((await f.run({connector})).phase,'handoff-pending');
-  assert.deepEqual(connectorCalls,[],'The connector is managed independently');
+  let reads=0;const platform={status:async()=>{reads++;return {selected:{id:'official'},running:{id:'official',version:'0.2.26',health:{ready:true,connected:true,identity:'same-agent'}}};},prepare:async()=>{throw Error('Already sufficient');},submit:async()=>{throw Error('No upgrade');}};
+  assert.equal((await f.run({platform})).phase,'handoff-pending');assert.equal(reads,0);
   f.state.workerVersion=f.steps[0].version;
-  const result=await f.run({connector});
-  assert.equal(result.phase,'completed');
-  assert.equal(f.state.installed.version,f.steps.at(-1).version);
-  assert.equal(f.calls.length,2);
-  assert.deepEqual(connectorCalls,[]);
-  assert.equal(f.child(1).phase,'completed');
+  assert.equal((await f.run({platform})).phase,'completed');assert.ok(reads>0);
 });
 
 test('a lost bridge selection ACK is reconciled once before a new worker resumes',async t=>{
@@ -357,4 +346,22 @@ test('a completed child cannot certify an externally changed selection after the
     assert.deepEqual(f.child(index).completedSelection,child.completedSelection);
     assert.ok(f.notices.every(notice=>!/已经更新到/.test(notice.text)),'An uncertain child reconciliation cannot send final success');
   });
+});
+
+test('joint authorization survives an updater handoff and the child observes its platform job while Core is offline',async t=>{
+ const f=await fixture(t,{finalPrerequisites:{clawchatIntegration:{minimumVersion:'0.2.27'}}});
+ const id=v=>v+'-'+'a'.repeat(64),native=v=>({selected:{id:id(v)},running:{id:id(v),version:v,health:{ready:true,connected:true,identity:'same-agent'}}});
+ let status=native('0.2.26'),submissions=0;
+ const scope={minimumVersion:'0.2.27',targetVersion:'0.2.27',targetId:id('0.2.27'),sha256:'a'.repeat(64)};
+ const platform={status:async()=>status,prepare:async()=>({schema:1,...scope,before:{id:id('0.2.26'),version:'0.2.26',identity:'same-agent'}}),
+ async submit(){submissions++;status.job={id:'official',target:id('0.2.27'),status:'running'};return status.job;}};
+ writeState(updateFiles(f.options).request,{...f.request,authorization:{schema:1,release:f.final.version,sha256:f.final.sha256,
+  scope:hash([f.options.instanceId,route]),accountId:'same-agent',bindingKey:f.state.identityKey,platform:[scope]}});
+ assert.equal((await f.run({platform})).phase,'handoff-pending');assert.equal(submissions,0);
+ f.state.workerVersion=f.steps[0].version;
+ assert.equal((await f.run({platform})).phase,'step-running');assert.equal(submissions,1);
+ f.state.active=false;assert.equal((await f.run({platform})).phase,'step-running');assert.equal(submissions,1);assert.equal(f.calls.length,1);
+ f.state.active=true;f.state.installed={...f.state.installed,activationGeneration:f.state.installed.activationGeneration+1};
+ status={...native('0.2.27'),job:{id:'official',target:id('0.2.27'),status:'succeeded'}};
+ assert.equal((await f.run({platform})).phase,'completed');assert.equal(f.calls.length,2);assert.equal(submissions,1);
 });

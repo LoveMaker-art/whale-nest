@@ -18,9 +18,10 @@ import {syncBootstrap} from './bootstrap-deployment.mjs';
 import {ensureRuntimeActivation,runtimeActivationTarget} from './runtime-activation.mjs';
 import {runPluginUpdatePlan,isInstalledUpdateWorker} from './plugin-update-orchestrator.mjs';
 import {workspaceInstructionsSource,planWorkspaceInstructions,applyWorkspaceInstructions} from './workspace-instructions.mjs';
+import {advancePlatformMinimum,platformRequirement} from './platform-minimum-update.mjs';
 
 const exec = promisify(execFile);
-const terminal = new Set(['completed','rolled-back','failed']);
+const terminal = new Set(['completed','rolled-back','failed','cancelled']);
 
 export function updateFiles(options) {
   const directory=join(resolve(options.dataDir),'plugin-updates');
@@ -87,6 +88,10 @@ function isRelease(entry, release) {
 }
 
 function resultText(job, progress) {
+  if(progress.phase==='cancelled')return '这次鲸栖更新已取消。'+(progress.platform?.state==='done'?'平台已经完成更新，鲸栖保留原版本。':'');
+  if(progress.reason?.startsWith('platform-'))return progress.phase==='failed'
+    ?'这次更新未完成：平台没有达到目标要求，鲸栖没有切换。可以检查更新后重新确认。'
+    :'平台升级的结果正在核实，鲸栖尚未切换；不会重复提交平台升级。';
   if (progress.phase==='completed') return '鲸栖已经更新到 '+job.release.version+'，原私聊可以继续使用。';
   if (progress.phase==='rolled-back') return '这次更新未能启用，已经切回 '+progress.version+'。可以继续在这里聊天。';
   if (progress.reason==='legacy-connector-task-manual') return '旧任务曾请求变更官方连接器，现已停止自动接续。请通过官方入口核实该操作的结果；鲸栖不会再次升级或回退连接器。';
@@ -121,7 +126,7 @@ function liveResultDelivery(loadOptions, request) {
   }};
 }
 
-async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,activate=ensureRuntimeActivation}={}, suppliedRequest, locked=false) {
+async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,activate=ensureRuntimeActivation,platform,now=Date.now}={}, suppliedRequest, locked=false) {
   const files=updateFiles(options), request=suppliedRequest??readState(files.request,null);
   if (request?.id!==id || request.instanceId!==options.instanceId) return;
   assert.ok(resolveDeliveryTarget(options,{origin:request.route}).ok,'Update requester is no longer the verified owner');
@@ -134,6 +139,18 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
   catch (error) {unlock();throw error;}
   const save=fields=>{progress={...progress,...fields,updatedAt:Date.now()};writeState(file,progress);};
   const release=request.release;
+  function cancelled() {
+    const latest=readState(files.request,null);
+    return request.cancelRequestedAt||latest?.id===(request.parentId??request.id)&&latest.cancelRequestedAt;
+  }
+  async function admitPlatform() {
+    const gate=await advancePlatformMinimum(options,request,{platform,now,cancelled,record:progress.platform,
+      save:value=>save({platform:value}),identity:()=>host.identity(),installed:()=>host.installed()});
+    if(gate.state==='ready'){save({phase:'queued',reason:undefined,platformVersion:gate.version});return true;}
+    const phase=gate.state==='awaiting-consent'?'awaiting-platform-confirmation':gate.state==='cancelled'?'cancelled'
+      :['failed','unavailable'].includes(gate.state)?'failed':gate.state==='unknown'?'uncertain':'platform-updating';
+    save({phase,reason:gate.reason??(gate.state==='awaiting-consent'?'platform-authorization-required':undefined)});return false;
+  }
   async function activateCurrent(key) {
     const installed=host.installed(),identity=await host.identity();
     if(!identity||identity.key!==progress.identity)return {state:'pending',reason:'runtime-unavailable'};
@@ -161,6 +178,24 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
       progress.reason==='legacy-connector-task-manual') {
       save({phase:'uncertain',reason:'legacy-connector-task-manual'});
       return progress;
+    }
+    if(cancelled()&&['queued','awaiting-platform-confirmation'].includes(progress.phase)&&(!progress.platform||progress.platform.state==='awaiting-consent')){
+      save({phase:'cancelled'});return progress;
+    }
+    const platformPhase=['queued','platform-updating','awaiting-platform-confirmation'].includes(progress.phase)
+      ||progress.phase==='uncertain'&&progress.reason?.startsWith('platform-');
+    if(platformPhase&&platformRequirement(release)){
+      // Authenticate the immutable target before any platform operation, and
+      // freeze our own binding/code before the official host restarts it.
+      if(!progress.platform||progress.platform.state==='awaiting-consent'){
+        const current=host.installed(),identity=await host.identity();
+        if(!progress.idleDeadlineAt)save({idleDeadlineAt:now()+900000});
+        if(!identity?.idle){if(now()>=progress.idleDeadlineAt)save({phase:'failed',reason:'platform-update-busy-timeout'});return progress;}
+        assert.deepEqual(await discover(options.pluginUpdates,current.version,{tag:release.tag}),release);
+        verifyUpdateCompatibility(await host.versions(),release.compatibility);
+        if(host.prepareInstructions)await host.prepareInstructions();
+      }
+      if(!await admitPlatform())return progress;
     }
     if (progress.phase==='uncertain') {
       const selected=host.installed(), identity=await host.identity();
@@ -200,6 +235,10 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
       if (!checked?.idle || checked.key!==identity.key) return progress;
       assert.deepEqual(selection(host.installed()),selection(current),'Selected version changed during update preparation');
       if(host.prepareInstructions)await host.prepareInstructions();
+      // The catalog and workspace reads above may take time. Recheck the
+      // actual platform immediately before committing our own switch.
+      if(platformRequirement(release)&&!await admitPlatform())return progress;
+      if(cancelled()){save({phase:'cancelled'});return progress;}
       save({phase:'switching',previous:selection(current),identity:identity.key});
       try {
         const accepted=await host.change(current.source.type==='local'?'replace':'update',{source:'github:'+release.repository+'@'+release.tag});
@@ -248,7 +287,8 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
         : {phase:'uncertain',reason:'rollback-unconfirmed'});
     }
   } catch {
-    save(progress.phase==='queued' ? {phase:'failed',reason:'preflight'}
+    save(progress.platform&&['submitting','observing','done'].includes(progress.platform.state)
+      &&['queued','platform-updating','awaiting-platform-confirmation'].includes(progress.phase)?{phase:'uncertain',reason:'platform-reconciliation'}:progress.phase==='queued' ? {phase:'failed',reason:'preflight'}
       : {phase:'uncertain',reason:'reconciliation'});
   } finally {
     try {
@@ -298,5 +338,15 @@ if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)
   const [, , configPath, id]=process.argv;
   const load=()=>readState(resolve(configPath),null);
   const options=load(), request=readState(updateFiles(options).request,null);
-  if(request?.id===id)await executePluginUpdate(options,id,{delivery:liveResultDelivery(load,request)});
+  if(request?.id===id){
+    const deadline=Date.now()+660000;
+    while(true){
+      await executePluginUpdate(load(),id,{delivery:liveResultDelivery(load,request)});
+      const current=readState(updateFiles(options).request,null);if(current?.id!==id)break;
+      const parent=readState(updateProgress(options,id),null),child=parent?.activeStep
+        ?readState(updateProgress(options,parent.activeStep.id),null):parent;
+      if(child?.phase!=='platform-updating'||Date.now()>=deadline)break;
+      await delay(2000);
+    }
+  }
 }

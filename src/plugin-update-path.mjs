@@ -87,6 +87,12 @@ export async function resolvePluginUpdatePlan(config,current,final,{discover=dis
   assert.equal(final.repository,releaseRepository(config.repository),'Unexpected final release repository');
   assert.ok(comparePluginVersions(final.version,current)>0,'Update target must be newer than the installed plugin');
   const outer=final.updatePath?.steps??[];
+  const minimumBootstrap=final.compatibility.minimumUpdateBootstrap;
+  if(minimumBootstrap){
+    assert.ok(final.prerequisites,'An updater bootstrap must belong to a declared platform requirement');
+    validateUpdatePath({schema:1,steps:[minimumBootstrap]},final.version);
+    assert.ok(outer.some(s=>s.version===minimumBootstrap.version&&s.sha256===minimumBootstrap.sha256),'Platform minimum requires its pinned updater bootstrap');
+  }
   const unstable=wantsUnstable(config.channel==='beta'?true:config.channel==='stable'?false:null,current);
   assert.ok(unstable || !final.version.includes('-'),'Update plan crosses the configured release channel');
   const steps=[];
@@ -101,6 +107,7 @@ export async function resolvePluginUpdatePlan(config,current,final,{discover=dis
     assert.equal(bridge.version,reference.version,'Unexpected bridge release version');
     assert.equal(bridge.sha256,reference.sha256,'Bridge release checksum changed');
     assert.equal(bridge.compatibility.dataSchema,final.compatibility.dataSchema,'Update bridge changes instance data schema');
+    if(minimumBootstrap?.version===bridge.version)assert.ok(bridge.compatibility.updaterFeatures?.includes('platform-minimum-v1'),'Declared bootstrap does not support platform minimums');
     assert.equal(bridge.updateProtocol,updateProtocol,'Bridge does not support update continuation');
     validateNestedPath(bridge,outer,index,current);
     steps.push(bridge);

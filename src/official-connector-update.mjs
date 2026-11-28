@@ -31,8 +31,8 @@ export function createOfficialConnectorInspector(options,{run=exec}={}) {
       const state=known?(comparePluginVersions(available,current)>0?'available':'current'):'unavailable';
       return {state,...(current?{current}:{}),...(available?{latest:available}:{}),
         automaticUpdate:false,managedBy:'user',
-        message:state==='available'?'官方连接器有新版本，是否通过官方入口更新由你决定；鲸栖不会代为更新。'
-          :state==='current'?'官方连接器版本已核对，鲸栖不会代为更新。'
+        message:state==='available'?'官方连接器有新版本，是否单独更新由你决定；目标鲸栖有必要依赖时会另请联合确认。'
+          :state==='current'?'官方连接器版本已核对；普通查版不安装，必要升级会随目标鲸栖版本另请联合确认。'
           :'暂时未能完整核对官方连接器版本；这不作为鲸栖更新的版本限制。'};
     },
   };

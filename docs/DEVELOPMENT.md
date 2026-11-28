@@ -52,7 +52,7 @@ Node.js 24 执行 `npm ci` 后，运行 `npm run build:distribution`。默认版
 npm run build:distribution -- .whale-nest/distribution linux-x64
 ```
 
-GitHub 预发行标签使用 `v` 加完整版本号。发行资产包含同版本的 Linux x64 `.connect-plugin` 和 `distribution.json`。安装前核对 SHA-256、实例数据格式、原绑定及实际接口可用性；连接器和DSH版本仅作环境信息，不作为鲸栖更新门槛。云端聊天更新对发行源的要求见[更新说明](tasks/plugin-updates.md#发行与实例配置)。
+GitHub 预发行标签使用 `v` 加完整版本号。发行资产包含同版本的 Linux x64 `.connect-plugin` 和 `distribution.json`。安装前核对 SHA-256、实例数据格式、原绑定及实际接口可用性；DSH版本不作为鲸栖更新门槛。未声明平台最低版本时，连接器版本仅作提示；声明时只核对该目标最低要求，达标即跳过升级，版本不足经明确联合确认通过官方入口先升级平台。发布配置及旧版引导步骤见[最低版本更新](technical/platform-minimum-update.md#发布配置与源码实现)。云端聊天更新对发行源的要求见[更新说明](tasks/plugin-updates.md#发行与实例配置)。
 
 ## 本地开发后进行测试机最终验收
 

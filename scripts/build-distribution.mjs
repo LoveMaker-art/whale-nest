@@ -6,7 +6,8 @@ import {createHash} from 'node:crypto';
 import {buildConnectBridge,bridgeAssets} from './build-connect.mjs';
 import {buildRuntimeBase} from './build-runtime-base.mjs';
 import {buildAurabotHost} from './build-aurabot-host.mjs';
-import {updateCompatibility,updatePrerequisites,validateUpdatePrerequisites,updateProtocol,validateUpdatePath} from '../src/plugin-release.mjs';
+import {updateCompatibility,updatePrerequisites,updateBootstrap,updateProtocol} from '../src/plugin-release.mjs';
+import {planPublicationRequirements} from '../src/publication-requirements.mjs';
 import {distributionInputs} from '../src/distribution-inputs.mjs';
 import {workspaceInstructionsSource} from '../src/workspace-instructions.mjs';
 import '../src/voice-catalog.mjs';
@@ -18,9 +19,8 @@ export const distributionVersion=JSON.parse(await readFile(join(root,'package.js
 export async function buildDistribution(destination,{target='linux-x64',version=distributionVersion,notes,prerequisites=updatePrerequisites,updatePath}={}){
  assert.ok(['linux-x64','darwin-arm64'].includes(target),'Unsupported distribution target');
  assert.ok(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version),'Invalid distribution version');
- prerequisites=validateUpdatePrerequisites(prerequisites);
+ ({prerequisites,updatePath}=planPublicationRequirements({version,prerequisites,updatePath,bootstrap:updateBootstrap}));
  assert.ok(workspaceInstructionsSource(),'Managed instructions must be valid before packaging');
- updatePath=validateUpdatePath(updatePath,version);
  destination=resolve(destination);await mkdir(destination,{recursive:true,mode:0o700});
  await buildAurabotHost();
  const qrSource=JSON.parse(await readFile(join(root,'vendor/qrcode-generator/SOURCE.json')));
@@ -56,7 +56,7 @@ export async function buildDistribution(destination,{target='linux-x64',version=
  const bundle={format:'clawchat-connect-plugin-bundle-v1',manifest,files};
  const path=join(destination,'whalenest-companion-'+version+'-'+target+'.connect-plugin');
  await writeFile(path,JSON.stringify(bundle),{mode:0o600});
- const report={schema:1,pluginId:manifest.pluginId,version,target,compatibility:updateCompatibility,updateProtocol,...(updatePath?{updatePath}:{}),...(prerequisites?{prerequisites}:{}),...(notes?{notes}:{}),files:Object.keys(files).length,sha256:sha(await readFile(path)),dataLocation:'DSH_HOME/companion/aurabot-v1',uninstall:'remove plugin code; preserve external instance data',sources};
+ const report={schema:1,pluginId:manifest.pluginId,version,target,compatibility:{...updateCompatibility,...(prerequisites?{minimumUpdateBootstrap:updateBootstrap}:{})},updateProtocol,...(updatePath?{updatePath}:{}),...(prerequisites?{prerequisites}:{}),...(notes?{notes}:{}),files:Object.keys(files).length,sha256:sha(await readFile(path)),dataLocation:'DSH_HOME/companion/aurabot-v1',uninstall:'remove plugin code; preserve external instance data',sources};
  await writeFile(join(destination,'distribution.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600});
  return path;
 }

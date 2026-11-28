@@ -30,7 +30,7 @@ test('update admission ignores Core and DSH versions and historical custom capab
     assert.doesNotThrow(()=>verifyUpdateCompatibility({...actual,dsh},updateCompatibility));
   }
   assert.doesNotThrow(()=>verifyUpdateCompatibility({dataSchema:1},updateCompatibility));
-  assert.deepEqual(updateCompatibility,{dataSchema:1});
+  assert.deepEqual(updateCompatibility,{dataSchema:1,updaterFeatures:['platform-minimum-v1']});
   const legacy={dsh:'0.2.2-rc.1',dshVersions:['0.2.2-rc.1'],core:updateCompatibility.core,dataSchema:1};
   assert.doesNotThrow(()=>verifyUpdateCompatibility(updateCompatibility,legacy));
   assert.doesNotThrow(()=>verifyUpdateCompatibility({...updateCompatibility,dsh:'future-build'},legacy));
@@ -376,7 +376,8 @@ async function connectorFixture(t,mode='ok') {
     async upgrade(){f.connectorCalls.push('upgrade');throw Error('No automatic upgrade');},
     async rollback(){f.connectorCalls.push('rollback');throw Error('No automatic rollback');},
   };
-  f.service=createPluginUpdates(f.options,'fixture',{host:f.host,connector:f.connector,discover:f.discover});
+  f.platform={status:async()=>nativeStatus('0.2.26'),prepare:async()=>{throw Error('Satisfied minimum must not query the catalog');},submit:async()=>{throw Error('Satisfied minimum must not update platform');}};
+  f.service=createPluginUpdates(f.options,'fixture',{host:f.host,connector:f.connector,platform:f.platform,discover:f.discover});
   await f.service.perform(clawchat,{action:'check'},'检查更新');
   f.job=await f.service.perform(clawchat,{action:'confirm',version:next},'确认更新 '+next);
   return f;
@@ -394,12 +395,12 @@ test('new releases omit connector prerequisites while authenticated historical m
     {clawchatIntegration:{...requirement,officialOnly:'yes'}}])assert.throws(()=>validateUpdatePrerequisites(bad));
 });
 
-test('connector versions are advisory and historical minimum versions cannot block a Whale Nest update',async t=>{
+test('a satisfied declared minimum skips platform catalog and mutations independently of latest-version advice',async t=>{
   const f=await connectorFixture(t);
   const offer=await f.service.perform(clawchat,{action:'check'},'检查更新');
   assert.deepEqual(offer.connector,{state:'available',current:'0.2.20',latest:'0.2.99',automaticUpdate:false,managedBy:'user'});
   assert.match(offer.interruption,/只更新鲸栖/);
-  assert.equal(offer.connector.minimumVersion,undefined);
+  assert.equal(offer.platformRequirements[0].state,'satisfied');
   assert.equal((await executePluginUpdate(f.options,f.job.jobId,f)).phase,'completed');
   assert.equal(f.calls.length,1);
   assert.deepEqual(f.connectorCalls,[]);

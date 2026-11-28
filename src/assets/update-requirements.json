@@ -1,5 +1,8 @@
 {
   "schema": 1,
   "prerequisites": null,
-  "bootstrap": null
+  "bootstrap": {
+    "version": "1.1.0",
+    "sha256": "5b4f3ca39d15490aceaa4da40cb55fae7e8b3daa4b92f8c6c12663d6824f312d"
+  }
 }

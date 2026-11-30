@@ -1,4 +1,5 @@
 // Generated from pinned Aurabot; see build-aurabot-bili.mjs.
+import {subtitlePart,normalizeSubtitle,subtitleFailure,subtitleDigest} from './bili-subtitles.mjs';
 // 刷 B 站：定时挑她和你感兴趣的方向去搜视频，读简介、字幕、热评，再按她的人格决定评不评论、分不分享给你、记住什么；
 // 定时看别人回她的评论并接着回；你在 QQ 里发链接，她也能点进去看完再聊。看过的、评过的都记成她的经历。
 
@@ -29,19 +30,17 @@ export function filterVideos(list, { minViews = 0, maxAgeDays = 0, seen = new Se
 }
 
 /** 一个视频交给她看的样子（标题、UP 主、简介、字幕节选、画面描述、热评）。 */
-export function digestOf(v, { subtitle = '', comments = [], vision = '' } = {}) {
+export function digestOf(v, { subtitle = '', subtitleInfo, comments = [], vision = '' } = {}) {
   return [
     `《${v.title}》 UP主：${v.author || '?'}  播放 ${v.play || 0}${v.tname ? '  分区：' + v.tname : ''}  ${v.bvid}`,
     v.desc ? `简介：${v.desc.slice(0, 300)}` : '',
-    subtitle
-      ? `字幕（节选）：${subtitle.slice(0, 2500)}`
-      : `（没有字幕${vision ? '，只看了画面' : '，只能看标题、简介和评论'}）`,
+    subtitleDigest(subtitleInfo ?? normalizeSubtitle(subtitle, v)),
     vision ? `画面（抽帧）：${vision.slice(0, 900)}` : '',
     comments.length ? '热评：\n' + comments.slice(0, 8).map((c) => `  ${c.name}：${c.text}`).join('\n') : '',
   ].filter(Boolean).join('\n')
 }
 
-export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vision: see = lookWithVision, afterBrowse, loadState, saveState, onRead, onHistory, now = Date.now, day = () => dayKey(new Date(now())) }) {
+export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vision: see = lookWithVision, afterBrowse, loadState, saveState, onRead, onHistory, discoverKeywords, selectVideos, now = Date.now, day = () => dayKey(new Date(now())) }) {
   const cfg = () => getConfig().bili
   const api = injected || createBiliApi({ getCookie: () => cfg().cookie, log })
   const shots = createShotStore({ max: () => getConfig().bili.shotLibrary })
@@ -89,6 +88,7 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
 
   /** 这一轮搜什么：她自己的兴趣 + 记忆里你喜欢的东西 + 面板里填的关键词，让她挑 3 个。 */
   async function chooseKeywords() {
+    if (discoverKeywords) return discoverKeywords(think)
     const c = cfg()
     const interests = [...(c.keywords || []), ...(getConfig().group.interests || [])]
     const about = (memory?.list?.('') || []).filter((m) => String(m.about) === String(getConfig().ownerQQ) || /喜欢|爱|想|在玩|在看|追/.test(m.text)).slice(0, 12).map((m) => m.text)
@@ -104,14 +104,15 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
   }
 
   async function lookAt(v) {
-    const rawInfo = await api.view({ bvid: v.bvid, aid: v.aid })
+    const rawInfo = await api.view({ bvid: v.bvid, aid: v.aid, page: v.page })
     const info = {
       ...rawInfo,
       title: cleanOutboundText(rawInfo.title, { warn: (message) => log.warn(`B 站标题：${message}`) }).trim(),
       author: cleanOutboundText(rawInfo.author, { warn: (message) => log.warn(`B 站作者：${message}`) }).trim(),
     }
     const reads = await Promise.allSettled([api.subtitle(info), api.comments(info.aid)])
-    const subtitle = reads[0].status === 'fulfilled' && typeof reads[0].value === 'string' ? reads[0].value : ''
+    const subtitleInfo = reads[0].status === 'fulfilled' ? normalizeSubtitle(reads[0].value, info) : subtitleFailure(reads[0].reason)
+    const subtitle = subtitleInfo.text || ''
     const comments = reads[1].status === 'fulfilled' && Array.isArray(reads[1].value) ? reads[1].value : []
     // 开着「看画面」才抽帧：失败一律只记 debug，退回纯文本，不影响这一轮
     let vision = ''
@@ -131,7 +132,7 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
         log.debug(`看画面失败（${info.bvid}）：`, error.message)
       }
     }
-    const result = { info, subtitle, comments, vision, shotIds, coverage: { metadata: true, subtitle: Boolean(subtitle), comments: reads[1].status === 'fulfilled' && Array.isArray(reads[1].value), vision: Boolean(vision) }, digest: digestOf(info, { subtitle, comments, vision }) }
+    const result = { info, subtitle, subtitleInfo, comments, vision, shotIds, query: v.kw, coverage: { metadata: true, subtitle: Boolean(subtitle), comments: reads[1].status === 'fulfilled' && Array.isArray(reads[1].value), vision: Boolean(vision) }, digest: digestOf(info, { subtitle, subtitleInfo, comments, vision }) }
     await onRead?.(result)
     return result
   }
@@ -214,10 +215,10 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
         try { pool.push(...filterVideos(await api.popular({ ps: 20 }), { seen }).slice(0, c.perRun).map((v) => ({ ...v, kw: '热门' }))) } catch (error) {}
       }
       // 每个关键词轮着取，避免一轮全是同一类
-      const picked = []
+      const picked = selectVideos ? await selectVideos(pool, c.perRun) : []
       const byKw = new Map()
       for (const v of pool) { if (!byKw.has(v.kw)) byKw.set(v.kw, []); byKw.get(v.kw).push(v) }
-      while (picked.length < c.perRun && [...byKw.values()].some((l) => l.length)) for (const l of byKw.values()) if (l.length && picked.length < c.perRun) { const v = l.shift(); if (!picked.some((p) => p.bvid === v.bvid)) picked.push(v) }
+      while (!selectVideos && picked.length < c.perRun && [...byKw.values()].some((l) => l.length)) for (const l of byKw.values()) if (l.length && picked.length < c.perRun) { const v = l.shift(); if (!picked.some((p) => p.bvid === v.bvid)) picked.push(v) }
       if (!picked.length) return { ok: false, message: '这次没搜到合适的视频' }
       const looked = []
       for (const v of picked) {
@@ -351,13 +352,15 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
   /** 她看一个视频（你发的链接 / BV 号），返回给她看的内容。 */
   async function watch(text, { details = false } = {}) {
     let id = findVideoId(text)
+    let requestedPage = subtitlePart(text)
     if (!id) return { ok: false, message: '没认出视频链接或 BV 号' }
     if (id.short) {
       const real = await api.resolveShort(id.short).catch(() => '')
       id = findVideoId(real)
+      requestedPage ??= subtitlePart(real)
       if (!id || id.short) return { ok: false, message: '短链打不开' }
     }
-    const x = await lookAt(id)
+    const x = await lookAt({ ...id, page: requestedPage ?? 1 })
     memory?.addEvent?.({ kind: 'seen', meta: { title: x.info.title, author: x.info.author, url: link(x.info.bvid), platform: 'bili', id: x.info.bvid }, text: `看了别人发来的 B 站视频《${x.info.title}》`, tags: ['B站'], importance: 0.4 })
     return { ok: true, message: x.digest, bvid: x.info.bvid, aid: x.info.aid, title: x.info.title, ...(details ? { read: x } : {}) }
   }

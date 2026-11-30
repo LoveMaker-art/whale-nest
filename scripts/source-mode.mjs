@@ -24,7 +24,7 @@ const [action,instancePath,sourcePath,projectPath]=process.argv.slice(2);
 const flags=process.argv.slice(6),values={};let recovery=false,enableCall=false;
 for(let i=0;i<flags.length;i++){
  const key=flags[i];if(key==='--recover-offline'){assert.ok(!recovery);recovery=true;}
- else if(key==='--enable-independent-call'){assert.ok(!enableCall);enableCall=true;}
+ else if(['--enable-shared-call','--enable-independent-call'].includes(key)){assert.ok(!enableCall);enableCall=true;}
  else if(['--exposure-bundle','--exposure-rollback-bundle'].includes(key)){assert.ok(!values[key]&&isAbsolute(flags[i+1]??''));values[key]=flags[++i];}
  else throw Error('Unknown source switch option');
 }
@@ -201,7 +201,7 @@ if(action==='rollback'){
           put(join(projectPath,name),readFileSync(join(sourcePath,name)));
         }
         for(const name of retiredProgramFiles)rmSync(join(projectPath,name),{force:true});
-        if(enableCall){options.realtime={...options.realtime,sessionEnabled:true,mode:'independent'};save(instancePath,options);record.activatedInstanceHash=hash(instancePath);}
+        if(enableCall){options.realtime={...options.realtime,sessionEnabled:true,mode:'shared'};save(instancePath,options);record.activatedInstanceHash=hash(instancePath);}
         save(pointer,candidate);record.activatedPointerHash=hash(pointer);save(join(backup,'switch.json'),record);
         applyWorkspaceInstructions(instructions);await start();
         if(exposure)assert.equal(installedPlugin(options,exposureId).source.path,exposure.target,'Official Exposure replacement was not selected');

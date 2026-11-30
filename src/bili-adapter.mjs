@@ -10,13 +10,14 @@ import {senderKey} from './routing.mjs';
 import {localClock} from './companion-policy.mjs';
 import {readState,writeState} from './state.mjs';
 import {avatarSource} from '../vendor/aurabot/src/modules/profile/index.js';
+import {readBiliVideo,biliReadingGuide} from './bili-subtitles.mjs';
 
 export const biliCallContext=new AsyncLocalStorage();
 const log={debug(){},info(){},warn(){}};
 export const isBiliTool=name=>name.startsWith('bili_')||['qq_send_shot','qq_list_shots','companion_experiences'].includes(name);
 
 /** One original module, one vault/ledger; per-call context only selects transport. */
-export function createBiliAdapter(ctx,options,{policy,account,http,activities,features,rules,getConfig,getRoute,sendImage,queueDelivery,referenceImage,now=Date.now}){
+export function createBiliAdapter(ctx,options,{policy,account,http,activities,features,rules,getConfig,getRoute,sendImage,queueDelivery,referenceImage,discovery,now=Date.now}){
  const stateFile=join(options.dataDir,'aurabot','bili.json');let backend,closed=false;
  const raw=createBiliApi({getCookie:account.getCookie,log,fetchImpl:(url,init={})=>{
   const signal=biliCallContext.getStore()?.signal;return fetch(url,{...init,...(signal?{signal:init.signal?AbortSignal.any([signal,init.signal]):signal}:{}),redirect:'error'});
@@ -41,6 +42,10 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
   return result.receipt;
  }
  const api=new Proxy(raw,{get(target,key){
+  if(key==='view')return input=>readBiliVideo(http,input,{signal:biliCallContext.getStore()?.signal});
+  if(key==='subtitle')return async info=>{const call=biliCallContext.getStore(),result=await http.subtitle(info,{signal:call?.signal});
+   return call?.job&&result.state==='requires-login'?{...result,loginPromptAllowed:false}:result;
+  };
   if(key==='nav')return async()=>{const r=await account.whoami(http);return {isLogin:r.state==='logged-in',mid:account.status().uid,uname:account.status().name};};
   if(key==='search')return async query=>(await activities.search(query,{limit:50})).results.map(v=>({...v,pubdate:v.publishedAt,play:v.play}));
   if(key==='popular')return async(...args)=>{const s=rules.settings();return(await raw.popular(...args)).filter(v=>(!s.minViews||Number(v.play)>=s.minViews)&&(!s.minAgeDays||Number(v.pubdate)>0&&Number(v.pubdate)<=now()-s.minAgeDays*86400000));};
@@ -63,7 +68,8 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
   });
  }};}
  function onRead(read){const call=biliCallContext.getStore();if(!call?.owner||call.readThroughLedger)return;
-  const saved=activities.recordRead(read,{sessionId:call.sessionId,requestId:call.requestId,trigger:call.job?'automatic':'manual',jobId:call.job?.id});call.activityId=saved.activityId;
+  const saved=activities.recordRead(read,{sessionId:call.sessionId,requestId:call.requestId,trigger:call.job?'automatic':'manual',jobId:call.job?.id,
+   ...(call.job?discovery.readContext(read):{})});call.activityId=saved.activityId;
  }
  function onHistory(item){const call=biliCallContext.getStore();if(call?.activityId)activities.annotate(call.activityId,item);}
  function loadState(){const s=readState(stateFile,{day:'',runs:0,comments:0,replies:0,lastRun:0,lastReplyCheck:0,seen:[],repliedFeed:[]});return {...s,history:activities.originalHistory()};}
@@ -89,6 +95,8 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
     return items.filter(t=>!common.has(t.name)).map(t=>withTool(t,where,true));
    });},
    biliPorts:{api,now,day:()=>localClock(now()).date,loadState,saveState,onRead,onHistory,afterBrowse:async()=>{},
+    discoverKeywords:think=>{assert.ok(biliCallContext.getStore()?.job,'自动选题必须归属共同任务');return discovery.keywords(think);},
+    selectVideos:(pool,limit)=>discovery.select(pool,limit),
     danmaku:{prepare:async({video,part,signal,beforePost})=>{const info=await api.danmakuInfo(video,part,{signal});return {info,post:(text,progress,mode)=>api.postDanmaku(info,text,progress,mode,{signal,beforePost})};}},
     async avatarSource(raw,{sessionId,chat,previous}){
      if(!/^(last|刚才|上一张|最近)/i.test(raw)&&raw)return avatarSource(raw);
@@ -101,7 +109,7 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
   backend=originalModule.setup(wrapped);
   originalRegister(where=>config().bili.enabled&&where.level==='full'&&where.chat.kind==='private'&&String(where.chat.userId)===getConfig().ownerQQ
    ?[...activityTools(activities,where.sessionId,{backgroundJob:exec=>policy.nativeJob(exec.agent.session)}),...features.tools(where.sessionId)].map(t=>withTool(t,where,false)):[]);
-  host.context(({chat})=>chat.kind==='private'&&String(chat.userId)===getConfig().ownerQQ?[activities.context(),features.inbox.context()].filter(Boolean).join('\n'):'');
+  host.context(({chat})=>chat.kind==='private'&&String(chat.userId)===getConfig().ownerQQ?[biliReadingGuide,activities.context(),features.inbox.context()].filter(Boolean).join('\n'):'');
   return backend;
  }};}
  async function read(link,context){assert.ok(backend,'Original Bili module unavailable');const parent=biliCallContext.getStore();

@@ -4,6 +4,7 @@ import {readFile,writeFile,mkdir,rm,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createServer} from 'node:http';
+import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';
 import {buildRuntimeBase} from '../scripts/build-runtime-base.mjs';
@@ -12,7 +13,7 @@ import {enablePlatformSpeech} from '../src/runtime-upgrade.mjs';
 import {startPlatformVoiceLiveware,voiceSessionPort} from '../src/platform-voice-liveware.mjs';
 import {connectPlatformVoice} from './platform-voice-client.mjs';
 
-test('Liveware uses an independent native Session, shares authorized memory, preserves tools and keeps private histories separate',{timeout:120000},async t=>{
+test('Liveware shares the selected native text Session, retains tools/playback/cancel and survives restart without exposing call turns in text history',{timeout:120000},async t=>{
   const dir=await bridgeDirectory();
   let bridge,adapter,call,gateway,tts=0,asr=0;
   let heard='运维自测：WRITE_BLUE 周五五点在东门见。';
@@ -40,7 +41,10 @@ test('Liveware uses an independent native Session, shares authorized memory, pre
   await writeFile(provider,JSON.stringify({models:{providers:{clawling:{apiKey:'fixture-key',
     baseUrl:'http://127.0.0.1:'+model.address().port+'/v1'}}}}));
   dir.options.speech=enablePlatformSpeech({providerConfigPath:provider});
-  dir.options.realtime={enabled:true,sessionEnabled:true,mode:'independent',port:0,python:process.env.WHALENEST_TEST_PYTHON};
+  const reservation=createServer();await new Promise(r=>reservation.listen(0,'127.0.0.1',r));
+  const bridgePort=reservation.address().port;await new Promise(r=>reservation.close(r));
+  dir.options.realtime={enabled:true,sessionEnabled:true,port:0,bridgePort,python:process.env.WHALENEST_TEST_PYTHON};
+  dir.setPlatformState({sessionId:'original-private',sessionRef:'ABCD1234'});
   dir.options.singing={enabled:true,providerConfigPath:provider};
   const privateCallUrl='https://app-test-call.apps.clawling.io/';
   await mkdir(dir.options.dataDir,{recursive:true});
@@ -81,11 +85,15 @@ test('Liveware uses an independent native Session, shares authorized memory, pre
   const trace=JSON.parse((await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').at(-1));
   const transcript=trace.messages.find(message=>message.source?.whalenestOrigin==='realtime-call');
   assert.ok(transcript?.content.some(block=>block.text==='【实时通话】'));
-  assert.doesNotMatch(JSON.stringify(trace.messages),/原私聊保留的文字/);
-  const sessions=join(dir.options.dataDir,'realtime/sessions');
+  assert.match(JSON.stringify(trace.messages),/原私聊保留的文字/);
+  const callContext=JSON.stringify(trace.messages.filter(message=>message.source?.kind==='runtime-context'));
+  assert.doesNotMatch(callContext,/这是独立的电话对话|不假定已经读取原私聊近期内容/,
+    'The real model input must agree with the shared native thread');
+  assert.match(callContext,/文字聊天与电话共用当前.*私聊/);
+  const sessions=join(dir.options.dataDir,'realtime/shared-sessions');
   const voiceRows=await readdir(sessions);assert.equal(voiceRows.length,1);
-  const callNativeId=JSON.parse(await readFile(join(sessions,voiceRows[0]),'utf8')).thread;
-  assert.ok(callNativeId);assert.notEqual(callNativeId,nativeId);
+  const callNativeId=JSON.parse(await readFile(join(sessions,voiceRows[0]),'utf8')).sessions['original-private'].thread;
+  assert.ok(callNativeId);assert.equal(callNativeId,nativeId);
   assert.ok(trace.messages.some(message=>message.role==='tool'&&message.toolCallId==='fixture-remember'&&!message.isError));
   const shell=trace.tools.find(tool=>tool.name?.toLowerCase()==='bash');
   assert.ok(shell,'Native Bash tool required for interruption regression');
@@ -122,7 +130,7 @@ test('Liveware uses an independent native Session, shares authorized memory, pre
     inputId:'whalenest-call-aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb',text:'伪造通话'}),/Unverified voice input|not owned by this process/);
   const textActivities=await Array.fromAsync(textSession.prompt({...textInput('text-after'),prompt:'TOOL_RECALL_BLUE 运维自测查询共享长期记忆'}));
   const textRequest=JSON.parse((await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').at(-1));
-  assert.doesNotMatch(JSON.stringify(textRequest.messages),/周五五点在东门见/);
+  assert.match(JSON.stringify(textRequest.messages),/周五五点在东门见/);
   assert.match(JSON.stringify(textRequest.messages.filter(message=>message.role==='tool').at(-1)),/SECRET_BLUEBERRY/);
   assert.doesNotMatch(JSON.stringify(textRequest.messages.filter(message=>message.source?.kind==='runtime-context').at(-1)),/当前正在与主人实时语音通话/);
   assert.doesNotMatch(JSON.stringify(textActivities),/FOUNDATION_TOOL|实时通话|WRITE_BLUE/);
@@ -138,12 +146,20 @@ test('Liveware uses an independent native Session, shares authorized memory, pre
   await adapter.prepare();
   const restored=await adapter.readActivity(nativeId);
   assert.deepEqual(restored.activities,snapshot.activities,'Cold history restoration keeps voice hidden');
+  await adapter.withCallSession({chatId:route.conversation,ownerId:route.sender},new AbortController().signal,async(session,direction)=>{
+    assert.equal(await session.prepareVoice(direction),nativeId,'A cold call resumes the original thread before any new text');
+    await session.voiceMode(true);
+    try{await Array.fromAsync(session.prompt({...direction,turnId:'whalenest-call-'+randomUUID(),prompt:'运维自测：冷启动后接着刚才的电话',metadata:{whalenestSource:'realtime-call'}}));}
+    finally{await session.voiceMode(false);}
+  });
+  const coldCall=JSON.parse((await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').at(-1));
+  assert.match(JSON.stringify(coldCall.messages),/原私聊保留的文字/);assert.match(JSON.stringify(coldCall.messages),/周五五点在东门见/);
   textSession=await adapter.start({bindingId:route.account,chatId:route.conversation,sessionId:'original-private',
     runtimeThreadId:nativeId,onRuntimeThreadId(){throw Error('Expected to resume the original native Session');}});
   await Array.fromAsync(textSession.prompt({...textInput('text-after-restart'),prompt:'那么几点见？'}));
   const afterRestart=JSON.parse((await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').at(-1));
-  assert.doesNotMatch(JSON.stringify(afterRestart.messages),/周五五点在东门见|WRITE_BLUE/);
-  assert.equal(JSON.parse(await readFile(join(sessions,voiceRows[0]),'utf8')).thread,callNativeId);
+  assert.match(JSON.stringify(afterRestart.messages),/周五五点在东门见/);
+  assert.equal(JSON.parse(await readFile(join(sessions,voiceRows[0]),'utf8')).sessions['original-private'].thread,callNativeId);
   for(const [id,request,expectLink] of [
     ['call-card','请给我通话入口',true],
     ['call-declined','不要发起通话',false],

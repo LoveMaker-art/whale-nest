@@ -3,10 +3,11 @@ import {randomUUID} from 'node:crypto';
 import {UA,wbiSign} from '../vendor/aurabot/src/bili/api.js';
 import {readBiliInbox} from './bili-inbox-http.mjs';
 import {parseBiliJson} from './bili-json.mjs';
+import {chooseSubtitle,parseSubtitle,subtitleFailure} from './bili-subtitles.mjs';
 export {parseBiliJson} from './bili-json.mjs';
 
-export function createBiliHttp({getCookie=()=>'',fetchImpl=fetch,now=Date.now,deviceId=randomUUID(),getDeviceId=()=>deviceId}={}) {
- let keys,anonymousBuvid='';
+export function createBiliHttp({getCookie=()=>'',fetchImpl=fetch,now=Date.now,deviceId=randomUUID(),getDeviceId=()=>deviceId,subtitleArchive,getAccountGeneration=()=>0}={}) {
+ let keys,anonymousBuvid='';const subtitleFlights=new Map();
  const cookies=()=>{const value=getCookie();assert.ok(!/[\r\n]/.test(value),'Invalid cookie');return value+(anonymousBuvid&&!/(?:^|;\s*)buvid3=/.test(value)?(value?'; ':'')+'buvid3='+anonymousBuvid:'');};
  async function decode(response){
   const reader=response.body?.getReader();assert.ok(reader,'B 站返回空响应');let total=0;const chunks=[];
@@ -51,13 +52,21 @@ export function createBiliHttp({getCookie=()=>'',fetchImpl=fetch,now=Date.now,de
   const rows=Array.isArray(data.replies)?data.replies:[];
   return {items:rows.slice(0,limit).map(reply=>({id:String(reply.rpid??''),author:String(reply.member?.uname??''),text:String(reply.content?.message??'').slice(0,3000),like:Number(reply.like)||0,parent:String(reply.parent??'0'),root:String(reply.root??'0')})),nextCursor:String(data.cursor?.pagination_reply?.next_offset??''),isEnd:data.cursor?.is_end===true};
  }
- async function subtitle(video){
-  const data=await request('/x/player/wbi/v2',{signed:true,params:{bvid:video.bvid,cid:video.cid}}),list=data.subtitle?.subtitles??[];
-  const chosen=list.find(item=>/zh|中文/i.test(String(item.lan)+String(item.lan_doc)))??list[0];if(!chosen?.subtitle_url)return {state:'unavailable',text:'',language:null};
-  const url=new URL(String(chosen.subtitle_url).startsWith('//')?'https:'+chosen.subtitle_url:chosen.subtitle_url);
-  assert.ok(url.protocol==='https:'&&(url.hostname.endsWith('.hdslb.com')||url.hostname.endsWith('.bilibili.com')),'Unexpected subtitle origin');
-  const response=await fetchImpl(url.href,{headers:{'user-agent':UA,referer:'https://www.bilibili.com/'},signal:AbortSignal.timeout(25000),redirect:'error'});assert.ok(response.ok,'字幕读取失败');const body=await decode(response);
-  return {state:'available',text:(body.body??[]).map(item=>String(item.content??'')).join(' '),language:String(chosen.lan??'')};
+ async function subtitle(video,{language='auto',signal,refresh=false}={}){
+  const generation=getAccountGeneration(),key=JSON.stringify([video.bvid,video.cid,language,generation]);
+  signal?.throwIfAborted();if(!refresh){const saved=subtitleArchive?.cached(video,{language,generation});if(saved)return saved;}
+  if(subtitleFlights.has(key))return subtitleFlights.get(key);
+  const work=(async()=>{try{
+   const data=await request('/x/player/wbi/v2',{signed:true,params:{bvid:video.bvid,cid:video.cid},signal}),choice=chooseSubtitle(data,language);
+   if(choice.state!=='selected')return {...choice,text:'',video:{bvid:video.bvid,cid:video.cid,page:video.page??1}};
+   const selected=choice.selected,url=new URL(selected.raw.subtitle_url.startsWith('//')?'https:'+selected.raw.subtitle_url:selected.raw.subtitle_url);
+   assert.ok(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&(url.hostname.endsWith('.hdslb.com')||url.hostname.endsWith('.bilibili.com')),'Unexpected subtitle origin');
+   const response=await fetchImpl(url.href,{headers:{'user-agent':UA,referer:'https://www.bilibili.com/'},signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000),redirect:'error'});
+   if(!response.ok)throw Object.assign(Error('字幕读取失败'),{httpStatus:response.status});
+   const body=await decode(response);signal?.throwIfAborted();assert.equal(getAccountGeneration(),generation,'B站账号已改变，忽略旧字幕请求');
+   const result=parseSubtitle(body,{video,selected,language,generation,now:now()});return subtitleArchive?subtitleArchive.put(result):result;
+  }catch(error){signal?.throwIfAborted();return {...subtitleFailure(error),video:{bvid:video.bvid,cid:video.cid,page:video.page??1}};}})();
+  subtitleFlights.set(key,work);try{return await work;}finally{subtitleFlights.delete(key);}
  }
  async function reply(aid,text,{root,parent}={}){const token=auth();return request('/x/v2/reply/add',{method:'POST',form:{type:'1',oid:String(aid),message:text,plat:'1',csrf:token,...(root?{root:String(root)}:{}),...(parent?{parent:String(parent)}:{})}});}
  async function interact(aid,{mode='like',coins=1,uid}={}) {

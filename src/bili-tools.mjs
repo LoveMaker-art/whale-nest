@@ -10,6 +10,7 @@ import {nativeOperationId,requireManualOwnerTurn} from './native-tool.mjs';
 import {sniffMedia} from './media.mjs';
 import {createBiliRules} from './bili-rules.mjs';
 import {createBiliInbox} from './bili-inbox.mjs';
+import {readBiliVideo,subtitlePart,subtitlePage,createSubtitleArchive} from './bili-subtitles.mjs';
 
 const validText=(value,max)=>{assert.ok(typeof value==='string'&&value.trim()&&value.length<=max,'文字为空或超过长度限制');return value.trim();};
 const defineTool=definition=>aurabotTool({...definition,render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]});
@@ -18,14 +19,15 @@ export function createBiliFeatures(options,route,{activities,policy,fetchImpl=fe
  const rules=injectedRules??createBiliRules(options,route,{now});
  const account=injectedAccount??createBiliAccount(options,route,{fetchImpl,now,mutationPolicy:rules});
  const api=createBiliApi({getCookie:account.getCookie,log:{debug(){}}});
- const http=injectedHttp??createBiliHttp({getCookie:account.getCookie,getDeviceId:account.getDeviceId,deviceId:account.deviceId,fetchImpl,now});
+ const subtitles=activities?.subtitles??createSubtitleArchive(options,{now});
+ const http=injectedHttp??createBiliHttp({getCookie:account.getCookie,getDeviceId:account.getDeviceId,deviceId:account.deviceId,fetchImpl,now,subtitleArchive:subtitles,getAccountGeneration:account.generation});
  const inbox=createBiliInbox(options,route,{account,http,rules,policy,now});
  function configure(patch){assert.ok(policy&&patch&&typeof patch==='object'&&!Array.isArray(patch),'配置须为对象');const shared={},specific={};
   for(const [key,value] of Object.entries(patch)){if(rules.owns(key))specific[key]=value;else shared[({perDay:'maxBrowsePerDay',gapMin:'cooldownMinutes'})[key]??key]=value;}
   rules.validate(specific);if(Object.keys(shared).length)policy.configure(shared);if(Object.keys(specific).length)rules.configure(specific);return {activitySettings:policy.status().settings,...rules.status(account.status().uid)};
  }
- async function video(value,page=1){assert.ok(Number.isInteger(page)&&page>=1&&page<=1000,'分P编号应为1—1000');value=String(value??'');let id=/^\d+$/.test(value)?{aid:value}:findVideoId(value);assert.ok(id,'需要视频BV号、av号或链接');if(id.short)id=findVideoId(await api.resolveShort(id.short));assert.ok(id&&!id.short,'短链接无法解析');
-  const data=await http.request('/x/web-interface/wbi/view',{signed:true,params:id.bvid?{bvid:id.bvid}:{aid:id.aid}});const part=data.pages?.[page-1];assert.ok(part||(page===1&&data.cid),'指定分P不存在');return {aid:data.aid,bvid:data.bvid,cid:part?.cid??data.cid,title:data.title};
+ async function video(value,page){let selected=subtitlePart(value,page);value=String(value??'');let id=/^\d+$/.test(value)?{aid:value}:findVideoId(value);assert.ok(id,'需要视频BV号、av号或链接');if(id.short){const resolved=await api.resolveShort(id.short);selected??=subtitlePart(resolved);id=findVideoId(resolved);}assert.ok(id&&!id.short,'短链接无法解析');
+  return readBiliVideo(http,{...id,page:selected??1});
  }
  async function image(source){assert.ok(typeof source==='string'&&source.length<4096,'图片来源无效');let bytes,name='image';
   if(/^https:\/\//.test(source)){
@@ -45,7 +47,16 @@ export function createBiliFeatures(options,route,{activities,policy,fetchImpl=fe
   return [
    defineTool({name:'bili_scan',description:'主人手动发起一次B站兴趣资料读取并保存经历；可给direction/query或定点bvid，不自动登录或互动。',properties:{query:str('兴趣关键词'),direction:str('旧兴趣方向参数'),bvid:str('可选：定点读取视频，给出时不搜索')},execute:(a,c)=>activities.run({...(a.bvid?{link:a.bvid}:{query:a.query??a.direction}),sessionId,requestId:manual(c),signal:c.signal})}),
    defineTool({name:'bili_whoami',description:'核验当前B站登录状态和账号UID；不生成二维码，不返回凭据。',properties:{},execute:()=>account.whoami(http)}),
-   defineTool({name:'bili_subtitle',description:'独立读取指定视频分P的可见字幕；没有可见字幕与读取失败分开报告，不生成或伪造字幕。',properties:{...target,page:int('分P编号，默认1')},required:['bvid'],execute:async a=>{const v=await video(a.bvid,a.page??1),result=await http.subtitle(v);return {ok:true,...result,video:v,message:result.state==='available'?result.text:'本次账号或匿名访问未取得可见字幕。'};}}),
+   defineTool({name:'bili_subtitle',description:'读取平台已有字幕语言正文，保留实际分P、语言、轨道和时间轴。首次传bvid或链接；续读传snapshotVersion、nextCursor作为cursor，不重新下载。读到nextCursor=null才到范围末尾；无字幕、需登录和失败分开返回。',properties:{...target,page:int('分P；未提供时跟随链接p参数'),language:str('auto/zh/en，默认auto'),snapshotVersion:str('上次字幕快照编号'),cursor:str('上次返回的nextCursor'),fromSeconds:int('起始秒数'),toSeconds:int('结束秒数'),num:int('每页段数1—100，默认100'),refresh:bool('明确重新查询上游轨道时使用')},execute:async a=>{
+    if(a.snapshotVersion&&!a.refresh){const source=subtitles.get(a.snapshotVersion);if(a.bvid){const id=findVideoId(String(a.bvid));assert.ok(id&&(id.bvid&&id.bvid===source.video.bvid||id.aid&&String(id.aid)===String(source.video.aid)),'字幕快照与视频不一致');}
+     const selected=subtitlePart(a.bvid,a.page);if(selected!==undefined)assert.equal(selected,source.video.page,'字幕快照与分P不一致');
+     if(a.language&&a.language!=='auto')assert.ok(source.language.replace(/^ai-/,'').startsWith(a.language),'更换语言需要重新读取字幕');
+     return subtitlePage(source,{...a,limit:a.num??100});}
+    assert.ok(a.bvid,'初次读取字幕需要bvid或视频链接');assert.ok(!a.cursor,'初次读取或刷新不能携带旧游标');
+    const v=await video(a.bvid,a.page),source=await http.subtitle(v,{language:a.language??'auto',refresh:a.refresh===true});
+    const saved=source.state==='available'?subtitles.put(source):source;
+    return subtitlePage(saved,{...a,snapshotVersion:undefined,limit:a.num??100});
+   }}),
    defineTool({name:'bili_comments',description:'读取视频评论，支持热度/时间排序和平台返回的字符串游标分页。请求错误不会当作没有评论。',properties:{...target,cursor:str('上次返回的nextCursor，首屏留空'),mode:str('hot/time，默认hot'),num:int('单页最大条数1—100，默认30')},required:['bvid'],execute:async a=>{assert.ok(['hot','time'].includes(a.mode??'hot'));const v=await video(a.bvid),result=await http.comments(v.aid,{cursor:a.cursor??'',mode:a.mode??'hot',limit:a.num??30});return {ok:true,...result,message:JSON.stringify(result)};}}),
    defineTool({name:'bili_reply',description:'仅在主人明确要求时向指定视频发表评论或回复指定root/parent/rpid。先登录核验；不确定不可重发，force也不能绕过后台限制。',properties:{...target,text:str('主人授权的评论正文'),root:str('可选：根评论ID'),parent:str('可选：回复评论ID'),rpid:str('旧回复评论ID参数；回复一级评论时也作为root'),force:bool('旧手动授权标记，不能绕过后台限制')},required:['bvid','text'],execute:async(a,c)=>{manual(c);const text=validText(a.text,1000),parent=a.parent??a.rpid,root=a.root??parent;for(const value of [root,parent])if(value)assert.match(value,/^\d+$/);if(originalComment)return originalComment(a.bvid,text,{root,parent,maxChars:1000},c,sessionId);const v=await video(a.bvid);return mutation(c,'reply',{aid:v.aid,text,root:root??null,parent:parent??null},async()=>{const receipt=await http.reply(v.aid,text,{root,parent});assert.ok(receipt.rpid!==undefined,'评论未返回回执，结果不确定');return {commentId:String(receipt.rpid)};});}}),
    defineTool({name:'bili_triple',description:'仅在主人明确授权对应动作时点赞/投币/收藏/三连；三连以平台确认的实际动作和投币数为准。先登录。',properties:{...target,mode:str('like/coin/fav/like_fav/triple，默认like'),coin_num:int('coin模式投币数1或2；triple由平台决定'),coinNum:int('旧投币数参数')},required:['bvid'],execute:async(a,c)=>{manual(c);const mode=a.mode??'like',coins=a.coin_num??a.coinNum??1;assert.ok(['like','coin','fav','like_fav','triple'].includes(mode)&&[1,2].includes(coins));const v=await video(a.bvid);return mutation(c,'interact',{aid:v.aid,mode,coins},({uid})=>http.interact(v.aid,{mode,coins,uid}));}}),

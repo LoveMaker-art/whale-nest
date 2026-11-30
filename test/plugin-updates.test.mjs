@@ -383,8 +383,13 @@ async function connectorFixture(t,mode='ok') {
   return f;
 }
 
-test('new releases omit connector prerequisites while authenticated historical metadata remains readable',async()=>{
-  assert.equal(updatePrerequisites,undefined);
+test('publisher defaults follow policy while each release uses only its authenticated requirements',async()=>{
+  const policy=JSON.parse(await readFile(new URL('../src/assets/update-requirements.json',import.meta.url),'utf8'));
+  assert.deepEqual(updatePrerequisites,validateUpdatePrerequisites(policy.prerequisites??undefined));
+  const plain=gitRelease(next);
+  const withoutMinimum=await discoverPluginRelease({repository},current,{tag:'v'+next,fetchImpl:async u=>
+    new URL(u).hostname==='api.github.com'?Response.json(plain.row):new Response(plain.manifestBody)});
+  assert.equal(withoutMinimum.prerequisites,undefined,'Target releases do not inherit this installation’s publisher minimum');
   const git=gitRelease(next,{prerequisites});
   const found=await discoverPluginRelease({repository},current,{tag:'v'+next,fetchImpl:async u=>
     new URL(u).hostname==='api.github.com'?Response.json(git.row):new Response(git.manifestBody)});

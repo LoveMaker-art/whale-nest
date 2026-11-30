@@ -25,10 +25,16 @@ class DshVoiceManager(Manager):
             pass
         return {}
 
-    async def prepare(self, session_id):
+    async def prepare(self, session):
         try:
-            await self.plugin.prepare_call(session_id)
-        except (VoiceError, OSError, TimeoutError):
+            await self.plugin.prepare_call(session.id)
+        except VoiceError as error:
+            if error.code in ('chat_session_not_started', 'chat_session_not_observed',
+                              'chat_session_unavailable', 'session_changed'):
+                await session.error(error)
+            else:
+                logging.getLogger('voice').warning('voice_session_prepare_unavailable')
+        except (OSError, TimeoutError):
             # The first utterance can still prepare through the same bridge.
             logging.getLogger('voice').warning('voice_session_prepare_unavailable')
 
@@ -43,7 +49,7 @@ class DshVoiceManager(Manager):
             config.validate()
             self.tts = Hub(self.hub_base, self.stt.key, config)
         session = await super().open(*args, **kwargs)
-        session.dsh_prepare = asyncio.create_task(self.prepare(session.id))
+        session.dsh_prepare = asyncio.create_task(self.prepare(session))
         return session
 
     async def close(self):

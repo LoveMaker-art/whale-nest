@@ -1,5 +1,5 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
-/** The SDK remains a single writer; independent call and chat work share this local gate. */
+/** The SDK remains a single writer; call and text turns share this local gate. */
 export function runtimeSerial(){
  const context=new AsyncLocalStorage();let tail=Promise.resolve();
  return {async acquire(signal){

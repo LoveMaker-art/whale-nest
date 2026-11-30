@@ -344,7 +344,29 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   assert.equal(speechRequests.at(-1).voice,verifiedVoice);
 });
 
-test('independent call gateway and song publication start on first binding and survive a Runtime stop',{timeout:18000},async t=>{
+test('an unobserved text Session stops call admission with an actionable hint before any ASR request',{timeout:18000},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'whalenest-call-unobserved-'));let service,client,requests=0;
+  const platform=createServer((req,res)=>{requests++;res.writeHead(500).end();});
+  await new Promise(r=>platform.listen(0,'127.0.0.1',r));
+  t.after(async()=>{await client?.close();await service?.close();platform.closeAllConnections();await new Promise(r=>platform.close(r));await rm(root,{recursive:true,force:true});});
+  const provider=join(root,'provider.json');
+  await writeFile(provider,JSON.stringify({models:{providers:{clawling:{apiKey:'fixture',baseUrl:'http://127.0.0.1:'+platform.address().port+'/v1'}}}}));
+  const options={dataDir:root,cwd:root,clawchat:{route:{account:'fixture',conversation:'private',sender:'owner'}},
+    speech:{enabled:true,providerConfigPath:provider,asrModel:'fixture-asr',ttsModel:'fixture-tts'},realtime:{port:0,python:process.env.WHALENEST_TEST_PYTHON}};
+  service=await startPlatformVoiceLiveware(options,{withCallSession:async()=>{throw Object.assign(Error('unobserved'),{status:409,code:'chat_session_not_observed'});}});
+  await assert.rejects(async()=>{client=await connectPlatformVoice('http://127.0.0.1:'+service.port,'owner');await client.waitFor(()=>false);},/chat_session_not_observed/);
+  assert.equal(requests,0,'No speech service is called for an unobserved text Session');
+  const page=await readFile(new URL('../vendor/platform-liveware/clawnest_voice/page.js',import.meta.url),'utf8');
+  let finished,noticeText;
+  const start=page.indexOf('function showError(frame)'),end=page.indexOf('\nfunction message(event)',start);
+  runInNewContext(page.slice(start,end)+'\nshowError({code:"chat_session_not_observed",status:409});',{
+    t:text=>text,$:()=>({textContent:''}),textSync:{},finish:value=>{finished=value;},sttServiceError:()=>false,
+    notice:text=>{noticeText=text;},
+  });
+  assert.equal(finished,false);assert.match(noticeText,/聊天里和我说句话/);
+});
+
+test('call gateway and song publication start on first binding and survive a Runtime stop',{timeout:18000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'whalenest-liveware-first-binding-'));
   const directory=join(root,'companion/aurabot-v1');
   await mkdir(directory,{recursive:true});
@@ -355,11 +377,13 @@ test('independent call gateway and song publication start on first binding and s
   const providerPath=join(root,'provider.json');
   const connectBin=join(root,'connect');
   const commands=join(root,'commands.jsonl');
+  const reservation=createServer();await new Promise(r=>reservation.listen(0,'127.0.0.1',r));
+  const bridgePort=reservation.address().port;await new Promise(r=>reservation.close(r));
   const route={channel:'clawchat',kind:'private',account:'verified',conversation:'private',sender:'owner'};
   const template={instanceId:'provisioned',home:root,dataDir:directory,cwd:root,clawchat:{firstBinding:true,
     delivery:{connectBin,configPath:join(root,'connect.json')}},
     speech:{providerConfigPath:providerPath,asrModel:'fixture-asr',ttsModel:'fixture-tts'},
-    realtime:{port:0,python:process.env.WHALENEST_TEST_PYTHON},
+    realtime:{port:0,bridgePort,python:process.env.WHALENEST_TEST_PYTHON},
     singing:{playback:{port:0}}};
   await writeFile(providerPath,JSON.stringify({models:{providers:{clawling:{apiKey:'fixture',baseUrl:'http://127.0.0.1:1/v1'}}}}));
   const templatePath=join(root,'instance-template.json'),preparation=join(root,'prepared');

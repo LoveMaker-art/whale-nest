@@ -23,7 +23,7 @@ async function readBody(req) {
 
 export async function startPlatformVoiceBridge(options,{secret,withCallSession,listModels,readProfile,port=0}) {
   const route = options.clawchat.route;
-  if (typeof withCallSession !== 'function') throw Error('Independent voice runtime is unavailable');
+  if (typeof withCallSession !== 'function') throw Error('Shared voice runtime is unavailable');
   const ownerSession = {chatId:route.conversation,ownerId:route.sender};
   const turns = new Map();
   const closedCalls = new Set();
@@ -73,8 +73,8 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
     const signal=turn.controller.signal;
     try {
       await withCallSession({...ownerSession,sessionRef:current.sessionRef},signal,async(session,direction)=>{
-        const {workspace,model,reasoningEffort}=direction;
-        const sessionId=await session.prepareVoice({workspace,model,reasoningEffort});
+        const {workspace,model,reasoningEffort,sessionOptions}=direction;
+        const sessionId=await session.prepareVoice({workspace,model,reasoningEffort,sessionOptions});
         if(sessionId!==current.sessionId)throw fault(409,'session_changed');
         signal.throwIfAborted();
         await session.voiceMode(true);
@@ -82,7 +82,7 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
           if(previous)await session.voicePlayback({played:previous.played,interrupted:previous.state==='interrupted'});
           signal.throwIfAborted();
           const selected=selectFastVoiceModel(current.models,model??options.model);
-          const input={workspace,model,reasoningEffort,...selected,
+          const input={workspace,model,reasoningEffort,sessionOptions,...selected,
             turnId:'whalenest-call-'+turn.id,prompt:turn.heard,metadata:{whalenestSource:'realtime-call'},
             voiceSignal:signal, onAccepted:async()=>{
               turn.cancelSession=()=>session.cancel();
@@ -120,10 +120,10 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
       turn.state = 'generated';
       save(turn);
       emit(turn,'done',{text:turn.generated});
-    } catch {
+    } catch (error) {
       if (turn.state !== 'stopping') {
         turn.state = 'failed';
-        emit(turn,'error',{code:'dsh_turn_failed'});
+        emit(turn,'error',{code:['session_changed','chat_session_not_started','chat_session_not_observed','chat_session_unavailable'].includes(error.code)?error.code:'dsh_turn_failed'});
       }
     } finally {
       for (const client of turn.clients) client.end();

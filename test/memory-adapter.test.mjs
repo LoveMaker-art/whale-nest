@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemoryAdapter, memoryCallContext } from '../src/memory-adapter.mjs';
@@ -28,11 +28,14 @@ test('memory history admits only durable authenticated human input and never del
   assert.equal((await f.adapter.refresh()).added, 0);
   const day = f.adapter.hub.chatLogDays()[0];
   assert.equal(f.adapter.hub.chatLogOf(day)[0].text, '我喜欢海洋');
+  assert.equal(f.adapter.recentOwnerInputs().length,1);
+  assert.equal(f.adapter.recentOwnerInputs()[0].text,'我喜欢海洋');
   for (const [id, extra] of [['self-test', { text: '运维自测 喜欢你' }], ['scheduled', { source: 'schedule' }],
     ['stranger', { route: { ...f.route, sender: 'bob' } }]]) f.adapter.capture({ ...input, inputId: id, ...extra });
   assert.equal(f.adapter.status().pendingInputs, 0);
   assert.equal(f.adapter.hub.forgetChatLog('1', '海洋'), 1);
   assert.ok(f.adapter.hub.chatLogOf(day)[0].forgottenAt);
+  assert.deepEqual(f.adapter.recentOwnerInputs(),[],'Forgotten preference is not reused for browsing');
   assert.equal(f.adapter.hub.forgetChatLog('1', '海洋'), 0);
   const before = structuredClone(f.events);
   f.adapter.hub.deleteChatLog(day);
@@ -59,6 +62,20 @@ test('the original timer callback is scoped, non-overlapping and honours the mai
   f.policy.maintenanceReason = () => 'paused';
   assert.equal((await callback()).reason, 'paused');
   assert.equal(calls, 1);
+});
+
+test('browse feedback reuses durable private owner chatlogs across both channels and excludes synthetic or forgotten content',async t=>{
+ const f=await fixture(t),folder=join(f.dataDir,'aurabot/chatlog');await mkdir(folder,{recursive:true});
+ const owner={chatId:'private:1',uid:'1',who:'主人'};
+ const rows=[{...owner,t:2,via:'clawchat',text:'不想看美食了'},
+  {...owner,t:1,text:'我喜欢音乐'}, {...owner,t:3,text:'这个天文话题还想听'},
+  {...owner,t:4,text:'被遗忘的爱好',forgottenAt:5}, {...owner,t:6,text:'运维自测 喜欢白米饭'},
+  {...owner,t:7,who:'bot',text:'机器人自己喜欢的'}, {...owner,t:8,uid:'2',text:'陌生人喜欢的'},
+  {...owner,t:9,chatId:'group:123',text:'群里的话'}];
+ await writeFile(join(folder,'2026-11-29.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
+ assert.deepEqual(f.adapter.recentOwnerInputs().map(r=>r.text),['我喜欢音乐','不想看美食了','这个天文话题还想听']);
+ f.adapter.hub.forgetChatLog('1','天文');
+ assert.deepEqual(f.adapter.recentOwnerInputs().map(r=>r.text),['我喜欢音乐','不想看美食了']);
 });
 
 test('bad compatibility data reports a maintenance error without rejecting the foreground refresh', async t => {

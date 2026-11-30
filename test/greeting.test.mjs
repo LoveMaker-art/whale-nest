@@ -19,7 +19,7 @@ test('official first greeting receives the entire selected persona and preserves
   assert.equal(readFileSync(join(root,'greeting.md'),'utf8'),'用户自己保存在根目录的同名文件',
     'Only the official workspace/clawchat/greeting.md input is managed');
   assert.ok(readFileSync(path,'utf8').includes(persona.body));
-  assert.match(readFileSync(path,'utf8'),/只输出问候和这个问题/);
+  assert.match(readFileSync(path,'utf8'),/沿用当前人格，简短、自然地打个招呼，体现自己的个性和说话方式/);
   assert.equal(syncGreeting(options,persona).state,'current');
   const next={...persona,body:'我换了人格。\nCOMPLETE_NEW_PERSONA'};
   assert.equal(syncGreeting(options,next).state,'updated');

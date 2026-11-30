@@ -161,6 +161,13 @@ export function createMemoryAdapter(ctx, options, policy) {
   }
   return {
     hub, status, exclusive, manage: args => exclusive(() => manage(args)),
+    recentOwnerInputs() {
+      // Both original QQ logging and authenticated ClawChat projection use this
+      // same log. Respect forget/delete and exclude bot, group and self-test rows.
+      return days().slice(-7).flatMap(rows).filter(row=>!row.forgottenAt&&row.chatId===`private:${ownerId}`&&
+        String(row.uid)===String(ownerId)&&row.who!=='bot'&&!String(row.text).includes('运维自测'))
+        .sort((a,b)=>a.t-b.t).slice(-20).map(row=>({id:row.sourceId,at:row.t,text:row.text}));
+    },
     attach(value) { memory = value; },
     capture({ sessionId, inputId, messageId, text, route, source = 'user' }) {
       if (closed || source !== 'user' || !eligible(route) || humanMessageText(text).includes('运维自测')) return;

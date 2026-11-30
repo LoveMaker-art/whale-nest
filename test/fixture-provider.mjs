@@ -48,7 +48,7 @@ export function apply(ctx) {
       if(biliSystem){
         assert.ok(!(options.tools??[]).some(t=>['bili_login_start','bili_reply','bili_set_avatar','send_media','send_voice','companion_diary','bash'].includes(t.name)),'Original Bili system has no account/media/host write tools');
         const prompt=JSON.stringify(biliSystem.content),escaped=/MEDIA_ESCAPE|VOICE_ESCAPE|BILI_ACCOUNT_ESCAPE|DIARY_PUBLISH_ESCAPE/.test(all);
-        const text=prompt.includes('挑 3 个')?JSON.stringify([escaped?'BILI_ACCOUNT_ESCAPE':'鲸鱼']):JSON.stringify([{i:1,feeling:'TEST_ORIGINAL_FEELING',share:escaped?'':'TEST_OCEAN 原模块真实资料分享',remember:''}]);
+        const text=prompt.includes('给这轮B站浏览选')?JSON.stringify([{keyword:escaped?'BILI_ACCOUNT_ESCAPE':'鲸鱼',topic:escaped?'BILI_ACCOUNT_ESCAPE':'海洋',mode:'familiar'}]):JSON.stringify([{i:1,feeling:'TEST_ORIGINAL_FEELING',share:escaped?'':'TEST_OCEAN 原模块真实资料分享',remember:''}]);
         yield {type:'block-start',index:0,blockType:'text'};yield {type:'text-delta',index:0,text};yield {type:'block-end',index:0,block:{type:'text',text}};yield {type:'finish',reason:{kind:'stop'}};return;
       }
       const qqSocial=options.messages.findLast(m=>m.role==='user'&&JSON.stringify(m.content).includes('【空间互动，不是聊天'));

@@ -106,7 +106,7 @@ Runtime 默认单回合最多 4 个附件、单个 16 MiB、合计 32 MiB。最�
 
 新候选由鲸栖贡献真实 Managed Web App，官方 Exposure 负责发布、认证和账号中继。独立稳定通话 App 保留聊天卡 URL，其 launcher 注销；官方托管入口和独立歌曲入口作为两个可见应用。官方在线更新可重建托管入口，产品聊天卡仍指向保留的稳定地址。停机沿用官方保留发布开关，组合回退通过公开动作恢复旧入口，不删除作品、原 App 或未确认请求。当前验收进度见[收敛任务](tasks/connector-convergence-023.md)。
 
-语音网关通过本机鉴权接口接入鲸栖Runtime。鲸栖按已验证的实例、主人和路由维护独立DSH通话线程，不读取或回写原私聊近期历史；通话与聊天共用当前人格及已授权的长期记忆。同一SDK的写操作经自有队列串行处理，回执区分生成文本、已播放前缀和中断。线程记录、恢复与归属校验均在鲸栖中完成。[独立通话](../src/independent-call.mjs) · [回合入口](../src/platform-voice-bridge.mjs) · [原生回归](../test/realtime-native.test.mjs)
+语音网关通过本机鉴权接口接入鲸栖Runtime。共享会话候选以官方0.2.27的`clawchat_get_session_key`查询当前主人私聊，再以鲸栖从公开Runtime start、线程回调与prompt记录的对应关系恢复同一DSH线程、工作区和模型。映射只保存自有定位与配置，不复制对话；按实例及已验证主人路由隔离，重启保留。未观察过的旧会话、`/new`后尚未建立的会话明确拒绝接入，不另开独立通话线程。进行中的通话在下一回合识别换会话并停止，重拨按新选择接入。同一SDK的写操作经自有队列串行处理，回执区分生成文本、已播放前缀和中断；通话留在原生上下文中，文字历史投影仍过滤通话内部回合。官方连接器、私库及私有句柄不修改、不读取。部署及实际验收以STATUS为准。[共享通话](../src/shared-call.mjs) · [回合入口](../src/platform-voice-bridge.mjs) · [原生回归](../test/realtime-native.test.mjs)
 
 音色目录由鲸栖随包资源管理，主人在ClawChat或已关联QQ私聊中通过companion_voice调用[voice-selection](../src/voice-selection.mjs)，由SDK的原配置写入者保存统一说话偏好。通话页只在开始时读取已保存的音色，无切换控件或写入接口；不为该设置扩展Runtime RPC或官方连接器。音色在合成请求或通话开始时固定，变更只影响后续请求或下次通话，原音频和未知回执保留。[接线与恢复](technical/voice.md)
 

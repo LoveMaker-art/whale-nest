@@ -8,7 +8,7 @@ export function installBiliFixture(ctx){
    if((args[0]?.method??'GET')!=='GET')throw Error('Inbox fixture forbids writes');appendFileSync(inboxFile+'.calls',JSON.stringify({path:url.pathname,method:args[0]?.method??'GET'})+'\n');
    const fixture=JSON.parse(readFileSync(inboxFile)),key=url.pathname.endsWith('/get_sessions')?'sessions':url.pathname.endsWith('/fetch_session_msgs')?'messages':url.pathname.split('/').at(-1);return Response.json({code:0,data:fixture[key]});
   }
-  if(url.hostname==='aisubtitle.hdslb.com')return Response.json({body:[{content:'TEST_OCEAN：鲸鱼生活在海洋。'}]});
+  if(url.hostname==='aisubtitle.hdslb.com')return Response.json({body:[{from:0,to:3,content:'TEST_OCEAN：鲸鱼生活在海洋。'}]});
   if(url.hostname!=='api.bilibili.com')return original(input,...args);
   if(process.env.WHALENEST_TRACE)appendFileSync(process.env.WHALENEST_TRACE+'.bili-api-calls',JSON.stringify({path:url.pathname,method:args[0]?.method??'GET'})+'\n');
   let data;

@@ -4,7 +4,7 @@ import {localClock} from './companion-policy.mjs';
 import originalSpeakUp from './aurabot-speakup.generated.mjs';
 
 /** Original topic/timing strategy with shared state and two dispatch adapters. */
-export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,now=Date.now,random=Math.random}) {
+export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,contactText=t=>t,now=Date.now,random=Math.random}) {
   const sending=new Set(),flights=new Set();let stopped=false;
   const ownerChat=()=>`private:${getConfig().ownerQQ}`;
   function track(promise){flights.add(promise);promise.finally(()=>flights.delete(promise)).catch(()=>{});return promise;}
@@ -24,7 +24,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     return true;
   }
   async function queue(content){
-    const prompt=content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
+    const prompt=contactPrompt(content.filter(b=>b.type==='text').map(b=>b.text).join('\n'));
     const job=policy.queueContact(prompt);
     return policy.dispatchJob(job.id,dispatchContact);
   }
@@ -53,7 +53,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     completeTurn({jobId,session,text,completed,send}){return track((async()=>{
       const job=policy.getJob(jobId);assert.equal(job?.sessionId,String(session.id),'QQ completion identity mismatch');
       assert.ok(await ctx.sessions.flush(session),'QQ background completion must be durable');
-      const finished=policy.finish([job.inputId],{text,completed});
+      const finished=policy.finish([job.inputId],{text:contactText(text),completed});
       await sendPrepared(finished,send);
     })());},
     beforeSend(jobId,{chatId}){

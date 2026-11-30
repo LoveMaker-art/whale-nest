@@ -66,6 +66,8 @@ GitHub 预发行标签使用 `v` 加完整版本号。发行资产包含同版�
 
 源码测试使用[scripts/source-mode.mjs](../scripts/source-mode.mjs)：同步原始源码和`source-manifest.json`（schema=1、version、files相对路径到SHA-256的映射），不执行发行构建。preflight校验源码、原绑定、安装记录、任务和通话空闲及受控AGENTS；activate保存独立恢复点，停止原服务，切换自有启动接线和dataDir/source-candidate.json，再恢复同一Core/SDK及两个Liveware。失败恢复启动文件和原指令来源，用户会话、设置与回执保留。
 
+共享通话候选在preflight及activate命令末尾加`--enable-shared-call`，登记`realtime.mode=shared`并保留现有音色等设置；旧`--enable-independent-call`仅作为入口别名保留，新源码不再启用独立会话。升级前先完成目标声明的官方最低版本检查，未登记的历史私聊先经正常文字回合建立对应关系。这个首次接入边界不等同于已有共享映射的重启恢复。
+
 ```sh
 node /absolute/source/scripts/source-mode.mjs preflight /absolute/instance.json /absolute/source /absolute/project
 node /absolute/source/scripts/source-mode.mjs activate /absolute/instance.json /absolute/source /absolute/project
@@ -102,11 +104,11 @@ Beta 预置实例以 2 GiB 为目标。切换前核对实际容器配额、授�
 
 官方配套组件采用原生更新器的停止／选择／启动流程。停机期间没有在线管理接口，公开offline命令确认后应在Core及管理接口都就绪时核验实际来源、状态和绑定。将Exposure从0.2.26构建在线替换为0.2.23旧构建时曾返回激活代际过期并留下error状态，已通过官方offline replace恢复；不得当作热替换成功，或通过修改官方代码绕过。当前验证范围见[独立更新验收](tasks/connector-026-upgrade-plan.md#结构化元数据与平台独立更新验收2026-11-28)。
 
-更新器保留实例数据结构、来源、摘要、账号及空闲核验。DSH不作为自行设置的更新门槛；当前功能使用已验收的官方公开媒体／权限工具；连接器版本只作环境信息，由用户决定是否通过官方入口更新。原版运行实例的后续更新走公开管理入口；旧耦合发行的分步迁移仍须随获准安装包验证，不把源码实机验收当作发行包迁移验收。
+更新器保留实例数据结构、来源、摘要、账号及空闲核验，不自行设置DSH版本或连接器最高版本门槛。目标未声明平台最低要求时，连接器只读查版；目标有真实依赖时按完整发行声明核对最低版本，已达标直接更新鲸栖，未达标则取得明确联合授权、经官方升级并确认实际运行达标后再更新鲸栖。平台升级失败保留原鲸栖；鲸栖更新失败不自动降级健康平台。旧客户端先经过已登记的更新器引导，具体顺序见[最低版本更新协调](technical/platform-minimum-update.md)。
 
 主人手动「检查更新」每次读取发行源；后台自动检查和失败退避继续使用六小时间隔。并发检查复用正在进行的读取。新版本仍需主人确认准确版本号后才安装。
 
-版本号按标准顺序比较。用户已明确批准将 `1.0.0-beta.4.dev.20` 按原号发布；测试机现已启用内部dev.21，公开版本不随测试部署变化。未来目标版本必须高于已安装版本；`beta.4` 低于 `beta.4.dev.N`，不能作为它的后续更新。每次新发行仍须单独取得用户明确同意。
+版本号按标准顺序比较，目标版本必须高于已安装版本，公开版本不随源码测试部署自动变化。历史预发行中，`beta.4` 低于 `beta.4.dev.N`，不能作为它的后续更新。当前实际运行与发布状态以STATUS为准，每次打包和公开发行沿用用户明确授权的范围。
 
 完成测试机源码验证、汇报并获准打包后，在构建环境装依赖并运行 `npm run build:distribution`。将 Linux x64 包和同目录的 `distribution.json` 复制到用户实例，使用现有更新器安装并完成安装包验收。更新器对实际版本切换要求已构建的运行包，并在预检时核对包摘要。以下命令只用于已获准打包后的安装环节。
 
@@ -119,11 +121,11 @@ node scripts/update-m2.mjs install --runtime-bundle /path/to/whalenest.connect-p
 
 停机前检查账号/会话、工作目录、可执行文件、profile、配置与源码指纹，准备候选、运行包和回退备份；再次核对输入不变、任务空闲后停止同一个dsh-agent，冻结最终数据并切换。更新器恢复原Session、检查当前健康和历史摘要；already-active时不重启。预检失败保持服务运行。
 
-当前源码部署使用同批源码的`deploy/serve-media.mjs`和`source-mode.mjs`。预检核对公开接口、原运行配置、启动依赖和完整源码清单；即使鲸栖版本号相同，源码变化仍通过完整切换启用。恢复点保留鲸栖自身文件及原接线，失败恢复不删除新增会话、作品或未知回执。已启用的Liveware分别由`whalenest-call`和`whalenest-song`托管；通话网关通过本机鉴权端口进入独立DSH线程。
+当前源码部署使用同批源码的`deploy/serve-media.mjs`和`source-mode.mjs`。预检核对公开接口、原运行配置、启动依赖和完整源码清单；即使鲸栖版本号相同，源码变化仍通过完整切换启用。恢复点保留鲸栖自身文件及原接线，失败恢复不删除新增会话、作品或未知回执。已启用的Liveware分别由`whalenest-call`和`whalenest-song`托管；通话网关通过本机鉴权端口，按官方当前会话选择和鲸栖公开Runtime登记复用原私聊线程。
 
-安装包更新沿用`native-install.mjs`及官方插件管理入口，只处理鲸栖及其受控启动文件。更新后核对官方插件选择、主人归属、本机Runtime鉴权就绪和两个本机页面；平台入口及中继另用官方工具核对。公网页面需要ClawChat客户端认证，不再使用旧匿名`/liveware-status`辅助检查。官方连接器仅查版并提示，是否升级或回退由用户决定。
+安装包更新沿用`native-install.mjs`及官方插件管理入口，只处理鲸栖及其受控启动文件，停机前校验包声明的平台最低条件。联合平台升级由聊天更新器依据目标清单和用户授权执行，不在离线安装器中补做。更新后核对官方插件选择、主人归属、本机Runtime鉴权就绪和两个本机页面；平台入口及中继另用官方工具核对。公网页面需要ClawChat客户端认证，不再使用旧匿名`/liveware-status`辅助检查。
 
-`build:distribution` 生成插件代码、运行清单、兼容版本及摘要。构建参数依次是输出目录、目标平台、版本、可选更新说明文本文件、可选前置要求 JSON 文件、可选升级路径 JSON 文件。前置要求文件内容为 `{"clawchatIntegration":{"minimumVersion":"0.2.26","upgradeVersion":"0.2.26","officialOnly":true}}` 形状，仅兼容历史格式，不包含命令或发行源；新发行默认不生成连接器前置条件，当前更新器也不会依据历史条件自动升级连接器或阻止鲸栖更新。构建清单登记 updateProtocol=1；可选路径为 schema=1、steps 数组，每项仅含同仓库的 version 与插件包 sha256，具体校验和接续规则见更新任务。用户数据、凭据与 `instance.json` 由宿主按实例配置提供，更新脚本按实际路径核对及保留。发行文件与聊天更新配置见[更新任务](tasks/plugin-updates.md)。
+`build:distribution` 生成插件代码、运行清单、兼容版本及摘要。构建参数依次是输出目录、目标平台、版本、可选更新说明文本文件、可选前置要求 JSON 文件、可选升级路径 JSON 文件。默认完整声明来自`src/assets/update-requirements.json`；共享通话要求的形状为`{"clawchatIntegration":{"minimumVersion":"0.2.27","upgradeVersion":"0.2.27","officialOnly":true}}`，仅包含受校验版本数据，不包含命令或发行源。需要最低平台条件时，构建器同时固定已发布1.1.0及其包摘要为必经更新器引导。构建清单登记updateProtocol=1；路径为schema=1、steps数组，每项仅含同仓库version与插件包sha256，具体校验和接续规则见更新任务。用户数据、凭据与`instance.json`由宿主按实例配置提供，更新脚本按实际路径核对及保留。发行文件与聊天更新配置见[更新任务](tasks/plugin-updates.md)。
 
 回退先保存前向数据和未知回执，再恢复兼容写入方；旧版本不理解的新增能力关闭，其任务/作品保留。离线安装器、更新技能目录和技能版本摘要也属预检，不只替换二进制。
 

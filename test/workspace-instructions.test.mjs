@@ -19,6 +19,8 @@ const read=path=>readFileSync(path,'utf8');
 
 test('the declared source verifies both packaged and installed templates, while legacy packages have no resource',()=>{
   const actual=workspaceInstructionsSource();assert.ok(actual.template.includes('歌曲创作'));
+  assert.match(actual.template,/文字和电话共用同一段对话/);
+  assert.doesNotMatch(actual.template,/当前电话是独立对话|不自动带入文字聊天的近期内容/);
   const manifest={schema:1,name:'AGENTS.md',template:'capabilities.md',sha256:actual.sha256};
   const bundle={files:Object.fromEntries(Object.entries({'package.json':JSON.stringify({version:actual.version}),
     'src/assets/workspace-instructions.json':JSON.stringify(manifest),'src/assets/capabilities.md':actual.template}).map(([name,content])=>['artifacts/whalenest/'+name,{encoding:'utf8',content}]))};

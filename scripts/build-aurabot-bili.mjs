@@ -19,20 +19,27 @@ export async function buildAurabotBili(root,provenance){
 
  let duty=await source('bili/duty.js');
  duty=patch(duty,'api: injected, vision: see = lookWithVision, afterBrowse })',
-  'api: injected, vision: see = lookWithVision, afterBrowse, loadState, saveState, onRead, onHistory, now = Date.now, day = () => dayKey(new Date(now())) })');
+  'api: injected, vision: see = lookWithVision, afterBrowse, loadState, saveState, onRead, onHistory, discoverKeywords, selectVideos, now = Date.now, day = () => dayKey(new Date(now())) })');
  const marker=duty.indexOf('export function createBili(');assert.ok(marker>0);
  let body=duty.slice(marker).replaceAll('Date.now()','now()').replaceAll('dayKey()','day()');
  body=patch(body,"const load = () => readJson(file(), () => ({ day: '', runs: 0, comments: 0, replies: 0, lastRun: 0, lastReplyCheck: 0, seen: [], repliedFeed: [], history: [] }))",
   "const load = () => loadState ? loadState() : readJson(file(), () => ({ day: '', runs: 0, comments: 0, replies: 0, lastRun: 0, lastReplyCheck: 0, seen: [], repliedFeed: [], history: [] }))");
  body=patch(body,'const save = (s) => writeJson(file(), s)','const save = (s) => saveState ? saveState(s) : writeJson(file(), s)');
+ body=patch(body,'async function chooseKeywords() {','async function chooseKeywords() {\n    if (discoverKeywords) return discoverKeywords(think)');
+ body=patch(body,'      const picked = []','      const picked = selectVideos ? await selectVideos(pool, c.perRun) : []');
+ body=patch(body,'      while (picked.length < c.perRun && [...byKw.values()].some((l) => l.length))',
+  '      while (!selectVideos && picked.length < c.perRun && [...byKw.values()].some((l) => l.length))');
  body=patch(body,'const record = (s, item) => { s.history.unshift({ at: now(), ...item }); s.history = s.history.slice(0, 40) }',
   'const record = (s, item) => { if (onHistory) onHistory({ at: now(), ...item }); else { s.history.unshift({ at: now(), ...item }); s.history = s.history.slice(0, 40) } }');
- body=patch(body,'const rawInfo = await api.view({ bvid: v.bvid })','const rawInfo = await api.view({ bvid: v.bvid, aid: v.aid })');
+ body=patch(body,'const rawInfo = await api.view({ bvid: v.bvid })','const rawInfo = await api.view({ bvid: v.bvid, aid: v.aid, page: v.page })');
  body=patch(body,"const [subtitle, comments] = await Promise.all([api.subtitle(info).catch(() => ''), api.comments(info.aid).catch(() => [])])",
-  "const reads = await Promise.allSettled([api.subtitle(info), api.comments(info.aid)])\n    const subtitle = reads[0].status === 'fulfilled' && typeof reads[0].value === 'string' ? reads[0].value : ''\n    const comments = reads[1].status === 'fulfilled' && Array.isArray(reads[1].value) ? reads[1].value : []");
+  "const reads = await Promise.allSettled([api.subtitle(info), api.comments(info.aid)])\n    const subtitleInfo = reads[0].status === 'fulfilled' ? normalizeSubtitle(reads[0].value, info) : subtitleFailure(reads[0].reason)\n    const subtitle = subtitleInfo.text || ''\n    const comments = reads[1].status === 'fulfilled' && Array.isArray(reads[1].value) ? reads[1].value : []");
  body=patch(body,'return { info, subtitle, comments, vision, shotIds, digest: digestOf(info, { subtitle, comments, vision }) }',
-  "const result = { info, subtitle, comments, vision, shotIds, coverage: { metadata: true, subtitle: Boolean(subtitle), comments: reads[1].status === 'fulfilled' && Array.isArray(reads[1].value), vision: Boolean(vision) }, digest: digestOf(info, { subtitle, comments, vision }) }\n    await onRead?.(result)\n    return result");
+  "const result = { info, subtitle, subtitleInfo, comments, vision, shotIds, query: v.kw, coverage: { metadata: true, subtitle: Boolean(subtitle), comments: reads[1].status === 'fulfilled' && Array.isArray(reads[1].value), vision: Boolean(vision) }, digest: digestOf(info, { subtitle, subtitleInfo, comments, vision }) }\n    await onRead?.(result)\n    return result");
  body=patch(body,'async function watch(text) {','async function watch(text, { details = false } = {}) {');
+ body=patch(body,'    let id = findVideoId(text)','    let id = findVideoId(text)\n    let requestedPage = subtitlePart(text)');
+ body=patch(body,'      id = findVideoId(real)','      id = findVideoId(real)\n      requestedPage ??= subtitlePart(real)');
+ body=patch(body,'    const x = await lookAt(id)','    const x = await lookAt({ ...id, page: requestedPage ?? 1 })');
  body=patch(body,'return { ok: true, message: x.digest, bvid: x.info.bvid, aid: x.info.aid, title: x.info.title }',
   'return { ok: true, message: x.digest, bvid: x.info.bvid, aid: x.info.aid, title: x.info.title, ...(details ? { read: x } : {}) }');
  body=patch(body,'async function comment(text, rawMessage) {','async function comment(text, rawMessage, { root, parent, maxChars = 200 } = {}) {');
@@ -45,7 +52,9 @@ export async function buildAurabotBili(root,provenance){
  body=patch(body,'          await hub.sendText(`private:${getConfig().ownerQQ}`, `${share}\\n${link(v.bvid)}`)\n          shared++\n          record(s, { kind: \'share\', title: v.title, bvid: v.bvid, text: share })',
   '          const sent = await hub.sendText(`private:${getConfig().ownerQQ}`, `${share}\\n${link(v.bvid)}`)\n          if (sent?.message_id !== undefined) { shared++; record(s, { kind: \'share\', title: v.title, bvid: v.bvid, text: share }) }');
  duty=duty.slice(0,marker)+body;
- await output('aurabot-bili.generated.mjs',relocate(duty,'bili'));
+ duty=patch(duty,"{ subtitle = '', comments = [], vision = '' }", "{ subtitle = '', subtitleInfo, comments = [], vision = '' }");
+ duty=patch(duty,"    subtitle\n      ? `字幕（节选）：${subtitle.slice(0, 2500)}`\n      : `（没有字幕${vision ? '，只看了画面' : '，只能看标题、简介和评论'}）`,", "    subtitleDigest(subtitleInfo ?? normalizeSubtitle(subtitle, v)),");
+ await output('aurabot-bili.generated.mjs',"import {subtitlePart,normalizeSubtitle,subtitleFailure,subtitleDigest} from './bili-subtitles.mjs';\n"+relocate(duty,'bili'));
 
  let module=await source('modules/bili/index.js');
  module=patch(module,"import { createBili } from '../../bili/duty.js'",'__BILI_IMPORT__');

@@ -4,7 +4,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {join,dirname,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {runtimeSerial} from './runtime-serial.mjs';
-import {independentCall} from './independent-call.mjs';
+import {sharedCall} from './shared-call.mjs';
 import {randomUUID} from 'node:crypto';
 import {startRuntimeBridge,scopedRuntimeBridge} from './runtime-bridge-client.mjs';
 
@@ -39,14 +39,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
         return context.hostCapabilities.get(id);
       }}});
       assert.ok(official,'Official runtime factory did not register its public provider');
-      const adapter=new Proxy(official,{get(target,key){
-        if(key==='withCallSession')return async(request,signal,run)=>{
-          await target.prepare?.();const home=configuration.homePath||process.env.DSH_HOME||join(homedir(),'.dsh');
-          const instance=JSON.parse(readFileSync(join(home,'companion/aurabot-v1/instance.json'),'utf8'));
-          call??=independentCall(adapter,instance,serial);return call.run(request,signal,run);
-        };
-        if(key==='close')return async()=>{await call?.close();return target.close?.();};
-        if(key==='start')return async start=>{
+      const startSession=async start=>{
           let thread=start.runtimeThreadId,session,creating,closingSession,closed=false,generation=0,pendingOperations=0,operation,running=false;
           const assertActive=(version,admitted=false)=>{
             assert.ok(!closed,'Runtime session is closed');
@@ -61,7 +54,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
           const prepare=async input=>{
             const version=generation;assertActive(version);pendingOperations++;
             try {
-              await target.prepare?.();assertActive(version);
+              await official.prepare?.();assertActive(version);
               assert.ok(typeof input.workspace?.workingDirectory==='string','Native Session needs a workspace');
               const cwd=await realpath(input.workspace.workingDirectory);
               const selection=input.model?{provider:input.model.provider,model:input.model.model,
@@ -82,7 +75,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
           const ensure=async()=>{
             assert.ok(!closed,'Runtime session is closed');
             if(session)return session;
-            creating??=Promise.resolve(target.start({...nativeContext,runtimeThreadId:thread})).then(async value=>{
+            creating??=Promise.resolve(official.start({...nativeContext,runtimeThreadId:thread})).then(async value=>{
               session=value;
               if(closed){await closeNative();throw Error('Runtime session is closed');}
               return value;
@@ -135,6 +128,22 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
             async close(){if(closed)return;closed=true;generation++;operation?.abort();if(running)await session?.cancel?.();await creating?.catch(()=>{});await closeNative();},
           };
         };
+      const getCall=()=>{
+        if(call)return call;
+        const home=configuration.homePath||process.env.DSH_HOME||join(homedir(),'.dsh');
+        const file=join(home,'companion/aurabot-v1/instance.json');
+        if(!existsSync(file))return;
+        const settings=JSON.parse(readFileSync(file,'utf8'));
+        return call=sharedCall(settings,{serial,open:start=>startSession({activationGeneration:instance?.activationGeneration??context.activationGeneration,...start}),
+          ...(options.callSessionReader?{readCurrent:options.callSessionReader}:{})});
+      };
+      const adapter=new Proxy(official,{get(target,key){
+        if(key==='withCallSession')return async(request,signal,run)=>{
+          await target.prepare?.();const shared=getCall();
+          assert.ok(shared,'Call instance configuration is missing');return shared.run(request,signal,run);
+        };
+        if(key==='close')return async()=>{await call?.close();return target.close?.();};
+        if(key==='start')return start=>getCall()?.start(start)??startSession(start);
         if(key==='readActivity')return async thread=>{
           await target.prepare?.();
           return bridge.run({projection:true},()=>target.readActivity(thread));

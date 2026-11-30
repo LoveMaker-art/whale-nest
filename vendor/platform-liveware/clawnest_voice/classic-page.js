@@ -575,6 +575,10 @@ const segmentRates = new Map();
 function showError(frame) {
   if (frame.hint_code === 'client_outdated') { $('error').textContent = t(frame.message); finish(false); return; }
   const common = {preempted: t('主人开始了语音，本次对话已结束。'), quota_exceeded: t('今天的语音时长已用完，明天再聊。'),
+    chat_session_not_started: t('先回到聊天里和我说句话，再来打电话吧。'),
+    chat_session_not_observed: t('这段聊天还没有接上通话，先在聊天里和我说句话，再来打电话吧。'),
+    session_changed: t('聊天已经换了会话，重新拨打就能接上新的聊天。'),
+    chat_session_unavailable: t('暂时连不上当前聊天，请稍后重新拨打。'),
     capacity: t('当前语音会话已满，请稍后重试。'), session_busy: t('你已有一段语音对话，请先结束另一页。'),
       previous_turn_busy_timeout: t('上一条回复仍在停止，本次语音未能提交。请稍后重新说一遍。'),
     tts_rate_limited: t('语音服务现在比较忙，请稍等几秒再说一次。'), stt_rate_limited: t('语音识别现在比较忙，请稍等几秒再说一次。'),
@@ -584,7 +588,7 @@ function showError(frame) {
     tts_failed: t('语音播放生成失败，请再试一次。'), session_limit: t('本次语音已达到时长上限。'),
     cancel_unconfirmed: t('播放已停止，服务暂未确认取消；请稍等再说。')};
   $('error').textContent = frame.status === 403 && frame.code === 'forbidden' ? t('好友暂不可用：') + t('请确认已添加好友，且主人已开启好友语音。') : (common[frame.code] || t('语音服务暂不可用（') + frame.code + t('），请重试。'));
-  if (['capacity', 'quota_exceeded', 'preempted', 'session_busy'].includes(frame.code) || (frame.status === 403 && frame.code === 'forbidden')) finish(false);
+  if (['capacity', 'quota_exceeded', 'preempted', 'session_busy', 'chat_session_not_started', 'chat_session_not_observed', 'session_changed', 'chat_session_unavailable'].includes(frame.code) || (frame.status === 403 && frame.code === 'forbidden')) finish(false);
   else { busy = false; activeTurn = null; clearAudio(); state('listening', t('请再说一次')); }
 }
 function message(event) {

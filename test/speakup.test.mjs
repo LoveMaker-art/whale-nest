@@ -120,3 +120,14 @@ test('native adapter flushes before sending, holds unknown acknowledgements and 
  await adapter.resume();assert.equal(attempts,1);
  const restored=createCompanionPolicy(f.options,f.cc,{now:f.now});assert.equal(restored.delivery(job.id),'held');
 });
+
+test('contact novelty suppression finishes before QQ dispatch and does not consume a message slot or fabricate a receipt',async t=>{
+ const f=await fixture(t);f.policy.configure({contactEnabled:true,proactivePlatform:'qq',idleMinutes:0});
+ const job=f.policy.queueContact('测试重复分享');f.policy.accept(job.id,'native','input');let sends=0;
+ const adapter=createSpeakUpAdapter({sessions:{flush:async()=>true}},f.options,{policy:f.policy,now:f.now,
+  getConfig:()=>({ownerQQ:'10000001'}),getNative:()=>({}),contactText:()=> '[沉默]'});
+ t.after(()=>adapter.dispose());
+ await adapter.background.completeTurn({jobId:job.id,session:{id:'native'},text:'重复的视频',completed:true,send:async()=>{sends++;}});
+ assert.equal(sends,0);assert.equal(f.policy.getJob(job.id).state,'suppressed');
+ assert.equal(f.policy.status().usage.automaticMessages,0);assert.deepEqual(f.policy.getJob(job.id).nativeReceipts,undefined);
+});

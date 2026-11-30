@@ -1242,6 +1242,10 @@ function showError(frame) {
     notice(t(frame.message), 'outdated', t('查看打开方式'), 'client_outdated'); return;
   }
   const common = {preempted: t('主人开始了语音，本次对话已结束。'), quota_exceeded: t('今天的语音时长已用完，明天再聊。'),
+    chat_session_not_started: t('先回到聊天里和我说句话，再来打电话吧。'),
+    chat_session_not_observed: t('这段聊天还没有接上通话，先在聊天里和我说句话，再来打电话吧。'),
+    session_changed: t('聊天已经换了会话，重新拨打就能接上新的聊天。'),
+    chat_session_unavailable: t('暂时连不上当前聊天，请稍后重新拨打。'),
     capacity: t('当前语音会话已满，请稍后重试。'), session_busy: t('已有一段语音对话，请先结束另一页。'),
     forbidden: t('请先添加好友，并请主人开启好友语音。'),
     previous_turn_busy_timeout: t('上一条回复仍在停止，本次语音未能提交。请稍后重新说一遍。'),
@@ -1252,12 +1256,13 @@ function showError(frame) {
     tts_failed: $('reply').textContent || textSync?.text ? t('回复的声音生成失败，文字已保留。请再说一次。') : t('回复的声音生成失败，请再说一次。'),
     session_limit: t('本次语音已到时长上限，可以再开一段。'),
     cancel_unconfirmed: t('播放已停止，服务暂未确认取消；请稍等再说。')};
-  const fatal = ['capacity','quota_exceeded','preempted','session_busy'].includes(frame.code) || (frame.status === 403 && frame.code === 'forbidden');
+  const fatal = ['capacity','quota_exceeded','preempted','session_busy','chat_session_not_started','chat_session_not_observed','session_changed','chat_session_unavailable'].includes(frame.code) || (frame.status === 403 && frame.code === 'forbidden');
   const text = sttServiceError(frame) ? t('语音识别暂时不可用，这句话未能识别，请稍后重新说一次。') : common[frame.code] || t('语音服务暂时不可用，请稍后重试。');
   if (fatal) finish(false);
   else { busy = false; activeTurn = null; clearAudio(); state('listening', t('请再说一次')); }
-  const action = frame.code === 'quota_exceeded' ? 'dismiss' : fatal ? 'retry' : 'dismiss';
+  const action = ['quota_exceeded','chat_session_not_started','chat_session_not_observed'].includes(frame.code) ? 'dismiss' : fatal ? 'retry' : 'dismiss';
   const label = ({session_busy:t('我已结束，重新连接'), forbidden:t('我已确认，重试'), capacity:t('重试连接'), preempted:t('再次聊天'),
+    chat_session_not_started:t('知道了'),chat_session_not_observed:t('知道了'),session_changed:t('重新连接'),chat_session_unavailable:t('重新连接'),
     previous_turn_busy_timeout:t('知道了'), cancel_unconfirmed:t('知道了'), quota_exceeded:t('知道了')})[frame.code] || t('继续说话');
   notice(text, action, label, fatal ? frame.code : '', sttServiceError(frame));
 }

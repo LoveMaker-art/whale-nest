@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';
 import {buildDistribution,distributionVersion} from '../scripts/build-distribution.mjs';
-import {pluginId,updateCompatibility,updatePrerequisites,updateProtocol} from '../src/plugin-release.mjs';
+import {pluginId,updateCompatibility,updatePrerequisites,updateBootstrap,updateProtocol} from '../src/plugin-release.mjs';
 
 test('distribution moves to another folder, loads without source paths, retains external data on removal',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'whalenest-package-'));t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -19,8 +19,10 @@ test('distribution moves to another folder, loads without source paths, retains 
  assert.equal(metadata.pluginId,pluginId);
  assert.equal(metadata.version,bundle.manifest.version);
  assert.equal(metadata.sha256,createHash('sha256').update(bundleBytes).digest('hex'));
- assert.deepEqual(metadata.compatibility,updateCompatibility);
+ assert.deepEqual(metadata.compatibility,{...updateCompatibility,...(updatePrerequisites?{minimumUpdateBootstrap:updateBootstrap}:{})});
  assert.deepEqual(metadata.prerequisites,updatePrerequisites);
+ if(updatePrerequisites)assert.ok(metadata.updatePath?.steps.some(step=>step.version===updateBootstrap.version&&step.sha256===updateBootstrap.sha256),
+  'A platform-dependent release must retain the approved updater bootstrap');
  assert.equal(metadata.updateProtocol,updateProtocol);
  assert.equal(metadata.notes,notes);
  assert.deepEqual(bundle.manifest.capabilities.map(c=>c.type),['runtime','managed-web-app']);

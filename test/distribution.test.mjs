@@ -33,6 +33,8 @@ test('distribution moves to another folder, loads without source paths, retains 
  assert.ok(!Object.keys(bundle.files).some(p=>p.includes('/whalenest/web/')||/(?:^|\/)(?:management|management-provider)\.mjs$/.test(p)));
   for(const name of ['src/assets/voices.json','src/voice-selection.mjs'])
     assert.ok(bundle.files['artifacts/whalenest/'+name],'Voice choice runtime resource missing: '+name);
+ assert.ok(bundle.files['artifacts/whalenest/src/independent-call.mjs'],
+  'The 1.1.0 updater requires the retired filename during preflight');
  const target=join(dir,'installed-elsewhere');
  for(const [path,entry]of Object.entries(bundle.files)){
   assert.ok(!path.includes('..'));const full=join(target,path);await mkdir(dirname(full),{recursive:true});
@@ -40,6 +42,10 @@ test('distribution moves to another folder, loads without source paths, retains 
   if(/\.(?:mjs|json)$/.test(path)&&!path.includes('/vendor/'))assert.ok(!bytes.toString().includes('/home/node/projects/whale-nest'),'no development absolute paths');
  }
  const packaged=join(target,'artifacts/whalenest');
+ const legacyCall=await import(pathToFileURL(join(packaged,'src/independent-call.mjs')).href);
+ const sharedCall=await import(pathToFileURL(join(packaged,'src/shared-call.mjs')).href);
+ assert.equal(legacyCall.sharedCall,sharedCall.sharedCall,'The compatibility entry only exposes shared calls');
+ assert.equal(legacyCall.independentCall,undefined,'No retired independent-call implementation is shipped');
  const {workspaceInstructionsSource}=await import(pathToFileURL(join(packaged,'src/workspace-instructions.mjs')).href);
  const instructions=workspaceInstructionsSource();
  assert.equal(instructions.version,bundle.manifest.version);

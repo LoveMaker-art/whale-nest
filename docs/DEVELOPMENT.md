@@ -62,7 +62,7 @@ GitHub 预发行标签使用 `v` 加完整版本号。发行资产包含同版�
 
 源码阶段交付同一份源码清单及摘要、受影响回归报告和远端待验清单；获准打包后再补发行包及摘要。分别记录代码完成、本地回归通过、已部署和远端验收通过；本机macOS测试及Linux运行各有证据，不将构建成功计作Linux运行通过。
 
-官方原版启动候选使用`instance.clawchat.officialHost=true`，自有启动器调用公开`/usr/local/bin/clawchat-dsh serve`，不读取Core扩展覆盖记录；`delivery.connectBin=/usr/local/bin/clawchat-connect`随官方已选择发行工作。`realtime.sessionEnabled=false`用于维护暂停；当前独立通话候选由`--enable-independent-call`在一次源码切换内启用，回退同时恢复原开关。当前源码候选不等于安装登记已更新，安装包仍须在实机验收后取得打包授权。
+官方原版启动候选使用`instance.clawchat.officialHost=true`，自有启动器调用公开`/usr/local/bin/clawchat-dsh serve`，不读取Core扩展覆盖记录；`delivery.connectBin=/usr/local/bin/clawchat-connect`随官方已选择发行工作。`realtime.sessionEnabled=false`用于维护暂停；共享通话候选由`--enable-shared-call`在一次源码切换内启用，回退同时恢复原开关。当前源码候选不等于安装登记已更新，安装包仍须在实机验收后取得打包授权。
 
 源码测试使用[scripts/source-mode.mjs](../scripts/source-mode.mjs)：同步原始源码和`source-manifest.json`（schema=1、version、files相对路径到SHA-256的映射），不执行发行构建。preflight校验源码、原绑定、安装记录、任务和通话空闲及受控AGENTS；activate保存独立恢复点，停止原服务，切换自有启动接线和dataDir/source-candidate.json，再恢复同一Core/SDK及两个Liveware。失败恢复启动文件和原指令来源，用户会话、设置与回执保留。
 

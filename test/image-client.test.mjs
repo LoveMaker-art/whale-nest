@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,rm,readFile,writeFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,rm,readFile,writeFile,readdir,stat} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createImageClient} from '../src/image-client.mjs';
@@ -34,6 +35,27 @@ test('a returned URL is persisted before download; recover performs only GET and
  const deps={verifyResultURL:async()=>{},fetchImpl:async(url,init)=>{if(init.method==='POST'){posts++;return Response.json({data:[{url:'https://cdn.test/a.png'}]});}gets++;assert.ok(!init.headers);if(gets===1)throw Error('download lost');return new Response(f.png);}};
  const client=createImageClient(f.options,deps);await assert.rejects(client.generate('先保存结果',{requestId:'recover'}),/download lost/);assert.equal(client.inspect('recover').state,'received');
  assert.deepEqual(await createImageClient(f.options,deps).recover('recover'),f.png);assert.equal(posts,1);assert.equal(gets,2);
+});
+test('image downloads reach a bounded disk spool before the whole response is in memory',async t=>{
+ const f=await fixture(t);let release;
+ const gate=new Promise(resolve=>release=resolve);
+ const controller=new AbortController();let download;
+ t.after(async()=>{release();controller.abort();await download?.catch(()=>{});});
+ const client=createImageClient(f.options,{verifyResultURL:async()=>{},fetchImpl:async(_url,init)=>{
+  if(init.method==='POST')return Response.json({data:[{url:'https://cdn.test/stream.png'}]});
+  return new Response(new ReadableStream({async start(out){out.enqueue(f.png.subarray(0,32));await gate;out.enqueue(f.png.subarray(32));out.close();}}));
+ }});
+ download=client.generate('流式保存',{requestId:'stream',signal:controller.signal});
+ const spool=join(f.options.dataDir,'media/image-downloads'),until=Date.now()+1500;
+ let written=false;
+ while(Date.now()<until){
+  const files=await readdir(spool).catch(()=>[]);
+  for(const name of files)if((await stat(join(spool,name))).size>0)written=true;
+  if(written)break;await delay(10);
+ }
+ assert.ok(written,'The first chunk must be on disk before the remainder arrives');
+ release();assert.deepEqual(await download,f.png);
+ assert.deepEqual(await readdir(spool),[],'Completed and cancelled temporary downloads are reclaimed');
 });
 test('reference and size validation reject unsupported requests before any billable call',async t=>{
  const f=await fixture(t);let calls=0;const c=createImageClient(f.options,{fetchImpl:async()=>{calls++;}});

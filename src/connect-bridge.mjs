@@ -48,7 +48,7 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
   const send = transport ?? clawchatTextDelivery(options,route);
   async function drain() {
     if (closed) return;
-    for (const intent of core.outbox()) {
+    for (const intent of core.pendingOutbox()) {
       if (closed) return;
       const qqOwner=intent.route?.channel==='qq'&&intent.route.kind==='private'&&intent.route.conversation===intent.route.sender&&options.owners.some(o=>senderKey(o)===senderKey(intent.route));
       if (intent.state === 'pending' && (same(intent.route)||qqOwner)) {

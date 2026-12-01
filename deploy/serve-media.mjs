@@ -1,6 +1,6 @@
 import {ownRoot as installedOwnRoot} from '../src/platform-client.mjs';
 import {readFileSync} from 'node:fs';
-import {spawn} from 'node:child_process';
+import {runForeground} from '../src/process-handoff.mjs';
 import {dirname,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
@@ -44,8 +44,5 @@ process.env.CLAWCHAT_PRESERVE_PUBLICATIONS_ON_SHUTDOWN='1';
 delete process.env.CLAWCHAT_CONNECT_AGENT_LIVEWARE_RELAY;
 delete process.env.CLAWCHAT_CONNECT_LIVEWARE_PATH;
 // The public signed host owns official release selection and lifecycle.
-  const child=spawn('/usr/local/bin/clawchat-dsh',['serve'],{cwd:instance.cwd,stdio:'inherit',env:process.env});
-  const handlers=new Map(['SIGINT','SIGTERM'].map(signal=>[signal,()=>child.kill(signal)]));
-  for(const [signal,handler] of handlers)process.on(signal,handler);
-  try{process.exitCode=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',(code,signal)=>resolve(code??(signal==='SIGTERM'?0:1)));});}
-  finally{for(const [signal,handler] of handlers)process.off(signal,handler);}
+process.chdir(instance.cwd);
+process.exitCode=await runForeground('/usr/local/bin/clawchat-dsh',['serve']);

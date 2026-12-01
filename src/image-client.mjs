@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hash} from './routing.mjs';
 import {readState,writeState} from './state.mjs';
@@ -7,6 +7,7 @@ import {readPlatformProvider} from './platform-provider.mjs';
 import {sniffMedia} from './media.mjs';
 import {assertPublicUrl} from '../vendor/aurabot/src/core/net.js';
 import {createHash} from 'node:crypto';
+import {downloadImageArtifact} from './artifact-download.mjs';
 
 const digest=b=>createHash('sha256').update(b).digest('hex'),flights=new Map();
 /** Selected platform HTTP only. Original imagegen supplies the one drawing
@@ -22,12 +23,12 @@ export function createImageClient(options,{fetchImpl=fetch,verifyResultURL=asser
   const url=new URL(record.url);assert.ok(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password,'作品下载地址无效');
   const configuredLocal=url.origin===record.providerOrigin&&['127.0.0.1','localhost'].includes(url.hostname);
   if(!configuredLocal)await verifyResultURL(url.href);
-  const timeout=AbortSignal.timeout(120000),r=await fetchImpl(url.href,{redirect:'error',signal:signal?AbortSignal.any([timeout,signal]):timeout});
-  assert.ok(r.ok,'作品下载失败，已保留生成结果，不重新生成');
-  const chunks=[];let size=0;for await(const chunk of r.body){size+=chunk.length;assert.ok(size<=32*1024*1024,'作品超过32MiB下载限制');chunks.push(Buffer.from(chunk));}
-  const bytes=Buffer.concat(chunks),mime=sniffMedia(bytes.subarray(0,8192));assert.ok(['image/png','image/jpeg','image/webp'].includes(mime),'服务没有返回有效PNG/JPEG/WebP图片');
-  const dir=join(options.dataDir,'media/outgoing');await mkdir(dir,{recursive:true,mode:0o700});const path=join(dir,digest(bytes)+'.'+({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[mime]));
-  await writeFile(path,bytes,{mode:0o600});record.artifact={path,mime,size:bytes.length,sha256:digest(bytes)};record.state='completed';writeState(file(record.requestId),record);return bytes;
+  record.artifact=await downloadImageArtifact({directory:join(options.dataDir,'media/image-downloads'),
+   output:join(options.dataDir,'media/outgoing'),signal,openResponse:()=>{
+    const timeout=AbortSignal.timeout(120000);
+    return fetchImpl(url.href,{redirect:'error',signal:signal?AbortSignal.any([timeout,signal]):timeout});
+   }});
+  record.state='completed';writeState(file(record.requestId),record);return readFile(record.artifact.path);
  }
  return {
   enabled:settings.enabled===true,

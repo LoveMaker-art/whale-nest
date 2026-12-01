@@ -9,6 +9,7 @@ import {existsSync,mkdirSync,writeFileSync,readFileSync,unlinkSync,readdirSync,l
 import {setTimeout as delay} from 'node:timers/promises';
 import {readState,writeState} from './state.mjs';
 import {routeKey,senderKey} from './routing.mjs';
+import {fileDigestSync} from './file-digest.mjs';
 
 const exec=promisify(execFile),sha=value=>createHash('sha256').update(value).digest('hex');
 const supported=new Set(['clawchat_send_file','clawchat_send_image','clawchat_send_voice','clawchat_send_message']);
@@ -152,7 +153,7 @@ export function createOfficialDelivery(options,route,{run}={}){
       draft.artifact={...draft.artifact,path:target,temporary:true};draft.input.path=target;
      }else{
       assert.ok(within(realpathSync(options.cwd),realpathSync(artifact.path)),'Direct artifact must be in Workspace');
-      assert.equal(sha(readFileSync(artifact.path)),artifact.sha256,'Direct artifact changed');
+      assert.equal(fileDigestSync(artifact.path,{expectedSize:artifact.size}),artifact.sha256,'Direct artifact changed');
      }
     }
     Object.assign(draft,{fingerprint:expected,state:'prepared',host:hostname(),submitterPid:process.pid,
@@ -207,7 +208,7 @@ export async function executeOfficialDelivery(file,{run=exec}={}){
   }catch{/* Missing optional process evidence keeps uncertain files pinned. */}
   if(record.artifact){
    assert.ok(!lstatSync(record.artifact.path).isSymbolicLink(),'附件路径已改变，未提交');
-   assert.equal(sha(readFileSync(record.artifact.path)),record.artifact.sha256,'附件内容已改变，未提交');
+   assert.equal(fileDigestSync(record.artifact.path,{expectedSize:record.artifact.size}),record.artifact.sha256,'附件内容已改变，未提交');
   }
   record.submittedAt=Date.now();writeState(file,record);
   let response;

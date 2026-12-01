@@ -22,6 +22,18 @@ WIDE_REFRESH_LABEL = 'c2b1e3b50aedc9c758dc54bd2cdf1d4f6d057422c21d71b1f9e308fa32
 WIDE_REFRESH_HOVERED_LABEL = 'ca2078a0eac2f8782c01c1c3d38e62b86f22d4e11ab7ee2ff0ede86afe310d27'
 LOGIN_SIZES = {(320, 460), (640, 424)}
 
+
+def login_window_due(now, last_check, *, requested_at=None, wall_time=0,
+                     pending=False, deferred=False):
+    if pending:
+        return True
+    age = wall_time * 1000 - requested_at if isinstance(requested_at, (int, float)) else -1
+    # The owner login controller keeps observing delayed phone confirmation
+    # for ten minutes. Reconstruct that lease after a manager restart too.
+    active = 0 <= age <= 10 * 60 * 1000
+    interval = (2 if deferred else .5) if active else 30
+    return now - last_check >= interval
+
 RISK_MESSAGE_MASK = '37b9ecf75c4b35f011c1f99e02ba22d15a286ae9768c377f329b9dc6980cbd80'
 
 

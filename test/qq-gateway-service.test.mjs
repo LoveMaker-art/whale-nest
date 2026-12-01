@@ -8,6 +8,26 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
+test('idle QQ does not keep taking screenshots; a requested login stays observed through phone confirmation',()=>{
+ const helper=fileURLToPath(new URL('../deploy',import.meta.url));
+ const code=`import sys
+sys.path.insert(0,sys.argv[1])
+from qq_login_window import login_window_due
+assert not login_window_due(100.7,100,wall_time=1000), 'No login request must not trigger continuous screenshots'
+assert login_window_due(131,100,wall_time=1000), 'A bounded idle observation remains available'
+assert login_window_due(100.7,100,requested_at=1000000,wall_time=1001)
+assert login_window_due(100.7,100,requested_at=1000000,wall_time=1599), 'Phone confirmation remains observed for ten minutes'
+assert not login_window_due(100.7,100,requested_at=1000000,wall_time=1601)
+assert login_window_due(100.01,100,pending=True,wall_time=1601), 'Explicit owner requests wake immediately'
+assert not login_window_due(101,100,requested_at=1000000,wall_time=1001,deferred=True)
+assert login_window_due(102,100,requested_at=1000000,wall_time=1002,deferred=True)
+assert not login_window_due(100.7,100,requested_at=2000000,wall_time=1001), 'Future timestamps do not hold a login lease'
+print('Idle and active QQ observation boundaries passed')
+`;
+ const result=spawnSync('python3',['-c',code,helper],{encoding:'utf8'});
+ assert.equal(result.status,0,result.stdout+result.stderr);
+});
+
 test('QQ service retains the resource stop and waits without relaunching the desktop under an always-restart supervisor',async t=>{
  const home=mkdtempSync(join(tmpdir(),'whalenest-qq-resource-'));
  const base=join(home,'.local/share/whale-nest/qq-gateways'),snow=join(base,'snowluma-v2.4.2');

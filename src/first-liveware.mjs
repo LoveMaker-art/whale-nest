@@ -20,12 +20,16 @@ export async function publishFirstLiveware(options,kind,port,signal,dependencies
   if(!route||!resolveDeliveryTarget(options,{origin:route}).ok)return;
   const binding=readState(join(options.dataDir,'first-binding.json'),null);
   if(!binding?.identity)return;
+  const core=readState(join(options.dataDir,'binding-core.json'),null);
+  const path=join(options.dataDir,'song-liveware.json'),previous=readState(path,null);
+  const stamp=record=>hash([options.instanceId,binding.id,binding.platformInstanceId,
+    binding.identity,route,options.clawchat.delivery?.configPath,core?.coreEpoch,core?.pid,port,record]);
+  // An idle pass performs no platform write. Invalidate locally on identity,
+  // Core or upstream changes; actual operations below still verify live state.
+  if(verified.get(path)===stamp(previous))return;
   const platform=dependencies.platform??clawchatBindingState(options.clawchat.delivery.configPath,route.account,{options});
   platform.verify(binding.identity);
   const commands=dependencies.commands??livewareCommands(options);
-  const path=join(options.dataDir,'song-liveware.json'),previous=readState(path,null);
-  const stamp=hash([binding.identity,previous]);
-  if(verified.get(path)===stamp)return;
   const control={signal};
   const upstream='http://127.0.0.1:'+port;
   if(previous?.url){
@@ -38,7 +42,7 @@ export async function publishFirstLiveware(options,kind,port,signal,dependencies
       assert.equal(publication.url,new URL(previous.url).href,'Song app URL changed');
       const record={...previous,binding:route.account,owner:route.sender,agent:binding.identity.agent,
         appId:id,url:publication.url,upstream};
-      writeState(path,record);verified.set(path,hash([binding.identity,record]));return;
+      writeState(path,record);verified.set(path,stamp(record));return;
     }
     // Retire a copied local reference without deleting the source cloud app.
   }
@@ -103,5 +107,5 @@ export async function publishFirstLiveware(options,kind,port,signal,dependencies
   assert.equal(publication.url,app.url);
   progress={...progress,binding:route.account,owner:route.sender,agent:binding.identity.agent,
     appId:app.appId,url:publication.url,upstream};
-  save();verified.set(path,hash([binding.identity,progress]));
+  save();verified.set(path,stamp(progress));
 }

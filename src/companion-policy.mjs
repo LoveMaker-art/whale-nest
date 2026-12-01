@@ -6,13 +6,14 @@ import {readState,writeState} from './state.mjs';
 import {hash,routeKey,senderKey,ownerScope,resolveDeliveryTarget} from './routing.mjs';
 import {parseReply} from '../vendor/aurabot/src/chat/reply.js';
 import {withCompanionDefaults,defaultInterests} from './companion-defaults.mjs';
+import {instanceMemoryPressure} from './memory-pressure.mjs';
 
 export function localClock(at,zone='Asia/Shanghai') {
  const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(at)).map(x=>[x.type,x.value]));
  return {date:`${p.year}-${p.month}-${p.day}`,minutes:Number(p.hour)*60+Number(p.minute)};
 }
 const terminal=new Set(['confirmed','failed','cancelled','suppressed']);
-export function createCompanionPolicy(options,route,{now=Date.now,available=()=>true}={}) {
+export function createCompanionPolicy(options,route,{now=Date.now,available=()=>true,memoryPressure=instanceMemoryPressure}={}) {
  options=withCompanionDefaults(options);
  const scope=ownerScope(options),legacyScope=hash([options.instanceId,routeKey(route),senderKey(route)]),file=join(resolve(options.dataDir),'companion-policy.json');
  const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:22,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
@@ -40,6 +41,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  const gatewayStatus=gateway?.type==='snowluma'&&gateway.loginQrFile
   ?join(dirname(dirname(resolve(gateway.loginQrFile))),'managed-status.json'):null;
  function backgroundPressure(){
+  if(memoryPressure())return true;
   if(!gatewayStatus)return false;
   try{
    const status=readState(gatewayStatus,{});

@@ -22,6 +22,25 @@ function fixture(t){
 const app={appId:'app-new',name:'鲸栖歌曲',publicUrl:'https://app-new.apps.clawling.io/'};
 const bound={appId:app.appId,publicUrl:app.publicUrl,registeredInClawChat:true};
 
+test('a stable publication avoids repeated identity CLI reads, but a new Core or port verifies again',async t=>{
+ const f=fixture(t);let checks=0,lists=0;
+ const deps={platform:{verify(){checks++;}},commands:{
+  listApps:async()=>{lists++;return [app];},createApp:async()=>app,bindTunnel:async()=>bound,
+ }};
+ await publishFirstLiveware(f.options,'song',8898,undefined,deps);
+ const first=checks;
+ for(let n=0;n<12;n++)await publishFirstLiveware(f.options,'song',8898,undefined,deps);
+ assert.equal(checks,first,'Idle publication must return before starting identity/config commands');
+ writeState(join(f.options.dataDir,'binding-core.json'),{coreEpoch:'next-core',pid:process.pid});
+ await publishFirstLiveware(f.options,'song',8898,undefined,deps);
+ assert.ok(checks>first,'A new Core must invalidate the old publication observation');
+ const afterRestart=checks;
+ await publishFirstLiveware(f.options,'song',8899,undefined,deps);
+ assert.ok(checks>afterRestart,'A different local upstream must not reuse the old observation');
+ assert.equal(readState(f.path).upstream,'http://127.0.0.1:8899');
+ assert.equal(lists,2);
+});
+
 test('background observations cannot authorize a new publication write',async t=>{
  const f=fixture(t);let checks=0,creates=0,binds=0;
  const deps={platform:{verify(){}},beforeWrite:async()=>{checks++;if(checks===2)throw Error('selection unavailable');},commands:{

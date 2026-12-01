@@ -644,6 +644,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       importLegacy: snapshot => enqueue(() => memoryAdapter.exclusive(() => importLegacy(snapshot, memory, directory))),
       rollbackLegacy: sourceHash => enqueue(() => memoryAdapter.exclusive(() => rollbackLegacy(sourceHash, directory))),
       outbox: () => structuredClone(Object.values(state.outbox)),
+      pendingOutbox: () => structuredClone(Object.values(state.outbox).filter(intent=>intent.state==='pending')),
       async prepareNotice(id) {
         const intent=state.outbox[id];
         if(intent?.state!=='pending')return null;

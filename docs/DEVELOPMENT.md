@@ -66,6 +66,8 @@ GitHub 预发行标签使用 `v` 加完整版本号。发行资产包含同版�
 
 源码测试使用[scripts/source-mode.mjs](../scripts/source-mode.mjs)：同步原始源码和`source-manifest.json`（schema=1、version、files相对路径到SHA-256的映射），不执行发行构建。preflight校验源码、原绑定、安装记录、任务和通话空闲及受控AGENTS；activate保存独立恢复点，停止原服务，切换自有启动接线和dataDir/source-candidate.json，再恢复同一Core/SDK及两个Liveware。失败恢复启动文件和原指令来源，用户会话、设置与回执保留。
 
+Linux的自有引导在准备完成后通过[进程交接](../src/process-handoff.mjs)进入同一个官方公开serve入口，保持主管PID、工作目录、环境和标准流，不再额外常驻一个等待子进程的Node；缺少execve的平台沿用原spawn监管。运维用实际SDK和supervisor程序归属判断运行状态，不要求入口进程的argv仍显示serve-media.mjs。不要跳过引导准备或绕过官方发行选择。
+
 共享通话候选在preflight及activate命令末尾加`--enable-shared-call`，登记`realtime.mode=shared`并保留现有音色等设置；旧`--enable-independent-call`仅作为入口别名保留，新源码不再启用独立会话。升级前先完成目标声明的官方最低版本检查，未登记的历史私聊先经正常文字回合建立对应关系。这个首次接入边界不等同于已有共享映射的重启恢复。
 
 ```sh
@@ -222,6 +224,8 @@ QQ程序配置必须保留`pre_stop_hook=/usr/bin/python3 /home/node/projects/wh
 实例的`qq.gateway`选择`snowluma`，控制台使用回环5099及独立`tokenFile`。`loginQrFile`和`loginRequestFile`指向服务私有`login/qr.json`、`request.json`，只有运维可配置。有效码直接复用，失效时在原QQ窗口刷新，不重启QQ或SnowLuma；原ClawChat媒体发送负责回执。实际窗口状态写入同目录status.json，二维码PNG按请求号、时间及摘要核对，不能仅凭PNG文件新写入就认定二维码有效。
 
 运维以实际网关回执校验账号和聊天通道。二维码和登录状态留在实例私有目录。主人关联仍需原聊天确认。资源状态由宿主采样，后台任务按内存门禁延后。
+
+QQ窗口在无活动登录时每30秒观察，主人请求立即唤醒，之后沿现有10分钟手机确认期密集跟踪；在线身份仍持续核验。SDK另直接读取cgroup提供不依赖QQ的后台压力门禁，不新增监控进程。图片下载的media/image-downloads只存未完成分片：单个32 MiB、临时总量64 MiB、每实例进程串行；取消／失败清分片，保留原URL及生成回执，不能为清临时文件重新生成。对比内存时分别记录进程PSS、cgroup文件页及真实账号负载，不把清cache或单次重启当成净收益。[整体内存优化与边界](technical/instance-memory-optimization.md)
 
 ## 功能运维入口
 

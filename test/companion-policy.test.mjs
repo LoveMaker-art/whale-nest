@@ -8,6 +8,17 @@ import {createCompanionPolicy,budgetedStream,localClock} from '../src/companion-
 async function fixture(t,limit=2){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-policy-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));let at=Date.parse('2026-11-14T01:00:00Z');
  const route={channel:'clawchat',account:'agent',sender:'alice',conversation:'dm',kind:'private'},options={instanceId:'test',dataDir,owners:[route],clawchat:{route},activities:{automatic:true,maxDailyBackgroundModelCalls:limit}};
  const now=()=>at,policy=createCompanionPolicy(options,route,{now});return {options,route,now,policy,setTime:v=>{at=Date.parse(v);}};}
+test('instance memory pressure defers background work even when QQ is not configured',async t=>{
+ const f=await fixture(t);let pressure=true,calls=0;
+ const policy=createCompanionPolicy(f.options,f.route,{now:f.now,memoryPressure:()=>pressure});
+ policy.configure({idleMinutes:0,interests:['视频']});
+ assert.equal(policy.backgroundPressure(),true);
+ assert.equal((await policy.tick({dispatch:()=>{calls++;return true;}})).reason,'memory-pressure');
+ assert.equal(calls,0);
+ await Array.fromAsync(budgetedStream(policy,{messages:[{role:'user',source:{kind:'user'}}]},async function*(){calls++;yield {type:'finish'};}));
+ assert.equal(calls,1,'Normal foreground chat stays available');
+ pressure=false;assert.equal(policy.backgroundPressure(),false);
+});
 test('zero background limit stops dispatch while normal foreground streaming remains available',async t=>{
  const f=await fixture(t,0);f.policy.configure({idleMinutes:0,interests:['鲸鱼']});let calls=0;
  assert.equal((await f.policy.tick({dispatch:()=>{calls++;}})).reason,'background-model-disabled');assert.equal(calls,0);

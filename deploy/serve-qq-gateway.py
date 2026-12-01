@@ -17,7 +17,7 @@ import time
 import traceback
 import urllib.request
 from qq_gateway_lifecycle import stop_desktop
-from qq_login_window import QQLoginWindow
+from qq_login_window import QQLoginWindow, login_window_due
 from qq_gateway_memory import GatewayMemory, process_memory
 
 os.umask(0o077)
@@ -297,7 +297,9 @@ try:
             save(login / 'qr.json', {'phase': 'online', 'requestId': request_id, 'updatedAt': stamp})
             pending = None
             (login / 'qr.png').unlink(missing_ok=True)
-        if not online and (pending or not memory.deferred or tick - last_window_check >= 2):
+        if not online and login_window_due(tick, last_window_check,
+                requested_at=request.get('requestedAt') if request else None,
+                wall_time=time.time(), pending=bool(pending), deferred=memory.deferred):
             last_window_check = tick
             try:
                 frame = window.inspect()

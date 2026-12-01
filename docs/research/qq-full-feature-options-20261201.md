@@ -4,7 +4,9 @@
 
 ## 结论
 
-**当前核查的项目里，没有已经满足鲸栖全部原有QQ功能的现成低内存替换。LLBot direct仍是优先研发候选，但现在不满足完整替换条件；不是装好再补少量动作别名即可。** 已找到21个扩展在最新固定NTQQ包中缺少现成完整实现链，另有QQ空间、登录和组件兼容的适配工作。原始协议及同账号Web操作可以继续研究，不等于这些功能已经存在，也不等于它们永远无法补齐。
+**当前核查的项目里，没有已经满足鲸栖全部原有QQ功能的现成低内存替换；撤回“LLBot已经证明最接近、应优先研发”的排序。** 此前排序偏重移除QQ桌面和沿用OneBot接线，还不足以证明保留全部功能的开发量最小。补查发现Lagrange Core有Milky清单未反映的真实底层能力，还遗漏了持续维护的Yogurt／Acidify路线。各候选优势交叉，不能只按对外动作名或README清单排优劣。
+
+LLBot已找到21个扩展在最新固定NTQQ包中缺少现成完整实现链，另有QQ空间、登录和组件兼容的适配工作。原始协议及同账号Web操作可以继续研究，不等于这些功能已经存在，也不等于它们永远无法补齐。
 
 用户要求允许内部等价实现，但用户能完成的事情、作用对象、权限、受众、真实回执、重启恢复与未知不重放均须保留。暂时不能宣布“换了以后功能不减”。本轮不据内存更小、GitHub星数、接口同名或基本聊天成功作迁移决定。
 
@@ -43,7 +45,8 @@
 | 项目 | 降内存的基础 | 按全功能标准的结论 |
 | --- | --- | --- |
 | LLBot direct | 官方明确不依赖QQ客户端，可移除QQ/Electron及其专用图形辅助组件 | 基础接口较丰富，仍缺下列复杂动作及空间兼容；需要开发补齐和完整验收，不能直接换 |
-| Lagrange V2/Milky | 独立协议；官方AOT镜像不安装QQ/Xvfb/DBus | 当前服务的资料、表情、部分群管理/文件与空间覆盖不足；需要新增接口及与OneBot接线的转换 |
+| Lagrange V2/Milky | 独立协议；官方AOT镜像不安装QQ/Xvfb/DBus | Core已有群待办请求链，部分Milky缺口只需封装修正；也有真实底层缺口，不能只按Milky清单判定开发量 |
+| Yogurt／Acidify | 独立PC／Android协议；提供Linux原生二进制，无需QQ桌面 | 资料、群文件、公告等有Core和Milky实现；需新增Milky接线，仍未见群待办、群相册和空间业务的现成完整链，签名服务另备 |
 | Waylay v0.4.5 | 跳过部分GUI加载，但仍装QQ/Electron、Xvfb/DBus | 有近期维护，但多个动作是返回成功的空实现，直接排除本轮完整替换 |
 | icqq-onebot Rust | 官方描述为独立协议端 | 官方可核查的是发行与问题仓，源仓公开不可取，签名服务须自备；RC未完成24小时真号长跑，没有全功能证明 |
 | NapCat/Chronocat等历史方案 | 多数仍有客户端依赖 | 未找到当前维护恢复及全功能低内存依据，不优先新建生产替换 |
@@ -79,12 +82,20 @@ Waylay的set_qq_profile、set_qq_avatar等返回null，adapter会包装为ok；�
 
 Lagrange V2当前Milky清单的图/语音/视频已有双向支持条目，但昵称/bio、出站face、部分文件/管理员/公告/历史事件及空间仍缺当前服务覆盖；不能笼统写“它不能多媒体”，也不能笼统写“它有媒体所以完整”。清单可能落后于代码，真实兼容须逐项确认。[Milky清单](https://github.com/LagrangeDev/Lagrange.Core/blob/e1bd4baa16fa86ef000154e3eecb7816a29b63a7/Lagrange.Milky/README.md)。
 
+### 用户质疑推荐排序后的补查
+
+**检查底层真实实现后，不能沿用“Lagrange一定比LLBot投入更大”的判断。** 固定提交e1bd4baa的Core已有SetGroupTodo、GetGroupTodo、FinishGroupTodo和RemoveGroupTodo及真实编解码／请求服务；LLBot本轮未找到这套现成实现。但Lagrange的查询返回及完成／删除参数与鲸栖动作语义仍需核对，不能直接算四项已无损适配。群文件上传也有Core返回FileId、Milky封装却丢弃返回值的具体实例，属于服务层修正，不是底层没有能力。相反，出站Face和MarketFace在Core的Build中明确抛NotSupportedException，属于真实底层缺口。群规则有协议字段模型而无相应公共操作，也不能算已实现。[固定Core源码](https://github.com/LagrangeDev/Lagrange.Core/tree/e1bd4baa16fa86ef000154e3eecb7816a29b63a7/Lagrange.Core)、[固定Milky源码](https://github.com/LagrangeDev/Lagrange.Core/tree/e1bd4baa16fa86ef000154e3eecb7816a29b63a7/Lagrange.Milky)。逐项行号见本轮lagrange-core-comparison.md。
+
+Yogurt此前未纳入比较，本次补查[Acidify固定提交20b7f21](https://github.com/LagrangeDev/acidify/tree/20b7f21d5854cb7fd56c2a0bbc14a2cdd0219f61)：原仓包含协议Core、Milky服务及Yogurt运行器；[官方构建发行](https://github.com/SaltifyDev/yogurt-releases/releases/tag/v0.1.0-dev.264)于12月1日提供Linux x64／arm64原生二进制。昵称／签名、群文件重命名、设管理员及公告在Core和Milky都有实际调用；普通表情有出站转换。源码中的Qzone命令白名单和Cookie接口不代表已有空间发布／评论等业务。当前仍未找到群待办、群相册、空间完整业务的现成链，不能宣布它全量领先或能直接替换。它需要可用的外部签名API；选用Lagrange PC签名服务时另有账号白名单和Token流程，不将其当作面向全部用户自动可用的服务。[资料实现](https://github.com/LagrangeDev/acidify/blob/20b7f21d5854cb7fd56c2a0bbc14a2cdd0219f61/acidify-core/src/commonMain/kotlin/org/ntqqrev/acidify/SystemOps.kt#L310)、[Milky资料接口](https://github.com/LagrangeDev/acidify/blob/20b7f21d5854cb7fd56c2a0bbc14a2cdd0219f61/acidify-milky/src/commonMain/kotlin/org/ntqqrev/acidify/milky/api/handler/System.kt#L123)、[官方开始使用](https://acidify.ntqqrev.org/yogurt/start)、[签名准入说明](https://github.com/LagrangeDev/SignApiGuide)。不要与仍需QQ客户端的LLOneBot/yogurt-pmhq分支混淆。
+
+现有SnowLuma减负最容易保持原有接线，但已测大头仍在QQ进程；尚无已核实的官方无QQ模式，也没有全功能负载下的减负实测。Waylay的精简GUI加载能作为架构对照，但迁移SnowLuma动作到它的内核加载器属于新开发，不能当成现成可靠替换。本轮不据此承诺节省数值。
+
 NapCat官方当前仅剩结束声明，未查到恢复；SnowLuma原QQ仓和文档公开入口404。SnowLuma组织今天还有SnowMira/SnowHalo发行，但分别面向ChatGPT/Antigravity的Windows工具，并非QQ接入后继；不能把原仓404说成整个团队退出。[NapCat现状](https://github.com/NapNeko/NapCatQQ/blob/105f38e3ecb1428c147e0f9165f65f854233d988/README.md)、[SnowLuma组织](https://github.com/SnowLuma)。
 
 ## 推荐的后续范围
 
 1. 继续保留现有SnowLuma完整能力基线和必要回退材料，不因为新候选能聊天就切换。4 GiB不视为性能问题已解决。
-2. 如选择LLBot研发路线，先固定兼容组件组合，为21项和空间/资料/登录专用功能逐一取得等价实现证据；需要新增协议能力的明确标为研发，不当作现成适配。
+2. 在选择LLBot、Lagrange或Yogurt前，按同一功能基线区分已实现、只需服务映射、需新协议／Web实现及尚无路径。LLBot还需先固定兼容组件组合；不能因已有OneBot适配就默认研发量最小。
 3. 功能完整路径成立后，再用同账号测扫码、媒体、群管理、空间、重启/掉线和全功能负载的内存；没有成功记录的项目列明未验收。当前不承诺任何固定MiB节省。
 4. 现有栈减负可以独立评估，但未登录按需启动只节省未使用时资源，不解决登录后完整负载；将QQ搬到别的机器只是转移占用，不算总内存压缩。均不能代替本次全功能要求。
 

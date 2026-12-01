@@ -69,7 +69,7 @@ test('compiled Bun Core redirects only our external modules, including assets, a
   const f=fixture(t),preload=join(f.root,'scripts/source-preload.mjs');
   mkdirSync(dirname(preload),{recursive:true});mkdirSync(join(f.root,'src'));
   copyFileSync(fileURLToPath(new URL('../scripts/source-preload.mjs',import.meta.url)),preload);
-  for(const file of ['source-candidate.mjs','platform-client.mjs','platform-query.mjs','state.mjs'])copyFileSync(fileURLToPath(new URL('../src/'+file,import.meta.url)),join(f.root,'src',file));
+  for(const file of ['source-candidate.mjs','platform-client.mjs','platform-query.mjs','platform-observation.mjs','routing.mjs','state.mjs'])copyFileSync(fileURLToPath(new URL('../src/'+file,import.meta.url)),join(f.root,'src',file));
   const entry=join(f.root,'entry.mjs'),binary=join(f.root,'clawchat-connect');
   writeFileSync(entry,'const own=(await import(process.env.TEST_OWN)).default;const official=(await import(process.env.TEST_OFFICIAL)).default;console.log(JSON.stringify({own,official}));');
   execFileSync(bun,['build',entry,'--compile','--outfile',binary],{stdio:'pipe',timeout:20000});

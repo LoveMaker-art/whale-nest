@@ -22,6 +22,16 @@ function fixture(t){
 const app={appId:'app-new',name:'鲸栖歌曲',publicUrl:'https://app-new.apps.clawling.io/'};
 const bound={appId:app.appId,publicUrl:app.publicUrl,registeredInClawChat:true};
 
+test('background observations cannot authorize a new publication write',async t=>{
+ const f=fixture(t);let checks=0,creates=0,binds=0;
+ const deps={platform:{verify(){}},beforeWrite:async()=>{checks++;if(checks===2)throw Error('selection unavailable');},commands:{
+  createApp:async()=>{creates++;return app;},bindTunnel:async()=>{binds++;return bound;},
+ }};
+ await assert.rejects(publishFirstLiveware(f.options,'song',8898,undefined,deps),/selection unavailable/);
+ assert.equal(readState(f.path).operations.create.state,'succeeded');assert.equal(readState(f.path).operations.bind.state,'unissued');assert.equal(binds,0);
+ await publishFirstLiveware(f.options,'song',8898,undefined,deps);assert.equal(creates,1);assert.equal(binds,1);assert.equal(checks,3);
+});
+
 test('a copied song link cannot suppress the new account app; an existing owned app is reused',async t=>{
   const f=fixture(t);let creates=0,binds=0,lists=0;
   writeState(f.path,{binding:'agent',owner:'owner',url:'https://app-source.apps.clawling.io/'});

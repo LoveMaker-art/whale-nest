@@ -1,4 +1,4 @@
-import {deferStartupComponent} from './startup-state.mjs';
+import {deferStartupComponent,startupStatus} from './startup-state.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
@@ -18,12 +18,12 @@ export async function serveLiveware(kind, configPath, signal, interval = 2000, i
   const bound=()=>{try{requireCurrentInstanceBinding(options);return !!route;}catch(error){
     if(error.code==='FIRST_BINDING_PENDING')return false;throw error;
   }};
-  while ((await isCurrent())!==false && enabled(options) && !bound()) {
+  while (enabled(options) && !bound()) {
     await delay(interval, undefined, {signal});
     options = read();
     route = options.clawchat?.route;
   }
-  if ((await isCurrent())===false || !enabled(options)) return;
+  if (!enabled(options)) return;
   assert.ok(resolveDeliveryTarget(options, {origin:route}).ok, 'Liveware requires a verified private binding');
   let server;
   if (kind === 'call') {
@@ -53,7 +53,9 @@ export async function serveLiveware(kind, configPath, signal, interval = 2000, i
       if (!enabled(current)) return;
       assert.ok(currentRoute && routeKey(route) === routeKey(currentRoute)
         && senderKey(route) === senderKey(currentRoute), 'Liveware binding changed');
-      try { await publishFirstLiveware(current, kind, server.port, stop); }
+      try { await publishFirstLiveware(current, kind, server.port, stop,{
+        beforeWrite:async()=>assert.equal(await isCurrent({fresh:true}),true,'Publication needs a fresh active selection'),
+      }); }
       catch (error) { if (!stop.aborted) {deferStartupComponent(current,'song-liveware');console.error('[whalenest-liveware] publication will retry', error.name);} }
       await delay(interval, undefined, {signal:stop});
     }
@@ -67,7 +69,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const [, , kind, configPath] = process.argv;
     const options = JSON.parse(readFileSync(configPath, 'utf8'));
-    const installed=()=>installedPluginAsync(options);
+    const installed=fresh=>installedPluginAsync(options,undefined,{background:!fresh});
     // Core acquires this page before opening its management endpoint. Locate
     // our own code locally; verify the live selection before publication.
     const entry = selectedSourceRuntime(options);
@@ -75,8 +77,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const candidate=inspectSourceCandidate(options,entry);
     const source = candidate?join(candidate.root,'src/liveware-service.mjs'):join(ownRoot(options,entry),'src/liveware-service.mjs');
     const {serveLiveware:run} = await import(pathToFileURL(source));
-    await run(kind, configPath, controller.signal, 2000, async () => {
-      let current;try{current=await installed();}catch{return null;}
+    await run(kind, configPath, controller.signal, 2000, async ({fresh=false}={}) => {
+      const local=selectedSourceRuntime(options);
+      if(local?.activeArtifact!==entry.activeArtifact||local?.activationGeneration!==entry.activationGeneration
+        ||inspectSourceCandidate(options,local,{verify:false})?.manifestSha256!==candidate?.manifestSha256)return false;
+      if(!startupStatus(options).baseReady)return null;
+      let current;try{current=await installed(fresh);}catch{return null;}
       return current?.status === 'active' && current.activeArtifact === entry.activeArtifact
         && inspectSourceCandidate(options,current,{verify:false})?.manifestSha256===candidate?.manifestSha256;
     });

@@ -89,6 +89,8 @@ export async function publishFirstLiveware(options,kind,port,signal,dependencies
       progress.operations[kind]=entry=retry;save();
     }
     assert.equal(entry.state,'unissued');
+    await dependencies.beforeWrite?.();
+    platform.verify(binding.identity);
     entry.state='pending';save(); // Unknown delivery is observed, never replayed.
     entry.result=await perform({...control,requestId:entry.requestId});entry.state='succeeded';save();
     return entry.result;

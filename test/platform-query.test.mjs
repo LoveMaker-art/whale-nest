@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {queryPlatformPlugins} from '../src/platform-query.mjs';
 
+test('a healthy management read lasting six seconds is not rejected at five seconds',async()=>{
+ const rows=await queryPlatformPlugins('/scope/config.json',{fetchImpl:(_url,{signal})=>new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>resolve(Response.json([{pluginId:'slow-but-healthy'}])),6000);
+  signal.addEventListener('abort',()=>{clearTimeout(timer);reject(signal.reason);},{once:true});
+ })});
+ assert.equal(rows[0].pluginId,'slow-but-healthy');
+});
+
 test('structured plugin metadata is configuration-scoped and independent of CLI formatting',async()=>{
  const row={pluginId:'whalenest.runtime.deepseek-harness',status:'active',version:'1.2.3',target:'linux-x64',integrity:'sha256-test',activeArtifact:'/own/entry.mjs',source:{type:'github',repository:'owner/repo',release:'v1.2.3',secret:'must-not-leave-query'},manifest:{secret:'private'},futureField:'supported'};
  const fetchImpl=async(url,init)=>{

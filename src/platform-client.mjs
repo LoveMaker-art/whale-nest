@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {queryPlatformPlugins} from './platform-query.mjs';
 import {readState,writeState} from './state.mjs';
+import {observePlatformPlugins,observationOptions} from './platform-observation.mjs';
 
 const ownId='whalenest.runtime.deepseek-harness';
 export const installationFile=options=>join(options.dataDir,'installation.json');
@@ -20,8 +21,8 @@ export const platformState=(options,ports)=>JSON.parse(platformCommand(options,[
 export function platformPlugins(options,{run=execFileSync}={}){
  const node=process.versions.bun?(process.env.WHALENEST_NODE_EXECUTABLE??'/usr/local/bin/node'):process.execPath;
  const configPath=options.clawchat?.delivery?.configPath??options.configPath;assert.ok(isAbsolute(configPath??''));
- const bytes=run(node,[fileURLToPath(new URL('./platform-query.mjs',import.meta.url)),configPath],{
-  cwd:options.cwd,encoding:'utf8',timeout:7000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe'],
+ const bytes=run(node,[fileURLToPath(new URL('./platform-query.mjs',import.meta.url)),configPath,JSON.stringify(observationOptions(options))],{
+  cwd:options.cwd,encoding:'utf8',timeout:40000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe'],
   env:{...process.env,WHALENEST_SOURCE_INSTANCE:'',BUN_OPTIONS:''},
  });
  const rows=JSON.parse(bytes);assert.ok(Array.isArray(rows),'Invalid structured plugin metadata');return rows;
@@ -31,7 +32,10 @@ export function installedPlugin(options,id=ownId,ports){
 }
 export async function installedPluginAsync(options,id=ownId,ports){
  const configPath=options.clawchat?.delivery?.configPath??options.configPath;
- return selectInstalledPlugin(options,await queryPlatformPlugins(configPath,ports),id);
+ const {background=false,...readPorts}=ports??{};
+ return selectInstalledPlugin(options,await observePlatformPlugins(options,{
+  fresh:!background,read:settings=>queryPlatformPlugins(configPath,{...readPorts,...settings}),
+ }),id);
 }
 function selectInstalledPlugin(options,metadata,id){
  const rows=metadata.filter(row=>row.pluginId===id);

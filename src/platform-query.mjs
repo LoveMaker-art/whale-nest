@@ -5,12 +5,12 @@ import {fileURLToPath} from 'node:url';
 const releaseVersion=/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*))?$/;
 
 /** Official, configuration-scoped management API; never read its backing store. */
-export async function queryPlatformPlugins(configPath,{fetchImpl=fetch}={}){
+export async function queryPlatformPlugins(configPath,{fetchImpl=fetch,timeoutMs=15000}={}){
  assert.ok(isAbsolute(configPath),'An absolute Connect configuration is required');
  const origin='http://127.0.0.1:47822';
  const response=await fetchImpl(origin+'/core/v1/plugins',{
   headers:{Origin:origin,'X-ClawChat-Connect-Core-Config-Path':configPath},
-  signal:AbortSignal.timeout(5000),redirect:'error',
+  signal:AbortSignal.timeout(Math.ceil(timeoutMs)),redirect:'error',
  });
  assert.ok(response.ok,'Official plugin manager unavailable (HTTP '+response.status+')');
  let size=0;const chunks=[];
@@ -39,6 +39,12 @@ export async function queryPlatformPlugins(configPath,{fetchImpl=fetch}={}){
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- try{console.log(JSON.stringify(await queryPlatformPlugins(process.argv[2])));}
+ try{
+  const configPath=process.argv[2],context=process.argv[3];
+  const rows=context?await (await import('./platform-observation.mjs')).observePlatformPlugins(JSON.parse(context),{
+   fresh:true,read:settings=>queryPlatformPlugins(configPath,settings),
+  }):await queryPlatformPlugins(configPath);
+  console.log(JSON.stringify(rows));
+ }
  catch(error){console.error('Official plugin metadata query failed: '+error.message);process.exitCode=1;}
 }

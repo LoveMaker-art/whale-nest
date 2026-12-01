@@ -14,6 +14,7 @@ import {createOneBotClient} from '../vendor/aurabot/src/onebot/client.js';
 import {clawchatTextDelivery} from './clawchat-text.mjs';
 import {deliverIntent} from './delivery.mjs';
 import {createClawChatCore} from './clawchat-core.mjs';
+import {installedPluginAsync} from './platform-client.mjs';
 import {syncBootstrap} from './bootstrap-deployment.mjs';
 import {ensureRuntimeActivation,runtimeActivationTarget} from './runtime-activation.mjs';
 import {runPluginUpdatePlan,isInstalledUpdateWorker} from './plugin-update-orchestrator.mjs';
@@ -75,7 +76,8 @@ export function connectUpdateHost(options, {fetchImpl=fetch,run=exec,runSync}={}
     if(apply&&entry.bootstrapRoot)syncBootstrap(options,entry);
     return apply?applyWorkspaceInstructions(plan):{state:'prepared',changed:plan.changed};
   }
-  return {installed,identity,versions,change,prepareInstructions:()=>instructions(),syncInstructions:entry=>instructions(entry,true)};
+  return {installed,installedAsync:()=>installedPluginAsync(options),identity,versions,change,
+    prepareInstructions:()=>instructions(),syncInstructions:entry=>instructions(entry,true)};
 }
 
 const selection = entry => ({version:entry.version,integrity:entry.integrity});

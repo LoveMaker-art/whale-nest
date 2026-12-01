@@ -104,6 +104,45 @@ test('manual checks recover immediately after an automatic check failed',async t
   assert.equal(readState(updateFiles(f.options).cache,null).failedUntil,undefined);
 });
 
+test('a failed installed-state read still discovers the release without repeating the failure or permitting confirmation',async t=>{
+ const f=await fixture(t);let calls=0;
+ f.host.installedAsync=async()=>{calls++;throw Error('Management read timed out');};
+ const service=createPluginUpdates(f.options,join(f.options.dataDir,'instance.json'),{host:f.host,connector:f.connector,discover:async()=>release});
+ const result=await service.perform(clawchat,{action:'check'},'检查更新');
+ assert.equal(result.state,'check-failed');assert.equal(result.target,next);assert.equal(result.currentVerified,false);assert.equal(calls,1);
+ await service.perform(clawchat,{action:'status'},'查看更新进度');assert.equal(calls,1,'Progress must not repeat the failed read');
+ await assert.rejects(service.perform(clawchat,{action:'confirm',version:next},'确认更新 '+next));
+ assert.equal(readState(updateFiles(f.options).request,null),null);
+});
+
+test('background read failures retry with a bounded delay while successful checks avoid repeated installed-state reads',async t=>{
+ const f=await fixture(t);let clock=100000,calls=0,offline=true;
+ f.host.installedAsync=async()=>{calls++;if(offline)throw Error('offline');return f.state.installed;};
+ const service=createPluginUpdates(f.options,join(f.options.dataDir,'instance.json'),{now:()=>clock,host:f.host,connector:f.connector,discover:async()=>release});
+ await service.tick();const cached=readState(updateFiles(f.options).cache,null);assert.ok(cached.failedUntil-clock>=60000&&cached.failedUntil-clock<70000);
+ await service.tick();assert.equal(calls,1);clock=cached.failedUntil+1;offline=false;
+ await service.tick();assert.equal(calls,2);await service.tick();assert.equal(calls,2);
+ assert.equal(readState(updateFiles(f.options).cache,null).failedUntil,undefined);
+});
+
+test('release rate limits are respected by automatic and manual reads',async t=>{
+ const f=await fixture(t);let clock=100000,calls=0;
+ const service=createPluginUpdates(f.options,join(f.options.dataDir,'instance.json'),{now:()=>clock,host:f.host,connector:f.connector,
+  discover:async()=>{calls++;throw Object.assign(Error('limited'),{retryAt:clock+900000});}});
+ await service.tick();assert.equal(calls,1);await service.perform(clawchat,{action:'check'},'检查更新');assert.equal(calls,1);
+ const cached=readState(updateFiles(f.options).cache,null);assert.ok(cached.failedUntil>=cached.rateLimitUntil);
+});
+
+test('legacy failure backoff and a previous Core epoch cannot suppress the repaired background checker',async t=>{
+ const f=await fixture(t);let calls=0,clock=100000;
+ writeState(updateFiles(f.options).cache,{current:current,release:null,failedUntil:clock+21600000});
+ const service=createPluginUpdates(f.options,join(f.options.dataDir,'instance.json'),{now:()=>clock,host:f.host,connector:f.connector,discover:async()=>{calls++;throw Error('offline');}});
+ await service.tick();assert.equal(calls,1,'Legacy six-hour backoff must be invalidated');
+ await service.tick();assert.equal(calls,1,'Same-epoch failures still back off');
+ writeState(join(f.options.dataDir,'binding-core.json'),{coreEpoch:'new-Core'});
+ await service.tick();assert.equal(calls,2,'A fresh Core observation must not inherit the old failure');
+});
+
 test('release discovery checks the pinned digest and immutable source, and orders numeric development releases',async()=>{
   assert.ok(comparePluginVersions('0.3.0-whalenest.m4.1-dev.20','0.3.0-whalenest.m4.1-dev.9')>0);
   assert.ok(comparePluginVersions('0.3.0','0.3.0-whalenest.m4.1-dev.99')>0);

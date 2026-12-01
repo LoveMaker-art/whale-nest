@@ -113,6 +113,11 @@ async function boundedJson(url, fetchImpl, redirects = false) {
       && !next.username && !next.password && !next.port);
     url = next;
   }
+  if(response?.status===429||response?.status===403&&response.headers.get('x-ratelimit-remaining')==='0'){
+    const retry=response.headers.get('retry-after'),reset=Number(response.headers.get('x-ratelimit-reset'))*1000;
+    const retryAt=retry?(Number.isFinite(Number(retry))?Date.now()+Number(retry)*1000:Date.parse(retry)):reset;
+    throw Object.assign(Error('Release source is rate limited'),{code:'RELEASE_RATE_LIMIT',retryAt:Math.max(Date.now()+60000,Number.isFinite(retryAt)?retryAt:0)});
+  }
   assert.ok(response?.ok && response.body,'Release metadata unavailable');
   const bytes=[];
   let size=0;

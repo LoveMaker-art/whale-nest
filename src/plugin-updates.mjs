@@ -32,17 +32,32 @@ export function createPluginUpdates(options, configPath, {
 }={}) {
   const config=options.pluginUpdates, files=updateFiles(options);
   const enabled=Boolean(config?.repository&&configPath&&options.clawchat?.delivery);
-  const current=()=> (host??=connectUpdateHost(options)).installed()?.version;
+  let lastCurrent;
+  const current=async()=>{
+    const selected=host??=connectUpdateHost(options);
+    return lastCurrent=(await (selected.installedAsync?.()??selected.installed()))?.version;
+  };
   const job=()=>readState(files.request,null);
   const progress=request=>readState(updateProgress(options,request.id),{phase:'queued'});
   const checkCache=()=>readState(files.cache,{checkedAt:0,release:null});
+  const displayCurrent=()=>readState(options.dataDir+'/installation.json',null)?.version??lastCurrent??checkCache().current;
+  const checkScope=()=>hash([options.instanceId,options.cwd,options.clawchat?.route,process.env.CLAWNEST_INSTANCE_ID,
+    readState(options.dataDir+'/binding-core.json',null)?.coreEpoch,
+    readState(options.dataDir+'/first-binding.json',null)?.identity,
+    readState(options.dataDir+'/installation.json',null)]);
+  function failedCheck(cached,error){
+    const failures=(cached.failures??0)+1,base=[60000,300000,900000,1800000][Math.min(failures-1,3)];
+    const jitter=parseInt(hash([options.instanceId,failures]).slice(0,4),16)%Math.max(1,Math.floor(base/10));
+    const next={...cached,failures,failedUntil:Math.max(now()+base+jitter,error?.retryAt??cached.rateLimitUntil??0)};
+    writeState(files.cache,next);return next;
+  }
   let checking, working;
   function activeProgress(request){const parent=progress(request);return {parent,value:parent.activeStep
     ?readState(updateProgress(options,parent.activeStep.id),parent):parent};}
   function view(request) {
-    if (!request) return {state:'idle',current:current()};
+    if (!request) return {state:'idle',current:displayCurrent(),currentVerified:false};
     const {parent:value,value:child}=activeProgress(request),delivery=value.notices?.[updateResultId(request.id,value.phase)],plan=child.platform?.plan;
-    return {state:value.phase,target:request.release.version,current:current(),jobId:request.id,
+    return {state:value.phase,target:request.release.version,current:displayCurrent(),currentVerified:false,jobId:request.id,
       ...(plan?{platform:{state:child.platform.state,current:plan.before.version,minimumVersion:plan.minimumVersion,target:plan.targetVersion}}:{}),
       ...(value.phase==='awaiting-platform-confirmation'?{confirmationRequired:'确认联合更新 '+request.release.version,
         message:'这一步需要先更新官方平台，原先只更新鲸栖的确认没有包含该操作。'}:{}),
@@ -83,31 +98,45 @@ export function createPluginUpdates(options, configPath, {
 
   async function check({force=false}={}) {
     if (checking) return await checking;
-    const active=current();
-    assert.ok(active,'Whale Nest is not installed');
     const cached=checkCache();
-    if (!force && cached.connector && cached.current===active && cached.repository===config.repository && cached.channel===config.channel
-      && now()-cached.checkedAt<updateInterval) return cached;
+    if(cached.rateLimitUntil>now())return {...cached,releaseCheckFailed:true};
+    if (!force && cached.connector && cached.current===displayCurrent() && cached.currentVerified!==false
+      && !cached.currentCheckFailed&&!cached.releaseCheckFailed&&cached.scope===checkScope()
+      &&cached.repository===config.repository&&cached.channel===config.channel&&now()-cached.checkedAt<updateInterval) return cached;
     checking=(async()=>{
       releaseRepository(config.repository);
+      const startedScope=checkScope();
+      const hinted=displayCurrent();
+      const discoverFrom=version=>Promise.resolve().then(()=>discover(config,version)).then(release=>({release}),error=>({error}));
+      const early=hinted?discoverFrom(hinted):null;
+      let active,currentError;
+      try{active=await current();if(!active)throw Error('Whale Nest is not active');}catch(error){currentError=error;}
       const connectorPromise=Promise.resolve().then(()=>(connector??=createOfficialConnectorInspector(options)).check())
         .catch(()=>({state:'unavailable',automaticUpdate:false,managedBy:'user',message:'暂时没有查到官方连接器版本；不影响没有平台要求的鲸栖更新。'}));
-      const [releaseResult]=await Promise.allSettled([
-        (async()=>{
-          const found=await discover(config,active);
+      const discovered=early?await early:await discoverFrom(active??'0.0.0');
+      const foundResult=active&&hinted&&active!==hinted?await discoverFrom(active):discovered;
+      let releaseResult;
+      try{
+          if(foundResult.error)throw foundResult.error;
+          const found=foundResult.release;
+          if(currentError){releaseResult={release:found,currentCheckFailed:true};}
+          else{
           const plan=found?.updatePath?await resolvePluginUpdatePlan(config,active,found,{discover}):undefined;
           const platformRequirements=found?await inspectRequirements(found,plan):[];
-          return {release:found,...(plan?{plan}:{}),...(platformRequirements.length?{platformRequirements}:{})};
-        })(),
-      ]);
+          releaseResult={release:found,...(plan?{plan}:{}),...(platformRequirements.length?{platformRequirements}:{})};
+          }
+      }catch(error){releaseResult={release:null,releaseCheckFailed:true,...(currentError?{currentCheckFailed:true}:{}),
+        ...(error.retryAt?{rateLimitUntil:error.retryAt}:{})};}
       // Advisory latest checks are not an installation prerequisite. Slow or
       // failed catalog reads must not delay an independent Whale update.
       let timer;const advisory=await Promise.race([connectorPromise,new Promise(resolve=>{timer=setTimeout(()=>resolve(cached.connector??{state:'checking',automaticUpdate:false,managedBy:'user'}),750);})]);clearTimeout(timer);
-      const next={current:active,...(releaseResult.status==='fulfilled'?releaseResult.value:{release:null,releaseCheckFailed:true}),
+      let next={current:active??hinted,currentVerified:!currentError,...releaseResult,
         connector:advisory,
-        checkedAt:now(),repository:config.repository,channel:config.channel,dismissed:cached.dismissed};
+        checkedAt:now(),scope:startedScope,repository:config.repository,channel:config.channel,dismissed:cached.dismissed};
+      assert.equal(checkScope(),startedScope,'Update check binding changed');
+      if(next.currentCheckFailed||next.releaseCheckFailed)next=failedCheck({...next,failures:cached.failures});
       writeState(files.cache,next);
-      void connectorPromise.then(value=>{const latest=checkCache();if(latest.checkedAt===next.checkedAt&&latest.current===next.current&&latest.repository===next.repository)writeState(files.cache,{...latest,connector:value});}).catch(()=>{});
+      void connectorPromise.then(value=>{const latest=checkCache();if(latest.scope===next.scope&&latest.checkedAt===next.checkedAt&&latest.current===next.current&&latest.repository===next.repository)writeState(files.cache,{...latest,connector:value});}).catch(()=>{});
       return next;
     })().finally(()=>{checking=null;});
     return await checking;
@@ -127,13 +156,15 @@ export function createPluginUpdates(options, configPath, {
       if (finished.has(state.phase)&&(!delivery||delivery.state==='pending')) runWorker(latest);
     }
     if (!notices||busy()) return;
-    if (checkCache().failedUntil>now()) return;
+    const previousCheck=checkCache();
+    if (previousCheck.scope===checkScope()&&previousCheck.failedUntil>now()) return;
     let cached;
     try {cached=await check();}
     catch {
-      writeState(files.cache,{...checkCache(),failedUntil:now()+updateInterval});
+      failedCheck(checkCache());
       return;
     }
+    if(cached.currentCheckFailed||cached.releaseCheckFailed)return;
     const preferred=target?.();
     if (preferred?.ok && cached.connector?.state==='available') {
       queue(preferred.route,'whalenest-connector-available-'+hash([options.instanceId,cached.connector.latest]),
@@ -153,8 +184,11 @@ export function createPluginUpdates(options, configPath, {
     if (action==='check') {
       let cached;
       try {cached=await check({force:true});}
-      catch {return {state:'check-failed',current:current(),message:'暂时没有读到鲸栖的发行信息，可以稍后再查。'};}
+      catch {return {state:'check-failed',current:displayCurrent(),currentVerified:false,message:'这次更新检查没有完成，可以稍后再查。'};}
       const connectorInfo={connector:cached.connector};
+      if(cached.currentCheckFailed)return {state:'check-failed',current:cached.current,currentVerified:false,
+        ...(cached.release?{target:cached.release.version}:{}),...connectorInfo,
+        message:'发行源已单独检查，本机插件状态暂未核实，尚未提交安装。可以重新检查更新。'};
       if (cached.releaseCheckFailed) return {state:'check-failed',current:cached.current,...connectorInfo,
         message:'暂时没有读到鲸栖的发行信息，可以稍后再查。'};
       if (!cached.release) return {state:'current',current:cached.current,...connectorInfo};
@@ -202,7 +236,8 @@ export function createPluginUpdates(options, configPath, {
     }
     const offer=checkCache();
     assert.ok(offer.release?.version===args.version && now()-offer.checkedAt<updateInterval &&
-      offer.current===current() && offer.repository===config.repository && offer.channel===config.channel,'请重新检查这个版本');
+      !offer.currentCheckFailed&&offer.currentVerified!==false&&offer.current===await current()
+      && offer.repository===config.repository && offer.channel===config.channel,'请重新检查这个版本');
     if (action==='dismiss') {
       writeState(files.cache,{...offer,dismissed:args.version});
       return {state:'dismissed',target:args.version};

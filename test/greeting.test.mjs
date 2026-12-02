@@ -75,7 +75,7 @@ test('Core becoming ready just after holding the greeting does not cancel the re
 
 test('clone first greeting replaces the observed platform factory input, including previously held copies',async t=>{
  const factory=readFileSync(new URL('./fixtures/clawchat-factory-greeting.md',import.meta.url),'utf8');
- for(const phase of ['ready','waiting-for-avatar','previously-held'])await t.test(phase,t=>{
+ for(const phase of ['ready','waiting-for-avatar','previously-held','managed-after-state-reset'])await t.test(phase,t=>{
   const root=mkdtempSync(join(tmpdir(),'whalenest-clone-greeting-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const options={instanceId:'fresh-clone',cwd:root,dataDir:root},persona={body:'我是鲸鱼娘。完整人格尾句。'};
   const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));
@@ -83,7 +83,11 @@ test('clone first greeting replaces the observed platform factory input, includi
   if(phase==='previously-held')writeState(join(root,'greeting-input.json'),{
    schema:1,instanceId:options.instanceId,sha256:'8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57',heldCustom:factory,
   });
-  if(phase==='waiting-for-avatar'){
+  if(phase==='managed-after-state-reset'){
+   syncGreeting(options,persona,{hold:false});
+   rmSync(join(root,'greeting-input.json'));
+  }
+  if(phase==='waiting-for-avatar'||phase==='managed-after-state-reset'){
    assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
    assert.equal(readFileSync(path,'utf8'),'');
    assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
@@ -93,6 +97,9 @@ test('clone first greeting replaces the observed platform factory input, includi
   assert.match(readFileSync(path,'utf8'),/沿用当前人格，简短、自然地打个招呼/);
   assert.equal(JSON.parse(readFileSync(join(root,'greeting-input.json'))).heldCustom,undefined);
   assert.equal(syncGreeting(options,persona,{hold:false}).state,'current');
+  const next={body:'切换后的当前人格'};
+  assert.equal(syncGreeting(options,next,{hold:false}).state,'updated');
+  assert.ok(readFileSync(path,'utf8').includes(next.body));
  });
 });
 

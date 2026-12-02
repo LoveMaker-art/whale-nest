@@ -36,9 +36,10 @@ export function syncGreeting(options,persona=currentGreetingPersona(options),{ho
   let contents='<!-- whalenest: current persona for the official first greeting -->\n'
     +'以下是我当前的人格，首次见面时也沿用同一个身份、关系和说话方式。\n\n'
     +persona.body.trim()+'\n\n---\n\n'+instruction;
-  const heldCustom=isFactoryGreeting(record?.heldCustom)?undefined:record?.heldCustom;
+  const managed=contents;
+  const heldCustom=isFactoryGreeting(record?.heldCustom)||record?.heldCustom===managed?undefined:record?.heldCustom;
   if(heldCustom!==undefined)contents=heldCustom;
-  const custom=before!==null&&!isFactoryGreeting(before)&&sha(before)!==legacy&&sha(before)!==sha(instruction)
+  const custom=before!==null&&before!==managed&&!isFactoryGreeting(before)&&sha(before)!==legacy&&sha(before)!==sha(instruction)
     &&(!record||record.instanceId!==options.instanceId||![record.sha256,record.pendingSha256].includes(sha(before)));
   if(custom&&(!hold||heldCustom!==undefined))return {state:'conflict',reason:'custom-greeting-preserved'};
   const preserve=heldCustom??(hold&&custom?before:undefined);

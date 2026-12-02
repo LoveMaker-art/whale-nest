@@ -66,7 +66,8 @@ test('owner chat selects the shared voice; Liveware only reads it and each call 
   const selectedVoice=async()=>JSON.parse(await readFile(join(dir.options.dataDir,'aurabot/config.json'))).voice.platformVoice;
   await boot();
   const list=await command({action:'list'},'你有哪些音色？');
-  for(const name of ['鲸鱼娘','小鲸娘1','小鲸娘2','小鲸娘3','小鲸娘4','大鲸娘1'])assert.ok(list.includes(name));
+  assert.equal(await selectedVoice(),'qwen-audio-3.0-tts-flash-longweimeiyi');
+  for(const name of ['小鲸娘1','小鲸娘2','小鲸娘3','小鲸娘4','大鲸娘1'])assert.ok(list.includes(name));
   assert.match(list,/搞怪逗趣/);assert.match(list,/元气活力/);
   assert.doesNotMatch(list,/龙翼雀菊|龙晖泉晴|龙薇梅翼|龙萱桃烁|龙晖杉朔/);
   assert.equal(voices.length,0,'Reading choices must not synthesize or change the preference');

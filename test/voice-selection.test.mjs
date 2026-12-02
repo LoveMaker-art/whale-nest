@@ -18,8 +18,9 @@ function fixture(t){
 
 test('approved names are selectable, defaults remain intact and legacy voices are retained',async t=>{
   const f=fixture(t),initial=f.selection.status();assert.equal(initial.voice,defaultPlatformVoice);
-  assert.deepEqual(initial.choices.map(v=>v.name),['鲸鱼娘','小鲸娘1','小鲸娘2','小鲸娘3','小鲸娘4','大鲸娘1']);
-  assert.deepEqual(initial.choices.slice(1).map(v=>v.style),['搞怪逗趣','娇嗲甜腻','呆萌软糯','元气活力','呆萌软糯']);
+  assert.equal(initial.voiceName,'小鲸娘3');assert.equal(initial.voice,'qwen-audio-3.0-tts-flash-longweimeiyi');
+  assert.deepEqual(initial.choices.map(v=>v.name),['小鲸娘1','小鲸娘2','小鲸娘3','小鲸娘4','大鲸娘1']);
+  assert.deepEqual(initial.choices.map(v=>v.style),['搞怪逗趣','娇嗲甜腻','呆萌软糯','元气活力','呆萌软糯']);
   assert.doesNotMatch(JSON.stringify(initial.choices),/龙翼雀菊|龙晖泉晴|龙薇梅翼|龙萱桃烁|龙晖杉朔|aliases/);
   assert.equal(f.calls.length,0);
   for(const [name,id]of [['小鲸娘1','longyiqueju'],['小鲸娘2','longhuiquanqing'],['小鲸娘3','longweimeiyi'],['小鲸娘4','longxuantaoshuo'],['大鲸娘1','longhuishanshuo']]){
@@ -71,8 +72,20 @@ test('restart resumes a verified selection after a failed config save without sy
   const f=fixture(t),save=f.deps.setConfig;let fail=true;
   f.deps.setConfig=value=>{if(fail){fail=false;throw Error('config save interrupted');}return save(value);};
   const selection=createVoiceSelection(f.options,f.deps),request={requestId:'interrupted'};
-  await assert.rejects(selection.change('小鲸娘3',request),/interrupted/);
+  await assert.rejects(selection.change('小鲸娘4',request),/interrupted/);
   assert.equal(f.selection.current(),defaultPlatformVoice);assert.equal(f.calls.length,1);
-  const restarted=createVoiceSelection(f.options,f.deps),result=await restarted.change('小鲸娘3',request);
-  assert.equal(result.voiceName,'小鲸娘3');assert.equal(f.calls.length,1);assert.equal(f.deps.getConfig().unrelated,'retain');
+  const restarted=createVoiceSelection(f.options,f.deps),result=await restarted.change('小鲸娘4',request);
+  assert.equal(result.voiceName,'小鲸娘4');assert.equal(f.calls.length,1);assert.equal(f.deps.getConfig().unrelated,'retain');
+});
+
+test('a saved legacy voice stays selected until the owner explicitly restores the new default',async t=>{
+  const f=fixture(t),legacy='qwen-audio-3.0-tts-flash-fy1ae4cdd1-95f01c83d3984a62bffbfcaae018a8cf';
+  f.deps.setConfig({...f.deps.getConfig(),voice:{platformVoice:legacy}});
+  const restarted=createVoiceSelection(f.options,f.deps),status=restarted.status();
+  assert.equal(status.voice,legacy);assert.equal(status.voiceName,'当前音色');
+  assert.equal(status.choices.find(v=>v.voice===legacy).default,false);
+  assert.ok(!status.choices.some(v=>v.name==='鲸鱼娘'));
+  const restored=await restarted.change('默认',{requestId:'restore-new-default'});
+  assert.equal(restored.voiceName,'小鲸娘3');assert.equal(restored.voice,defaultPlatformVoice);
+  assert.equal(f.deps.getConfig().unrelated,'retain');
 });

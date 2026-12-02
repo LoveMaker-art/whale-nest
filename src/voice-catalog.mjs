@@ -13,6 +13,7 @@ for(const entry of catalog.voices){
 }
 const defaults=catalog.voices.filter(entry=>entry.default===true);assert.equal(defaults.length,1);
 export const defaultPlatformVoice=defaults[0].voice;
+export const defaultPlatformVoiceName=defaults[0].name;
 
 export function resolvePlatformVoice(value,model){
   assert.ok(typeof value==='string'&&value.trim(),'请选择一个音色');

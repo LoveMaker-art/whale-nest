@@ -32,7 +32,7 @@ ClawChat的成功语音不再附带文字确认：自动表达仅在state=confir
 
 手动send_voice以结构化结果保留state/messageId；表达出口只识别当前完成回合中与该工具调用ID匹配的成功结果。关闭自动表达或暂停自动活动不改变手动语音成功后的显示处理。仅有send_voice调用且全部确认成功时省去额外确认文字；失败、未知、回执缺失、其他工具混合或主人明确要求同时提供文字时保留正文。textReply=true只用于主人同时要求文字的场景。语音场景指令也移除成功后补文字确认的要求，媒体发送和官方连接器保持原实现。
 
-companion_voice在两端主人私聊提供status/list/update。[voice-catalog](../../src/voice-catalog.mjs)从随包[voices.json](../../src/assets/voices.json)读取唯一昵称/ID目录及默认值：鲸鱼娘、小鲸娘1～4和大鲸娘1。list仅发布昵称、声音特点及现有内部选择字段，不发布aliases中的后台原名；工具说明与能力模板要求模型面向用户使用昵称和特点，不展示原名或ID。update接受昵称或“默认”，后台保留原名及完整ID兼容；保存仍使用相同ID，因此已有选择和按ID生成的回执不需迁移。内置目录仅适用于登记的模型，保留实例已验证自定义ID；它不是平台完整音色目录。候选不会在启动时自动替换用户选择。
+companion_voice在两端主人私聊提供status/list/update。[voice-catalog](../../src/voice-catalog.mjs)从随包[voices.json](../../src/assets/voices.json)读取唯一昵称/ID目录及默认值：小鲸娘1～4和大鲸娘1，默认小鲸娘3。list仅发布昵称、声音特点及现有内部选择字段，不发布aliases中的后台原名；工具说明与能力模板要求模型面向用户使用昵称和特点，不展示原名或ID。update接受昵称或“默认”，后台保留原名及完整ID兼容；保存仍使用相同ID，因此已有选择和按ID生成的回执不需迁移。内置目录仅适用于登记的模型，保留实例已验证自定义ID；它不是平台完整音色目录。候选不会在启动时自动替换用户选择。
 
 [voice-selection](../../src/voice-selection.mjs)集中处理状态、名称解析、短语合成核验、串行提交和稳定操作回执。唯一管理入口为两端主人私聊中的companion_voice，沿用原生手动主人授权及持久工具调用身份。设置仍只写原voice.platformVoice/platformVoices，由SDK的原setConfig持久化。核验属于前台TTS用量；失败保留原音色，同一请求不重新合成或重放已完成的旧选择。回执先记录checking，再记录checked和completed；配置保存中断时恢复已核验操作。提交前后核对当前音色；并发聊天切换按顺序执行，无关配置修改在保存时保留。
 

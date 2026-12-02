@@ -6,6 +6,7 @@ import originalVoice from './aurabot-voice.generated.mjs';
 import {selectReplyItems} from './aurabot-expression.generated.mjs';
 import {createSpeechClient} from './speech.mjs';
 import {createVoiceSelection} from './voice-selection.mjs';
+import {defaultPlatformVoiceName} from './voice-catalog.mjs';
 import {readState,writeState} from './state.mjs';
 import {hash} from './routing.mjs';
 import {nativeOperationId,requireManualOwnerTurn} from './native-tool.mjs';
@@ -76,7 +77,7 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
    if(flights.has(id))return flights.get(id);const promise=run();flights.set(id,promise);try{return await promise;}finally{flights.delete(id);}
   },
  };
- function tool(){return defineTool({name:'companion_voice',description:'主人通过私聊管理语音消息和实时通话共用音色。status查看当前音色；list查询昵称、声音特点和当前选择。面向用户使用目录返回的昵称（如小鲸娘1、大鲸娘1、默认鲸鱼娘）和声音特点，不展示后台原名或ID，也不要求用户提供ID。update的voice填所选昵称，“默认”恢复鲸鱼娘；后台兼容原名及完整ID。用户可说“查看可选音色”“换成小鲸娘4”。切换先实际合成一句短语验证，成功才保存，失败保留原音色；仅影响后续语音和下次通话，歌曲演唱预设独立。自动文字/语音偏好用companion_expression。',properties:{action:str('status/list/update'),voice:str('音色昵称，如小鲸娘1、大鲸娘1或默认')},
+ function tool(){return defineTool({name:'companion_voice',description:`主人通过私聊管理语音消息和实时通话共用音色。status查看当前音色；list查询昵称、声音特点和当前选择。面向用户使用目录返回的昵称（如小鲸娘1、大鲸娘1、默认${defaultPlatformVoiceName}）和声音特点，不展示后台原名或ID，也不要求用户提供ID。update的voice填所选昵称，“默认”恢复${defaultPlatformVoiceName}；后台兼容原名及完整ID。用户可说“查看可选音色”“换成小鲸娘4”。切换先实际合成一句短语验证，成功才保存，失败保留原音色；仅影响后续语音和下次通话，歌曲演唱预设独立。自动文字/语音偏好用companion_expression。`,properties:{action:str('status/list/update'),voice:str('音色昵称，如小鲸娘1、大鲸娘1或默认')},
   render:(_a,value)=>[{type:'text',text:JSON.stringify(value)}],
   async execute(args,exec){requireManualOwnerTurn(exec);const action=args.action??'status';assert.ok(['status','list','update'].includes(action),'Unknown voice action');
    if(action!=='update')return {ok:true,...status()};

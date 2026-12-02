@@ -8,7 +8,7 @@ import {voiceTools} from '../src/voice.mjs';
 import {parseWav} from '../vendor/aurabot/src/voice/wav.js';
 import {enablePlatformSpeech} from '../src/runtime-upgrade.mjs';
 
-const initialVoice = 'qwen-audio-3.0-tts-flash-fy1ae4cdd1-95f01c83d3984a62bffbfcaae018a8cf';
+const initialVoice = 'qwen-audio-3.0-tts-flash-longweimeiyi';
 
 async function fixture(t){
  const root=await mkdtemp(join(tmpdir(),'whalenest-speech-'));t.after(()=>rm(root,{recursive:true,force:true}));

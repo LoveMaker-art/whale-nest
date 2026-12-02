@@ -72,3 +72,37 @@ test('Core becoming ready just after holding the greeting does not cancel the re
  const second=await refreshFirstGreeting(options,null,{sync:o=>syncGreeting(o,persona,{hold:!ready})});
  assert.equal(second.pending,false);assert.match(readFileSync(join(root,'clawchat/greeting.md'),'utf8'),/完整的人格仍在这里/);
 });
+
+test('clone first greeting replaces the observed platform factory input, including previously held copies',async t=>{
+ const factory=readFileSync(new URL('./fixtures/clawchat-factory-greeting.md',import.meta.url),'utf8');
+ for(const phase of ['ready','waiting-for-avatar','previously-held'])await t.test(phase,t=>{
+  const root=mkdtempSync(join(tmpdir(),'whalenest-clone-greeting-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const options={instanceId:'fresh-clone',cwd:root,dataDir:root},persona={body:'我是鲸鱼娘。完整人格尾句。'};
+  const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));
+  writeFileSync(path,factory);
+  if(phase==='previously-held')writeState(join(root,'greeting-input.json'),{
+   schema:1,instanceId:options.instanceId,sha256:'8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57',heldCustom:factory,
+  });
+  if(phase==='waiting-for-avatar'){
+   assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
+   assert.equal(readFileSync(path,'utf8'),'');
+   assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
+  }
+  assert.equal(syncGreeting(options,persona,{hold:false}).state,'updated');
+  assert.ok(readFileSync(path,'utf8').includes(persona.body));
+  assert.match(readFileSync(path,'utf8'),/沿用当前人格，简短、自然地打个招呼/);
+  assert.equal(JSON.parse(readFileSync(join(root,'greeting-input.json'))).heldCustom,undefined);
+  assert.equal(syncGreeting(options,persona,{hold:false}).state,'current');
+ });
+});
+
+test('a user edit to a factory greeting is still independent custom content',t=>{
+ const root=mkdtempSync(join(tmpdir(),'whalenest-custom-greeting-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const options={instanceId:'custom-clone',cwd:root,dataDir:root},persona={body:'当前人格'};
+ const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));
+ const custom=readFileSync(new URL('./fixtures/clawchat-factory-greeting.md',import.meta.url),'utf8')+'\n主人自己添加的开场要求。\n';
+ writeFileSync(path,custom);
+ assert.equal(syncGreeting(options,persona,{hold:false}).state,'conflict');
+ syncGreeting(options,persona,{hold:true});syncGreeting(options,persona,{hold:true});
+ syncGreeting(options,persona,{hold:false});assert.equal(readFileSync(path,'utf8'),custom);
+});

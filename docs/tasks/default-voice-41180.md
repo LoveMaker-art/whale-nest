@@ -36,3 +36,9 @@ node scripts/test.mjs test/voice-selection.test.mjs test/speech.test.mjs test/vo
 原始记录、音频、源码清单及回归报告集中保存在忽略目录`.whale-nest/verification/default-voice-41180-20261202/`。远端临时诊断和传输材料在回收本地后清除，保留活动源码及必要恢复点。
 
 代码完成、本地及Linux回归通过、源机源码已部署且实机核验通过；尚未打包、推送或发布。
+
+## 1.2.3发行授权
+
+用户随后要求“先合并更新main分支发布最新版本”，已授权本轮打包及GitHub公开发行。代码原已在本地main，确认远端没有额外提交后，按下一补丁版本1.2.3推进。功能源码不再改动，发行说明见[1.2.3](../releases/1.2.3.md)；构建与安装证据归档到`.whale-nest/releases/1.2.3/`，沿用本任务记录。
+
+本轮范围为GitHub插件发行，不提交ClawNest商品／镜像审批，不清理用户数据，不更新官方连接器。

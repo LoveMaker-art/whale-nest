@@ -2,7 +2,7 @@
 
 ## 当前交付与待验
 
-2026-12-03，[陪伴体验修复](tasks/companion-experience-fixes.md)已完成R1—R5源码及本地回归、Stage 6文档和综合源码证据；镜像／目标实例现状复查、部署及V7仍待验。范围见[现行规格](../specs/active/companion-experience-fixes/prd.md)，尚未部署、打包、推送、合并或公开发行；Issue #1保持打开。
+2026-12-03，[陪伴体验修复](tasks/companion-experience-fixes.md)已完成R1—R5源码及本地回归、Stage 6文档和综合源码证据；镜像／目标实例现状复查、部署及V7仍待验。范围见[现行规格](../specs/archive/2026-12-03-companion-experience-fixes/prd.md)，尚未部署、打包、推送、合并或公开发行；Issue #1保持打开。
 
 | 渠道／对象 | 版本及实际确认层级 | 来源与时间 |
 | --- | --- | --- |

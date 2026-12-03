@@ -6,7 +6,7 @@
 
 ## 陪伴体验修复：源码完成，实机待验
 
-12月3日按[六项已确认规格](../specs/active/companion-experience-fixes/prd.md)接续本地规划提交及完整未发布前序，阶段检查点均在功能分支；本轮不合并、推送或关闭Issue #1。[计划](../specs/active/companion-experience-fixes/plan.md)与[验证合同](../specs/active/companion-experience-fixes/validation.md)沿原边界执行。
+12月3日按[六项已确认规格](../specs/archive/2026-12-03-companion-experience-fixes/prd.md)接续本地规划提交及完整未发布前序，阶段检查点均在功能分支；本轮不合并、推送或关闭Issue #1。[计划](../specs/archive/2026-12-03-companion-experience-fixes/plan.md)与[验证合同](../specs/archive/2026-12-03-companion-experience-fixes/validation.md)沿原边界执行。
 
 | 需求 | 已完成 | 剩余验收 |
 | --- | --- | --- |

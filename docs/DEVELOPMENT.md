@@ -195,7 +195,7 @@ Core桥从原生已完成调度日志恢复投递意图及检查点，不重新�
 
 模板采用普通Markdown，围绕鲸鱼娘自身能力分节，简短说明各自的使用入口，语气沿用当前人格；QQ接入、两端聊天与共用档案属于伙伴能力，保留在总览。ClawChat通用平台管理及更新操作沿用各自工具和Skill入口。修改模板时同步更新`src/assets/workspace-instructions.json`的SHA-256，运行`node scripts/test.mjs test/workspace-instructions.test.mjs test/workspace-instructions-native.test.mjs test/distribution-inputs.test.mjs`，验证摘要、实际原生加载和分发输入；获准打包后再执行`npm run test:distribution`验证实际随包内容。格式依据与本轮内容审阅见[连续任务记录](tasks/connector-convergence-023.md#agents内容与格式优化)。
 
-官方首次问候读取实际工作目录的`clawchat/greeting.md`。鲸栖以[运行模板](../src/assets/greeting.md)加当前完整人格和已有称呼，在准备、官方Core启动前和人格变更时同步这一确切文件；根目录的`greeting.md`不是官方输入。[部署模板](../deploy/clawchat/greeting.md)与运行模板一致。默认鲸鱼娘称“主人”且只问候；精确识别当前／旧受管内容和heldCustom，保留真正自定义及头像门禁。同步保留既有`greeting-receipt.json`，不重发已完成问候，鲸栖也不再另发欢迎语。V5回归及新克隆独立验收合同见[验证清单](../specs/active/companion-experience-fixes/validation.md#v5-开场绑定与源码候选)。
+官方首次问候读取实际工作目录的`clawchat/greeting.md`。鲸栖以[运行模板](../src/assets/greeting.md)加当前完整人格和已有称呼，在准备、官方Core启动前和人格变更时同步这一确切文件；根目录的`greeting.md`不是官方输入。[部署模板](../deploy/clawchat/greeting.md)与运行模板一致。默认鲸鱼娘称“主人”且只问候；精确识别当前／旧受管内容和heldCustom，保留真正自定义及头像门禁。同步保留既有`greeting-receipt.json`，不重发已完成问候，鲸栖也不再另发欢迎语。V5回归及新克隆独立验收合同见[验证清单](../specs/archive/2026-12-03-companion-experience-fixes/validation.md#v5-开场绑定与源码候选)。
 
 平台准备全新用户实例时，在实际 `DSH_HOME/companion/aurabot-v1/instance.json` 的 `clawchat` 段设置 `"firstBinding": true`，沿用实例内 Connect 程序和配置的绝对路径。新实例的 `owners` 为空，由 Connect 在配对后提供身份。准备未绑定的桥时可将同一实例配置传给 `prepare:connect`。已有绑定实例沿正常更新流程保留其身份和资料。
 

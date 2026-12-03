@@ -4,7 +4,7 @@
 
 **GitHub 正式版 [1.2.3](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.2.3)**（2026-12-03核对） · [版本说明](docs/releases/1.2.3.md) · [安装与接入](docs/DEVELOPMENT.md#首次开通)
 
-本地源码版本为1.2.4，含尚未部署或发行的[陪伴体验修复](specs/active/companion-experience-fixes/prd.md)。ClawNest镜像最近于12月2日确认1.2.4已发布，商品审核仍待定，本轮未复查；同版本号不代表包含本次修复。各实例最后核验版本、启用状态及待验边界见[当前状态](docs/STATUS.md#当前交付与待验)。
+本地源码版本为1.2.4，含尚未部署或发行的[陪伴体验修复](specs/archive/2026-12-03-companion-experience-fixes/prd.md)。ClawNest镜像最近于12月2日确认1.2.4已发布，商品审核仍待定，本轮未复查；同版本号不代表包含本次修复。各实例最后核验版本、启用状态及待验边界见[当前状态](docs/STATUS.md#当前交付与待验)。
 
 ## 功能
 

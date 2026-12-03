@@ -3,8 +3,84 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {syncGreeting,currentGreetingPersona} from '../src/greeting.mjs';
+import {syncGreeting,currentGreetingPersona,refreshFirstGreeting} from '../src/greeting.mjs';
 import {writeState} from '../src/state.mjs';
+
+test('the default first greeting input asks for the persona relationship address and only a greeting',t=>{
+ const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-only-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const options={instanceId:'greeting-only',dataDir:root,cwd:root};
+ const persona=currentGreetingPersona(options);
+ assert.equal(syncGreeting(options).state,'updated');
+ const input=readFileSync(join(root,'clawchat/greeting.md'),'utf8');
+ assert.ok(input.includes(persona.body),'The complete original persona reaches the official input');
+ const guidance=input.split('\n\n---\n\n').at(-1);
+ assert.match(guidance,/默认鲸鱼娘称“主人”/);
+ assert.match(guidance,/不以平台昵称替换/);
+ assert.match(guidance,/只输出简短问候/);
+ assert.match(guidance,/不介绍ClawChat或ClawNest/);
+ assert.match(guidance,/不列功能/);
+ assert.match(guidance,/不作能力邀约，也不追问/);
+ assert.equal(readFileSync(new URL('../src/assets/greeting.md',import.meta.url),'utf8'),
+  readFileSync(new URL('../deploy/clawchat/greeting.md',import.meta.url),'utf8'));
+});
+
+test('first greeting follows the current persona and the existing owner address setting',t=>{
+ const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-address-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const options={instanceId:'address',dataDir:root,cwd:root};
+ mkdirSync(join(root,'aurabot/personas'),{recursive:true});
+ const config={persona:{current:'blue'},ownerName:'船长'};
+ writeState(join(root,'aurabot/config.json'),config);
+ const body='我是蓝鲸，不是默认鲸鱼娘。我称你为船长。\nCOMPLETE_BLUE_PERSONA';
+ writeFileSync(join(root,'aurabot/personas/blue.md'),'---\nname: 蓝鲸\n---\n\n'+body+'\n');
+ assert.equal(syncGreeting(options).state,'updated');
+ const path=join(root,'clawchat/greeting.md');
+ assert.ok(readFileSync(path,'utf8').includes(body));
+ assert.match(readFileSync(path,'utf8'),/主人已设置的称呼：“船长”/);
+ writeState(join(root,'aurabot/config.json'),{...config,ownerName:'舰长'});
+ assert.equal(syncGreeting(options).state,'updated');
+ assert.match(readFileSync(path,'utf8'),/主人已设置的称呼：“舰长”/);
+ assert.doesNotMatch(readFileSync(path,'utf8'),/主人已设置的称呼：“船长”/);
+ assert.ok(readFileSync(path,'utf8').includes(body),'Address changes never rewrite the persona');
+});
+
+test('an exact previous managed input upgrades after its ownership record is lost',async t=>{
+ for(const version of ['v1','v2'])for(const form of ['complete','instruction-only'])for(const record of ['missing','reset'])
+ await t.test(`${version}/${form}/${record}`,t=>{
+ const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-upgrade-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const options={instanceId:'upgrade',dataDir:root,cwd:root};
+ const persona={body:'我是鲸鱼娘。主人与我的关系保持原样。\nPERSONA_LAST_PARAGRAPH'};
+ const previous=readFileSync(new URL(`./fixtures/whalenest-managed-greeting-${version}.md`,import.meta.url),'utf8');
+ const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));
+ writeFileSync(path,form==='complete'?previous:previous.split('\n\n---\n\n').at(-1));
+ if(record==='reset')writeState(join(root,'greeting-input.json'),{schema:1,instanceId:'reset',sha256:'reset'});
+ assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
+ assert.equal(readFileSync(path,'utf8'),'');
+ assert.equal(syncGreeting(options,persona,{hold:false}).state,'updated');
+ assert.ok(readFileSync(path,'utf8').includes(persona.body));
+ assert.match(readFileSync(path,'utf8'),/只输出简短问候/);
+ assert.doesNotMatch(readFileSync(path,'utf8'),/随后用一个简短/);
+ assert.equal(syncGreeting(options,persona,{hold:false}).state,'current');
+ });
+});
+
+test('a previous managed input held for the avatar releases the new greeting guidance',async t=>{
+ for(const version of ['v1','v2'])for(const form of ['complete','instruction-only'])await t.test(`${version}/${form}`,t=>{
+ const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-held-upgrade-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const options={instanceId:'held-upgrade',dataDir:root,cwd:root};
+ const persona={body:'我是鲸鱼娘。主人与我的关系保持原样。\nPERSONA_LAST_PARAGRAPH'};
+ const previous=readFileSync(new URL(`./fixtures/whalenest-managed-greeting-${version}.md`,import.meta.url),'utf8');
+ const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));
+ writeFileSync(path,'');
+ writeState(join(root,'greeting-input.json'),{schema:1,instanceId:options.instanceId,
+  sha256:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  heldCustom:form==='complete'?previous:previous.split('\n\n---\n\n').at(-1)});
+ assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
+ assert.equal(readFileSync(path,'utf8'),'');
+ assert.equal(syncGreeting(options,persona,{hold:false}).state,'updated');
+ assert.match(readFileSync(path,'utf8'),/只输出简短问候/);
+ assert.equal(JSON.parse(readFileSync(join(root,'greeting-input.json'))).heldCustom,undefined);
+ });
+});
 
 test('official first greeting receives the entire selected persona and preserves custom input',t=>{
   const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-'));
@@ -112,4 +188,56 @@ test('a user edit to a factory greeting is still independent custom content',t=>
  assert.equal(syncGreeting(options,persona,{hold:false}).state,'conflict');
  syncGreeting(options,persona,{hold:true});syncGreeting(options,persona,{hold:true});
  syncGreeting(options,persona,{hold:false});assert.equal(readFileSync(path,'utf8'),custom);
+});
+
+test('managed markers and similar wording never authorize replacing user edits',async t=>{
+ const previous=readFileSync(new URL('./fixtures/whalenest-managed-greeting-v2.md',import.meta.url),'utf8');
+ const edits=[previous+'\n主人新增的开场要求。\n',previous.replace('PERSONA_LAST_PARAGRAPH','主人改过的人格尾句'),
+  previous.replace('简短、自然','安静、温柔'),previous.split('\n\n---\n\n').at(-1)+'只说晚安。\n'];
+ for(const [index,custom] of edits.entries())await t.test(String(index),t=>{
+  const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-custom-edit-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const options={instanceId:'custom-edit',dataDir:root,cwd:root};
+  const persona={body:'我是鲸鱼娘。主人与我的关系保持原样。\nPERSONA_LAST_PARAGRAPH'};
+  const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));writeFileSync(path,custom);
+  assert.equal(syncGreeting(options,persona,{hold:false}).state,'conflict');
+  assert.equal(readFileSync(path,'utf8'),custom);
+  writeState(join(root,'greeting-input.json'),{schema:1,instanceId:'reset',sha256:'reset'});
+  assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
+  assert.equal(readFileSync(path,'utf8'),'');
+  assert.equal(syncGreeting(options,persona,{hold:true}).state,'held');
+  assert.equal(syncGreeting(options,persona,{hold:false}).state,'updated');
+  assert.equal(readFileSync(path,'utf8'),custom);
+  syncGreeting(options,persona,{hold:false});assert.equal(readFileSync(path,'utf8'),custom);
+ });
+});
+
+test('real avatar readiness releases the managed input while upgrades and restarts preserve official ACKs',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-avatar-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const old=process.env.CLAWNEST_INSTANCE_ID;process.env.CLAWNEST_INSTANCE_ID='greeting-avatar-instance';
+ t.after(()=>{if(old===undefined)delete process.env.CLAWNEST_INSTANCE_ID;else process.env.CLAWNEST_INSTANCE_ID=old;});
+ const identity={account:'account',agent:'agent',owner:'owner',conversation:'original-dm'};
+ const options={instanceId:'avatar',dataDir:root,cwd:root,
+  clawchat:{firstBinding:true,route:{account:'account',sender:'owner',conversation:'original-dm'}}};
+ const put=(name,value)=>writeState(join(root,name+'.json'),value);
+ const binding={schema:1,instanceId:'avatar',identity,platformInstanceId:'greeting-avatar-instance',
+  greeting:{state:'confirmed',messageId:'original-greeting-message'},avatar:{state:'pending'}};
+ put('first-binding',binding);
+ put('binding-core',{instanceId:'avatar',identity,platformInstanceId:'greeting-avatar-instance',coreEpoch:'current',state:'prepared',pid:process.pid});
+ put('binding-runtime',{identity,coreEpoch:'current',pid:process.pid});
+ const path=join(root,'clawchat/greeting.md');mkdirSync(join(root,'clawchat'));
+ const receipt=join(root,'clawchat/greeting-receipt.json'),draft=join(root,'clawchat/greeting-draft.json');
+ writeFileSync(receipt,'{ "message_id": "platform-original", "status": "delivered" }\n');
+ writeFileSync(draft,'{ "text": "原问候草稿", "request_id": "original" }\n');
+ const protectedFiles=[receipt,draft],before=protectedFiles.map(file=>readFileSync(file));
+ assert.equal((await refreshFirstGreeting(options,null)).pending,true);
+ assert.equal(readFileSync(path,'utf8'),'');
+ put('first-binding',{...binding,avatar:{state:'confirmed'}});
+ const bindingBefore=readFileSync(join(root,'first-binding.json'));
+ assert.equal((await refreshFirstGreeting(options,null)).pending,false);
+ assert.ok(readFileSync(path,'utf8').includes(currentGreetingPersona(options).body));
+ assert.match(readFileSync(path,'utf8'),/只输出简短问候/);
+ assert.equal(syncGreeting(options,{body:'切换后完整人格'}).state,'updated');
+ for(let restart=0;restart<2;restart++)assert.equal((await refreshFirstGreeting(options,null)).pending,false);
+ assert.deepEqual(readFileSync(join(root,'first-binding.json')),bindingBefore);
+ protectedFiles.forEach((file,index)=>assert.deepEqual(readFileSync(file),before[index]));
 });

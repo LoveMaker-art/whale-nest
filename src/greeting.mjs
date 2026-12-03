@@ -8,7 +8,10 @@ import {parsePersona} from '../vendor/aurabot/src/persona/personas.js';
 
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const instruction=readFileSync(new URL('./assets/greeting.md',import.meta.url),'utf8');
-const legacy='882f454b40f5571d948108090c66a0f5c9a74376e930b29d89f91d43e6b24467';
+// Exact instruction versions shipped before R5, including the former invitation.
+const managedInstructions=new Set([sha(instruction),
+  '882f454b40f5571d948108090c66a0f5c9a74376e930b29d89f91d43e6b24467',
+  '4d0873ec5bacd7202d88f7f36ed8e1cdf61f733be92b42af1b3d24cacf63a7a2']);
 // Exact, observed platform-generated input from a clean ClawNest clone. Unknown
 // inputs and user edits retain custom ownership; no platform internals are read.
 const factoryGreeting='8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57';
@@ -33,13 +36,21 @@ export function syncGreeting(options,persona=currentGreetingPersona(options),{ho
   assert.ok(persona?.body?.trim(),'Greeting requires the complete current persona');
   const path=join(options.cwd??options.dataDir,'clawchat/greeting.md'),recordFile=join(options.dataDir,'greeting-input.json');
   const before=existsSync(path)?readFileSync(path,'utf8'):null,record=readState(recordFile,null);
-  let contents='<!-- whalenest: current persona for the official first greeting -->\n'
+  const ownerName=readState(join(options.dataDir,'aurabot/config.json'),null)?.ownerName;
+  const personaInput='<!-- whalenest: current persona for the official first greeting -->\n'
     +'以下是我当前的人格，首次见面时也沿用同一个身份、关系和说话方式。\n\n'
-    +persona.body.trim()+'\n\n---\n\n'+instruction;
+    +persona.body.trim()+'\n\n---\n\n';
+  let contents=personaInput+instruction;
+  if(typeof ownerName==='string'&&ownerName.trim())contents+='\n主人已设置的称呼：“'+ownerName.trim()+'”。首次问候沿用这一称呼。\n';
   const managed=contents;
-  const heldCustom=isFactoryGreeting(record?.heldCustom)||record?.heldCustom===managed?undefined:record?.heldCustom;
+  // Without an ownership record, only exact shipped instructions and the exact
+  // current persona envelope prove management. A marker or similar prose cannot.
+  const isManaged=value=>typeof value==='string'&&(value===managed||isFactoryGreeting(value)
+    ||managedInstructions.has(sha(value))
+    ||value.startsWith(personaInput)&&managedInstructions.has(sha(value.slice(personaInput.length))));
+  const heldCustom=isManaged(record?.heldCustom)?undefined:record?.heldCustom;
   if(heldCustom!==undefined)contents=heldCustom;
-  const custom=before!==null&&before!==managed&&!isFactoryGreeting(before)&&sha(before)!==legacy&&sha(before)!==sha(instruction)
+  const custom=before!==null&&!isManaged(before)
     &&(!record||record.instanceId!==options.instanceId||![record.sha256,record.pendingSha256].includes(sha(before)));
   if(custom&&(!hold||heldCustom!==undefined))return {state:'conflict',reason:'custom-greeting-preserved'};
   const preserve=heldCustom??(hold&&custom?before:undefined);

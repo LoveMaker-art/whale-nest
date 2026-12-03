@@ -1,6 +1,6 @@
 # 陪伴体验修复连续记录
 
-对应[规格](../../specs/active/companion-experience-fixes/prd.md)、[实施计划](../../specs/active/companion-experience-fixes/plan.md)和[验收合同](../../specs/active/companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–3 保留原检查点，本次仅实施 Stage 4 / R4。
+对应[规格](../../specs/active/companion-experience-fixes/prd.md)、[实施计划](../../specs/active/companion-experience-fixes/plan.md)和[验收合同](../../specs/active/companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–4 保留原检查点，本次仅实施 Stage 5 / R5。
 
 ## Stage 1：通话正文投影（2026-12-03）
 
@@ -109,3 +109,30 @@ Stage 1对应V1原命令串行回归：6文件、39/39通过，无跳过，约35
 `npm run check`、`npm run check:vendor`、`git diff --check` 通过，三件套46个本地链接／锚点有效；来源、许可及原始人格哈希保持。证据为 `stage4-doc-checks.log`、`stage4-vendor-checks.log`、`stage4-diff-check.log`、`stage4-spec-links.log` 及 `stage4-scope-review.json`。验证清单的现有V4入口未改名或扩展命令，无须修改其验收合同。
 
 交付层级：仅Stage 4 / R4代码完成、本地V4及完整源码回归通过，3项计划任务已勾选，功能分支提交阶段检查点（R4 / Issue #1）。Stage 1–3源码保留，Stage 5–6及手机、真实模型、指定测试机和用户体验继续待后续阶段。本次没有部署、重启生产服务、打包、推送、合并、发布或更改Issue状态；没有真实账号及付费调用。未发现规格缺口，也没有连续三次修复失败。
+
+
+## Stage 5：默认首次问候只打招呼（2026-12-03）
+
+接续 Stage 4 检查点 `955a8b4`，功能分支仍为 `t3/companion-stage-one-fixes`，初始工作区干净；规划提交 `9c6528c5213ed036429966470b665df099338a88` 及全部未发布前序仍在祖先链。沿用现有产品与技术文档，没有读取历史规格归档或创建缺失地基；Stage 1–4 产品源码保持，Stage 6 未实施。恢复路径为撤回本阶段功能分支检查点；没有部署、运行配置或用户数据需要回退。
+
+### 实现与红绿证据
+
+- 首个探针通过真实 `syncGreeting` 入口捕获默认输入缺少关系称呼和纯问候约束。受管资源及部署模板增量补入：默认鲸鱼娘称“主人”、沿用当前人格和已设称呼、不以平台昵称替换，只简短打招呼，不介绍平台、列功能、能力邀约或追问；完整原人格保留，没有固定问候台词。证据为忽略目录 `.whale-nest/verification/companion-experience-fixes/stage5-{red,green}-guidance.log`。
+- 第二个探针捕获原输入没有带入已有 `aurabot/config.json` 的 `ownerName`。现在沿用这份既有称呼设置，不增加第二份状态；切换人格或修改称呼后同步更新，完整人格正文不改写。证据为 `stage5-{red,green}-address.log`。
+- 上一版完整受管输入在归属记录缺失时原来被当作自定义冲突；仅按已发布的精确指引摘要及当前完整人格包裹识别后可接续。固定 v1/v2 输入样本分别来自原能力邀约版和本轮基线的两行问候版；兼容指引单独保存和完整输入、记录缺失/重置、头像等待/释放，不按标记或相似度覆盖用户编辑。证据为 `stage5-{red,green}-previous.log` 和 `stage5-previous-matrix.log`。
+- `heldCustom` 中的旧受管输入原来会在头像释放后恢复旧指引；同一精确识别现在也用于保留副本。定向探针先使用有效空输入摘要重现旧指引恢复，再修复为新版输入，真正用户自定义仍逐字保留。证据为 `stage5-{red,green}-held.log`；首轮替身记录使用了不匹配的摘要，已在产品改动前修正，未作为根因证据。
+- 追加保护回归覆盖用户修改旧模板、完整人格或仅指引后的保留，真实启动状态的头像未就绪→就绪，以及同步、人格变更和重复准备后原绑定、官方问候草稿/ACK逐字不变。源码选择回归通过实际候选 `greeting.mjs`、依赖与新版资源调用 `syncGreeting`，验证新输入生效且安装资源未改动；没有新增发送器、模型分类、官方Core/私库或协议改动。证据为 `stage5-protection.log` 和 `stage5-source-resource.log`。
+
+### 验收状态
+
+V5 命令 `node scripts/test.mjs test/greeting.test.mjs test/first-binding.test.mjs test/startup-state.test.mjs test/source-candidate.test.mjs test/runtime-activation.test.mjs`：5文件、62/62通过，无跳过，约22.0秒，资源停止为false。原首配回归覆盖官方唯一发送方、旧发送中记录核对和重启不重新生成。原始输出和同指纹报告为 `stage5-v5.log` 与 `stage5-v5-report.json`。
+
+环境为 macOS arm64、Node v24.22.2、Python 3.15.2（含SQLite），见 `environment-stage5.json`；沿用单机串行、并发1及V8堆384MiB。项目没有typecheck脚本，3个变更JS使用 `node --check` 补充语法检查，不将其代替功能回归。问候验证覆盖实际同步和源码加载入口；账号/模型/平台响应仍使用既有本地夹具，没有真实模型或账号调用。
+
+最终全部源码 `npm test -- --reuse`：120文件、660项中656通过、4跳过、0失败，约549.3秒，资源停止为false；源码指纹与V5相同，为 `bc3289db75449f3227856791f48ab07905e4a1989544cbdc1872a5874c458c90`。新指纹没有匹配的全量成功报告，本次实际执行完整集合，没有复用旧成功。4个跳过仍为原有Linux专用安装恢复场景，不计作Linux通过；完整集合也通过Stage 1通话正文和Stage 2真实Chromium四视口回归，没有运行发行／distribution集合。证据为 `stage5-source-full.log`、`stage5-source-report.json` 和 `stage5-verification-summary.json`。
+
+`npm run check`、`npm run check:vendor`、3个变更JS的 `node --check`、`git diff --check` 及三件套46个本地链接/锚点检查通过；来源、许可及原始人格哈希保持。证据为 `stage5-doc-checks.log`、`stage5-vendor-checks.log`、`stage5-syntax.log`、`stage5-diff-check.log`、`stage5-spec-links.log` 和 `stage5-scope-review.json`。V5仍使用验证清单原有5个文件，未新增测试命令或更改验收合同。
+
+交付层级：仅Stage 5 / R5源码及本地V5、完整源码回归完成，前三项本地计划已勾选，检查点提交本功能分支（R5 / Issue #1）。Stage 1–4产品源码保留，Stage 6未实施。真实模型措辞和全新实例自动生成/原通道送达分别待验；本阶段没有指定可用新实例、模型接线或真实调用额度，不沿用旧SSH端口、清除现有问候ACK、强行重发或为测试创建新克隆。该待验项在计划中保持未勾选，不用输入检查替代自动送达。
+
+本次没有部署、重启生产服务、打包、推送、合并、公开发行或操作Issue #1，没有真实账号或付费调用；手机、Linux、测试机及用户体验仍待后续授权与验收。未发现规格缺口，也没有连续三次修复失败。

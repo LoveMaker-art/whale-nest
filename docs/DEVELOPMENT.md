@@ -52,6 +52,12 @@ node scripts/test.mjs test/realtime-layout.test.mjs
 
 测试直接加载产品HTML/CSS/JS，以本地麦克风和网关事件夹具驱动字幕，不启动生产服务、不调用模型或TTS。四种视口为320×568、390×844、844×390和1280×800；检查三行限高、滚动跟随、完整字幕、控件几何和实际点击，并单独检查旋转后的响应布局。浏览器二进制保存在Playwright缓存，开发依赖不进入运行包。此项不替代手机真实体验、音频听感或远端页面资源生效检查。
 
+托管Liveware提供器在Bun宿主中使用自有Node子进程运行原HTTP／SSE／WebSocket代理，避免Bun 1.3.10将后端101当作普通response的兼容差异。子进程读取实际实例配置，保留主人、Host和Origin校验；Core释放提供器或退出时通过stdin租约停止代理。执行实际宿主回归时，单独指定该测试文件；`WHALENEST_TEST_BUN`可指向原版官方Core可执行文件，夹具仅以Bun解释器模式运行隔离提供器，不启动第二个Core、不构建发行包。
+
+```sh
+WHALENEST_TEST_BUN=/absolute/path/to/clawchat-connect node scripts/test.mjs test/liveware-managed.test.mjs
+```
+
 ### 通话时序日志
 
 通话页面为每次页面访问、拨打尝试和语音轮次记录关联编号。页面导航、加载、可交互、头像、麦克风、连接、原私聊准备、可说话，以及每轮识别／文字到达／音频到达／播放／结束均进入实例私有的`dataDir/realtime/platform/telemetry.sqlite3`，与控制台WARNING级别无关。日志只含编号、版本、数值时序及状态，不保存语音或对话正文。SQLite事务确认后才返回上传成功，手机待确认队列按原事件编号重放去重，重载和服务重启保留；异常或缺少阶段显示incomplete／null，不以0冒充成功。

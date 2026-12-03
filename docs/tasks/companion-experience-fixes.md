@@ -281,3 +281,22 @@ R3真实活动及自然感想、R4有界真实生图须先具备对应素材／�
 具体落点是`src/liveware-managed.mjs`的`upstream.on('response')`分支：它按普通拒绝处理所有response，当前Bun在101时也进入此分支，不能形成正确的升级通道。已确认一个足以触发客户端降级的自有代理／运行时兼容故障；延长客户端2秒阈值不能修复该握手故障。当前Node环境的原回归覆盖不到实际Bun行为，是本次验证缺口。修复应先处理自有代理对实际运行时的兼容，并在同一Bun下验证101、双向帧和访问校验，再验手机认证及公网路径；HTTP轮询的缓冲耗尽问题继续保留。
 
 原始证据为忽略目录同一`call-telemetry/`下的`websocket-fallback-analysis.json`及`websocket-proxy-runtime-probe.py`；后者可通过`ssh -p 41180 node@forward.agent-dashboard.clawling.io python3 - < .whale-nest/verification/companion-experience-fixes-41180-20261203/call-telemetry/websocket-proxy-runtime-probe.py`在独立夹具中重现。分析完成，尚未实施修复或宣称真实手机WebSocket通过。
+
+
+## WebSocket代理修复与41180优化测试（2026-12-03）
+
+用户要求直接在41180优化并测试，延续此前指定机器和源码部署授权。代码点`ba77547`，657份候选输入摘要`28cd1c908c873636e18c1d942e1aa4284986fcbe269c6479ee1d919efb40eab5`，综合源码指纹`212b08ec9e8e5799943ddf4ddaf30f1cc08684c7e2c09333bf859fe430e621e1`。本轮只修自有托管代理的宿主兼容性，不延长客户端2秒超时、不改通话协议、人格、原会话、账号、模型／音色配置、官方Core或SDK。
+
+提供器在Bun中启动受管Node子进程，运行同一份原代理及后台恢复逻辑；每次请求重读实际实例配置，保留主人、Host和Origin校验。Node进程继承实际宿主环境并去除源码预加载及Bun解释器开关，堆上限384MiB；stdin租约在释放／Core退出时关闭，正常停止或有界强退，不留下独立代理。Node宿主继续使用原实现。
+
+实际Bun 1.3.10中的新增公共提供器场景先失败：`Bun-hosted provider did not complete WebSocket handshake/frame echo`。修复后本地Bun 1.4.4和测试机原版官方可执行文件内的Bun 1.3.10分别通过同一集合：`node scripts/test.mjs test/liveware-managed.test.mjs test/bootstrap-deployment.test.mjs test/distribution-inputs.test.mjs`，各3文件／23通过／0失败／0跳过。新增场景验证原公共提供器、独立Node后端、HTTP／SSE、WebSocket双向帧、拒绝外部主人／Origin、配置变更后拒绝访问、释放时子进程正常退出。测试机通过WHALENEST_TEST_BUN指定实际宿主，仅解释隔离脚本，没有构建包或运行第二个官方Core。初版夹具的假CLI背景写入和缺失Core epoch问题已修正为“身份已绑定、Core仍在启动”的隔离场景；不将夹具失败算作生产通过。没有跑全量10分钟套件或发行测试。
+
+原候选`dfa0989`和实例数据已保存回退点。首次上传被macOS tar附带元数据条目拒绝，在线实例未动；改用Python生成的普通文件归档和另一独立空目录后完成传输。实际原账号、模型接线、工作目录、可执行文件、唯一SDK和空闲状态核对后，冻结1700项／166041865字节的运行数据，保留软链接并确认前后指纹一致。源码预检通过后沿原`source-mode.mjs activate`一次切换，耗时26.914秒，22:42完成；回退配置位于`/home/node/.dsh/companion/aurabot-v1/source-backups/2026-12-03T144206339Z-before-source`，冻结位于本轮远端证据目录的`pre-source-freeze-20261203T144156Z`。没有回滚用户数据或重发问候。
+
+22:49最终检查19项通过：当前代理由Node PID1148427运行、父进程为原版官方Core 0.2.27；代理与Python网关均完成正确101握手，外部主人／Origin仍拒绝，两Liveware正常，唯一SDK PID1148245，原主人和私聊保持、业务空闲、无残留运维通话，实例／安装登记／first-binding／人格与音色配置／问候输入六份受保护文件逐字保持，OOM及OOM kill为0。以上PID／端口只是当时观察，不作为后续连接依据。
+
+真实Chromium 159经当前受管代理，使用本机中继夹具转发已批准的主人／Host／Origin，原页面和原麦克风／播放处理链路未替换；合成麦克风复用已生成的“运维自测，主人你好。”WAV，实际ASR、原私聊模型、TTS、AudioContext时钟及播放回执完成连续两轮。首次驱动因手动Origin头使Chromium拒绝子资源，在任何音频提交前终止，失败账本保留；改用本机中继夹具后两次语音输入各提交一次，没有未知付费结果重试。
+
+本轮页面加载111.5毫秒、可交互129.4毫秒、拨打至就绪1484.8毫秒；两轮人声结束至首声分别6318.7／5274.7毫秒，包含653.7／660.3毫秒静音判定。两轮完整播放结束，WebSocket未降级，段内缓冲耗尽均0、最大调度间隙均0，原官方当前私聊会话编号保持。该数据覆盖本机中继夹具→当前Node代理→实际语音网关，不能与先前手机19.610秒直接计算改善幅度，也不等同手机听感、公网中继认证、打断／重连或页面29.7秒慢加载已解决。用户退出旧通话页重新打开后，可用新记录核对真实公网传输选择及首声。
+
+原始健康、切换、失败回归、Linux报告、浏览器账本及数值事件已通过白名单保存至忽略目录`.whale-nest/verification/companion-experience-fixes-41180-20261203/ws-proxy/`，摘要为`acceptance.json`，接续原`task-record.json`。远端临时SDK环境文件已删除，未下载凭据、环境或运行数据归档。交付层级为代码完成、相关回归通过、41180源码已启用、本机代理真实语音链路验收通过；手机公网及用户听感仍待新记录，打包与公开发行未执行。

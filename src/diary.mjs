@@ -18,12 +18,15 @@ export function createDiary(options,route,{activities,now=Date.now,compose}={}){
   if(existsSync(target))assert.equal(hash(readState(target)),hash(migrated),'两份日记内容冲突，需要核对后迁移');else writeState(target,migrated);unlinkSync(file);
  }
  const raw=date=>{const record=readState(fileFor(date),null);assert.ok(!record||record.scope===scope,'日记归属不符');return record;};
- const sources=date=>activities.list(20,{date:dateKey(date)}).filter(record=>record.ok);
+ const sources=date=>activities.diarySources({date:dateKey(date)});
  const view=record=>record?{ok:record.state==='completed',date:record.date,revision:record.revision,state:record.state,audience:'private-owner',sources:record.state==='deleted'?[]:record.sources??[],reflection:record.state==='deleted'?'':record.reflection??'',body:record.state==='deleted'?'':record.body??'',generator:record.generator,message:record.state==='deleted'?'这篇日记已删除，自动任务不会重建。':record.text??'日记生成尚未完成，未作为已完成档案。'}:{ok:false,state:'missing',message:'该日暂无已保存日记。'};
  const held=record=>({...view(record),ok:false,state:'uncertain',message:'上次日记生成或归档未确认，已保留请求且不自动重新生成。可查询原档案；主人明确重新整理时使用revise。'});
- function references(records){const byUrl=new Map();for(const record of records){const prior=byUrl.get(record.url);
-  if(prior){prior.activityIds.push(record.activityId);for(const key of Object.keys(prior.coverage))prior.coverage[key]||=record.coverage[key];}
-  else byUrl.set(record.url,{activityId:record.activityId,activityIds:[record.activityId],title:record.video.title,url:record.url,coverage:{...record.coverage}});
+ function references(records){const byUrl=new Map();for(const record of records){const prior=byUrl.get(record.url),{text,pages,...range}=record.material.subtitle;
+  const provenance={activityId:record.activityId,version:record.material.version,materialVersion:hash(record.material),subtitle:{...range,
+   ...(text!==undefined?{characters:text.length}:{}),
+   ...(pages?{pages:pages.map(({segments,...page})=>({...page,segments:segments.map(({text,...segment})=>({...segment,characters:text.length}))}))}:{})}};
+  if(prior){prior.activityIds.push(record.activityId);prior.materials.push(provenance);for(const key of Object.keys(prior.coverage))prior.coverage[key]||=record.coverage[key];}
+  else byUrl.set(record.url,{activityId:record.activityId,activityIds:[record.activityId],title:record.video.title,url:record.url,coverage:{...record.coverage},materials:[provenance]});
  }return [...byUrl.values()];}
  async function write({date=today(),reflection='',revise=false,requestId,automatic=false}={}){
   date=dateKey(date);assert.ok(date<=today(),'不能把未来活动写成已经发生的日记');assert.ok(typeof requestId==='string'&&requestId&&requestId.length<=512,'日记写入需要稳定请求标识');
@@ -39,10 +42,10 @@ export function createDiary(options,route,{activities,now=Date.now,compose}={}){
   if(old?.state==='deleted'){record.state='generating';delete record.deletedAt;}
   writeState(fileFor(date),record);
   const work=(async()=>{try{
-   const refs=references(records),draft=await compose({date,sources:records.map(r=>({id:r.activityId,at:r.startedAt,text:JSON.stringify({title:r.video.title,url:r.url,coverage:r.coverage})}))});
+   const refs=references(records),draft=await compose({date,sources:records.map(r=>({id:r.activityId,at:r.startedAt,text:JSON.stringify({title:r.video.title,url:r.url,coverage:r.coverage,...r.material})}))});
    assert.ok(typeof draft?.text==='string'&&draft.text.trim()&&draft.text.length<=16000,'原日记生成正文无效');
    const current=raw(date);if(current.state==='deleted'||current.generation?.id!==id)return view(current);
-   const body=draft.text.trim(),text=[date+' · 伙伴日记',body,reflection?'补充感想（明确指定，非活动事实）：\n'+reflection:'','来源与实际读取范围：',...refs.map(s=>'《'+s.title+'》 '+(s.coverage.subtitle?'取得字幕；':'未取得字幕；')+(s.coverage.comments?'取得评论；':'评论未取得；')+(s.coverage.vision?'仅分析抽帧，未完整播放。':'未分析画面，未完整播放。')+'\n'+s.url)].filter(Boolean).join('\n\n');
+   const body=draft.text.trim(),text=[date+' · 伙伴日记',body,reflection?'补充感想（明确指定，非活动事实）：\n'+reflection:''].filter(Boolean).join('\n\n');
    Object.assign(current,{state:'completed',revision:(old?.revision??0)+1,createdAt:old?.createdAt??now(),updatedAt:now(),sources:refs,body,reflection,text,generator:'aurabot-diary-compose'});
    current.generation.state='confirmed';current.generation.finishedAt=now();current.requests[requestId]={fingerprint,state:'confirmed',revision:current.revision};writeState(fileFor(date),current);return view(current);
   }catch(error){const current=raw(date);if(current?.state==='deleted'||current?.generation?.id!==id)return view(current);

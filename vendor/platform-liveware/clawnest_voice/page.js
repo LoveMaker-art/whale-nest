@@ -23,7 +23,7 @@ function playbackFailure(error, fallback = 7) {
 }
 let ws, context, mic, processor, source, mute, vad, receipt = new Voice.Receipts();
 let running = false, connected = false, userMicMuted = false, reconnects = 0, reconnectTimer, heartbeat;
-let preferHttps = false, socketUpgradeTimer;
+let socketOpeningTimer;
 // Page identity only binds a reconnect. The relay authenticates every new socket.
 const connectionId = crypto.randomUUID();
 let admittedSession = null, connectionDeadline, lastServerFrame = 0;
@@ -1467,23 +1467,21 @@ function connect() {
   connected = false; state('connecting', reconnects ? t('正在重新连接') : t('正在建立语音连接'));
   if (reconnects) notice(t('连接中断，正在重连。'), 'dismiss', t('知道了'));
   const base = location.pathname.replace(/[^/]*$/, '');
-  const canUseHttps = typeof globalThis.DshHttpVoiceSocket === 'function';
-  const usingHttps = preferHttps && canUseHttps;
-  ws = usingHttps ? new DshHttpVoiceSocket(base) : new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + 'ws');
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + 'ws');
   const socket = ws;
   let opened = false;
-  function switchToHttps() {
-    if (usingHttps || !canUseHttps || opened || ws !== socket || !running || paused) return false;
-    preferHttps = true;
-    clearTimeout(socketUpgradeTimer); clearTimeout(connectionDeadline);
-    socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-    releaseMedia(()=>socket.close());
-    if (micPrepare) armMicWatchdog(micPrepare);
-    connect();
+  function openingFailed(text, reason = 4) {
+    if (opened || ws !== socket || !running || paused) return false;
+    callTrace.mark('startup_failed',{stage:4,reason});
+    clearTimeout(socketOpeningTimer);
+    socket.onclose = socket.onerror = null;
+    finish(false);
+    state('error', text);
+    notice(text, 'retry', t('重新拨打'), 'connection_failed');
     return true;
   }
-  clearTimeout(socketUpgradeTimer);
-  if (!usingHttps && canUseHttps) socketUpgradeTimer = setTimeout(switchToHttps,5000);
+  clearTimeout(socketOpeningTimer);
+  socketOpeningTimer = setTimeout(()=>openingFailed(t('语音连接超时，请检查网络后重新拨打。'),2),5000);
   ws.binaryType = 'arraybuffer';
   clearTimeout(connectionDeadline);
   connectionDeadline = setTimeout(() => {
@@ -1493,14 +1491,14 @@ function connect() {
     releaseMedia(() => socket.close()); closeStream();
     retryConnection(t('连接响应超时，正在重连'));
   }, 8000);
-  ws.onopen = () => { opened = true; callTrace.mark('socket_open',{transport:Number(usingHttps)}); clearTimeout(socketUpgradeTimer); recorder.add('ws_open', {ready: socket.readyState}); if (ws === socket) socketSend(socket, JSON.stringify({type: 'start', build_id: BUILD_ID, protocol_version: PROTOCOL_VERSION,
+  ws.onopen = () => { opened = true; callTrace.mark('socket_open',{transport:0}); clearTimeout(socketOpeningTimer); recorder.add('ws_open', {ready: socket.readyState}); if (ws === socket) socketSend(socket, JSON.stringify({type: 'start', build_id: BUILD_ID, protocol_version: PROTOCOL_VERSION,
       ...callTrace.context(),
       connection_id: connectionId, resume_session: admittedSession,
       capabilities: CAPABILITIES, downstream_transport: transportPreference || 'sse', diagnostic_ws: Number(transportPreference === 'ws')})); };
   ws.onmessage = event => { if (ws === socket) message(event); };
-  ws.onerror = () => { if (switchToHttps()) return; recorder.add('ws_error', {ready: socket.readyState}); failureSnapshot(0, socket); recorder.upload(); if (ws === socket) notice(t('网络异常，请检查网络。')); };
+  ws.onerror = () => { recorder.add('ws_error', {ready: socket.readyState}); failureSnapshot(0, socket); recorder.upload(); if (openingFailed(t('语音连接失败，请检查网络后重新拨打。'))) return; if (ws === socket) notice(t('网络异常，请检查网络。')); };
   ws.onclose = event => {
-    if (switchToHttps()) return;
+    if (openingFailed(t('语音连接失败，请检查网络后重新拨打。'))) return;
     callTrace.mark('socket_closed',{reason:event?.code||1006});
     recorder.add('ws_close', {code: event?.code || 1006, reason: VoiceRecorder.reason(event?.reason),
       reason_length: event?.reason?.length || 0, clean: Number(!!event?.wasClean), ready: socket.readyState});
@@ -1686,7 +1684,7 @@ function finish(notify = true, controlSource = 'user_end') {
   const provisionalStream = micPrepare?.stream;
   stopMicPrepare(3); micVisualLevel = 0; micRecovery = null; recoveringMic = false; resumingContext = null;
   abortUpload(); phoneTurns.clear(); clearInterval(uploadTimer);
-  running = false; userMicMuted = false; mediaEpoch++; paused = false; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketUpgradeTimer); clearInterval(heartbeat);
+  running = false; userMicMuted = false; mediaEpoch++; paused = false; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketOpeningTimer); clearInterval(heartbeat);
   if (notify) send({type: 'end_session', source: controlSource});
   diagStop = true; finishDiagnostic(null, 1000, controlSource); closeStream();
   connected = false; clearAudio(); activeTurn = null; pendingTurn = null; busy = false;

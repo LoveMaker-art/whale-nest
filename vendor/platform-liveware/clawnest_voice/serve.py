@@ -24,7 +24,6 @@ from .config import Config, ConfigError
 from .gateway import CLOSE_REASONS, Manager, audit
 from .quota import QuotaStore, QuotaExceeded
 from .upstream import Hub, Plugin, VoiceError, StreamingTranscriber
-from .dsh_http import HttpVoiceTransport
 from .diagnostic import Diagnostic, MAGIC, SSEStream, ReplayLane, validate_summary, stamp_packet
 from .telemetry import trace_context
 
@@ -292,14 +291,13 @@ class Server:
         self.failure_snapshots_seen = {}
         # Freeze one coherent asset set per process, including the HTML template.
         self.assets = {name: (HERE / name).read_bytes() for name in
-            ('page.html', 'page.css', 'i18n.js', 'voice.js', 'page.js', 'dsh-http.js', 'diagnostic.js', 'recorder.js', 'classic.html', 'classic-page.js')}
+            ('page.html', 'page.css', 'i18n.js', 'voice.js', 'page.js', 'diagnostic.js', 'recorder.js', 'classic.html', 'classic-page.js')}
         digest = hashlib.sha256()
         for name, body in sorted(self.assets.items()):
             digest.update(name.encode() + b'\0' + body + b'\0')
         if self.default_avatar is not None:
             digest.update(b'default-avatar.png\0' + self.default_avatar)
         self.build_id = digest.hexdigest()[:12]
-        self.http_voice = HttpVoiceTransport(manager, self.build_id)
         for name in ('page.html', 'classic.html'):
             self.assets[name] = self.assets[name].replace(b'__VOICE_BUILD_ID__', self.build_id.encode())
 
@@ -497,7 +495,7 @@ class Server:
                 return
             if headers.get('x-clawchat-user-id') != self.manager.owner:
                 raise VoiceError('forbidden', 403)
-            if method == 'GET' and path in ('/', '/page.html', '/app.html', '/voice.js', '/i18n.js', '/page.js', '/dsh-http.js', '/diagnostic.js', '/recorder.js', '/page.css', '/classic', '/classic.html', '/classic-page.js'):
+            if method == 'GET' and path in ('/', '/page.html', '/app.html', '/voice.js', '/i18n.js', '/page.js', '/diagnostic.js', '/recorder.js', '/page.css', '/classic', '/classic.html', '/classic-page.js'):
                 filename = 'classic.html' if path in ('/classic', '/classic.html') else path[1:] if path.endswith(('.js', '.css')) else 'page.html'
                 kind = 'application/javascript; charset=utf-8' if filename.endswith('.js') else 'text/css; charset=utf-8' if filename.endswith('.css') else 'text/html; charset=utf-8'
                 body = self.assets[filename]
@@ -527,10 +525,6 @@ class Server:
                 return
             if method == 'GET' and path == '/default-avatar.png' and self.default_avatar is not None:
                 await self.response(writer, 200, self.default_avatar, 'image/png')
-                return
-            if path.startswith('/voice-http/'):
-                data = await self.http_voice.request(method, path, parse_qs(urlsplit(target).query), reader, headers, user)
-                await self.response(writer, 200, json.dumps(data, separators=(',', ':')).encode())
                 return
             if method == 'GET' and path == '/startup-status':
                 query = parse_qs(urlsplit(target).query)

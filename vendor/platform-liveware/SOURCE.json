@@ -32,10 +32,6 @@
       "i18n.js",
       "recorder.js"
     ],
-    "transport": [
-      "dsh_http.py",
-      "dsh-http.js"
-    ],
     "entry": "dsh_runtime.py",
     "instrumentation": [
       "telemetry.py"

@@ -23,7 +23,7 @@ async function callPage(t, viewport) {
     const url = new URL(route.request().url());
     assert.equal(url.origin, origin, 'layout fixtures must never call a real service');
     const name = url.pathname.slice(1) || 'page.html';
-    if (['page.html','page.css','i18n.js','voice.js','diagnostic.js','recorder.js','dsh-http.js','page.js'].includes(name)) {
+    if (['page.html','page.css','i18n.js','voice.js','diagnostic.js','recorder.js','page.js'].includes(name)) {
       const contentType = name.endsWith('.css') ? 'text/css' : name.endsWith('.js') ? 'text/javascript' : 'text/html';
       const body=await readFile(new URL(name, assets));
       await route.fulfill({contentType, body:name==='page.html'?body.toString().replaceAll('__VOICE_BUILD_ID__','abcdef012345'):body});

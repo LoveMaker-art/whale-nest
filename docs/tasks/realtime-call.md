@@ -4,7 +4,7 @@ ClawChat 私聊通过私有 Liveware 进入「鲸栖通话」。通话与文字�
 
 ## 接入与验收
 
-使用平台 ClawNest Voice 0.1.11 的语音网关、采集和播放器。实例需要平台 ASR、TTS、匹配的 Connect Core 和支持 SQLite 的 Python 3.11 或更新版。客户端先用 WebSocket 建立会话并提交通话输入，收到会话标识后以 SSE 接收下行音频。WebSocket 在打开前出错时立即降级；仍未打开时先等待5秒，再由同一个私有 Liveware 通过 HTTPS 发录音和轮询回复，每次最多取 16 帧。该阈值由原2秒放宽，8秒连接守卫及切换时重新计时的既有逻辑保持；实际实例启用状态以[STATUS](../STATUS.md)为准。通话开始时读取当前语音音色。接线与平台版本见[来源清单](../../vendor/platform-liveware/SOURCE.json)。
+使用平台 ClawNest Voice 0.1.11 的语音网关、采集和播放器。实例需要平台 ASR、TTS、匹配的 Connect Core 和支持 SQLite 的 Python 3.11 或更新版。客户端只通过 WebSocket 建立会话并上传录音，收到会话标识后以 SSE 接收下行音频；普通网页加载和时序上传保持。HTTP录音／轮询降级及其前后端适配代码已移除，旧`/voice-http/`入口不再可用。WebSocket打开前报错或关闭时直接提示重新拨打，5秒未打开则明确提示连接超时；已接通后的有界WebSocket重连及8秒会话就绪守卫保持。实际实例启用状态以[STATUS](../STATUS.md)为准。通话开始时读取当前语音音色。接线与平台版本见[来源清单](../../vendor/platform-liveware/SOURCE.json)。
 
 接通验收分别记录已登录客户端的 WebSocket 请求、网关返回的 HTTP 101、通话会话就绪和 SSE 就绪事件。公网匿名请求用于核对原私有应用的登录门禁。源机器回环探针覆盖网关和原生会话，ClawChat 客户端与中继之间的认证握手使用实际客户端复测。
 

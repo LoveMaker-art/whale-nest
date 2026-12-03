@@ -14,7 +14,7 @@ import {startPlatformVoiceBridge} from '../src/platform-voice-bridge.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
 import {serveLiveware} from '../src/liveware-service.mjs';
 import {prepareConnect} from '../scripts/prepare-connect.mjs';
-import {connectPlatformVoice,connectPlatformVoiceHttp} from './platform-voice-client.mjs';
+import {connectPlatformVoice} from './platform-voice-client.mjs';
 
 // Keep the real bridge, gateway, sentence splitter and playback acknowledgements;
 // only the external model/ASR/TTS services are fixtures.
@@ -307,37 +307,6 @@ for (const [kind,unavailable] of [['call','song-playback.mjs'],['song','platform
   });
 }
 
-test('HTTPS polls keep queued playback ahead over a 1200 ms relay round trip',()=>{
-  const result = execFileSync(process.env.WHALENEST_TEST_PYTHON ?? 'python3',['-B','-c',`
-import asyncio
-import json
-from types import SimpleNamespace
-from clawnest_voice.config import Config
-from clawnest_voice.dsh_http import HttpCall
-
-async def run():
-    config = Config()
-    call = HttpCall('fixture')
-    call.session = SimpleNamespace(closed=False)
-    await call.emit({'type': 'segment_start'})
-    for i in range(23):
-        await call.emit({'type': 'audio', 'seq': i}, bytes(config.audio_frame_bytes))
-    page = await call.poll(0)
-    audio = [frame['seq'] for frame in page['frames'] if frame['type'] == 'audio']
-    duration = len(audio) * config.audio_frame_bytes * 1000 / (2 * config.tts_sample_rate)
-    next_page = await call.poll(page['after'])
-    remaining = [frame['seq'] for frame in next_page['frames']]
-    print(json.dumps({'duration': duration, 'audio': audio, 'cursor': page['after'], 'remaining': remaining}))
-
-asyncio.run(run())
-`],{encoding:'utf8',cwd:fileURLToPath(new URL('../vendor/platform-liveware/',import.meta.url))});
-  const page = JSON.parse(result);
-  assert.ok(page.duration >= 1200, 'A 1200 ms round trip outruns the queued PCM in one page');
-  assert.deepEqual([...page.audio,...page.remaining], Array.from({length:23},(_, index)=>index));
-  assert.ok(page.remaining.length>0,'A slow client still receives bounded responses');
-  assert.equal(page.cursor, page.audio.length+1);
-});
-
 test('official page and gateway use the verified DSH lane, shared voice, playback receipts and cancellation',{timeout:30000},async t=>{
   const root = await mkdtemp(join(tmpdir(),'whalenest-platform-voice-'));
   let service, client, stopPrompt, release, releaseStream, cancelCount=0, turnCount=0, speechRequests=[];
@@ -419,48 +388,52 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   const page=await (await fetch(origin,{headers})).text();
   assert.match(page,/<title>鲸栖通话<\/title>/);
   assert.match(page,/鲸栖通话<\/h1>/);
-  assert.match(page,/dsh-http\.js/);
+  assert.doesNotMatch(page,/dsh-http\.js/,'the page must not load an HTTP call transport');
   assert.equal((await fetch(origin+'/voice-http/start',{method:'POST',body:'{}'})).status,403);
+  for(const [path,method]of [['/voice-http/start','POST'],['/voice-http/retired/poll?after=0','GET'],['/voice-http/retired/frames','POST'],['/voice-http/retired/end','POST'],['/dsh-http.js','GET']]){
+    assert.equal((await fetch(origin+path,{method,headers,...(method==='POST'?{body:'{}'}:{})})).status,404,'the retired call endpoint must be unavailable');
+  }
+  assert.equal(turnCount,0);assert.equal(speechRequests.length,0,'retired HTTP endpoints cannot invoke the model or speech providers');
   const portrait=page.match(/<img id="agent-avatar"[^>]*>/)?.[0]??'';
   assert.match(portrait,/\bhidden\b/);
   assert.doesNotMatch(portrait,/\ssrc=/,'The browser must wait for the account profile before displaying any portrait');
   const fallback=portrait.match(/data-fallback="([^"]+)"/)?.[1];
   assert.match(fallback,/^default-avatar\.png\?v=[0-9a-f]{12}$/);
   const pageScript=await (await fetch(origin+'/page.js',{headers})).text();
-  const transports=[];
-  const timers=new Map();
+  const transports=[],notices=[],failures=[];
+  const timers=new Map();let finished=0;
   const context={
-    callTrace:{mark(){},context(){return {}; }},
-    running:true,paused:false,reconnects:0,preferHttps:false,micPrepare:null,
-    ws:undefined,socketUpgradeTimer:undefined,connectionDeadline:undefined,
+    callTrace:{mark(stage,data){if(stage==='startup_failed')failures.push(data);},context(){return {}; }},
+    running:true,paused:false,reconnects:0,micPrepare:null,
+    ws:undefined,socketOpeningTimer:undefined,connectionDeadline:undefined,
     location:{pathname:'/',protocol:'https:',host:'app-fixture.apps.clawling.io'},t:text=>text,
-    state(){},notice(){},releaseMedia:action=>action(),
+    state(){},notice(...args){notices.push(args);},releaseMedia:action=>action(),
+    finish(){finished++;context.running=false;context.ws?.close();context.ws=null;timers.clear();},
+    recorder:{add(){},upload(){}},failureSnapshot(){},socketSend(){},BUILD_ID:1,PROTOCOL_VERSION:2,
+    connectionId:'fixture',admittedSession:null,CAPABILITIES:{},transportPreference:null,
     setTimeout(callback,ms){timers.set(ms,callback);return ms;},
     clearTimeout(ms){timers.delete(ms);},
     WebSocket:class { constructor(){transports.push('websocket');} close(){} },
-    DshHttpVoiceSocket:class { constructor(){transports.push('https');} },
+    DshHttpVoiceSocket:class { constructor(){transports.push('https');throw Error('HTTP transport must never be selected');} },
   };
   runInNewContext(pageScript.slice(pageScript.indexOf('function connect()'),pageScript.indexOf('async function begin()'))
     +'\nconnect();',context);
   assert.deepEqual(transports,['websocket']);
-  assert.equal(timers.has(2000),false,'a slow public handshake must not fall back after only two seconds');
-  assert.ok(timers.has(5000),'WebSocket gets a five-second opening budget');
+  assert.equal(timers.has(2000),false);assert.ok(timers.has(5000));
   const opening=timers.get(5000);
-  Object.assign(context,{recorder:{add(){}},socketSend(){},BUILD_ID:1,PROTOCOL_VERSION:2,
-    connectionId:'fixture',admittedSession:null,CAPABILITIES:{},transportPreference:null});
-  // A socket which opens after the former two-second budget remains selected,
-  // even if an already queued opening timeout callback is delivered afterwards.
   timers.set(3000,()=>context.ws.onopen());
   for(const [at,callback]of [...timers].sort((a,b)=>a[0]-b[0]))if(at<=3000){timers.delete(at);callback();}
   opening();
-  assert.deepEqual(transports,['websocket']);assert.equal(timers.has(5000),false);
-  transports.length=0;
-  context.preferHttps=false;context.connect();
-  timers.get(5000)();
-  assert.deepEqual(transports,['websocket','https']);
-  transports.length=0;
-  context.preferHttps=false;context.connect();context.ws.onerror();
-  assert.deepEqual(transports,['websocket','https'],'an explicit connection error still falls back immediately');
+  assert.deepEqual(transports,['websocket']);assert.equal(timers.has(5000),false);assert.equal(finished,0);
+  for(const trigger of ['timeout','error','close']){
+    transports.length=0;notices.length=0;context.running=true;context.connect();
+    if(trigger==='timeout')timers.get(5000)();
+    else if(trigger==='error')context.ws.onerror();
+    else context.ws.onclose({code:1006});
+    assert.deepEqual(transports,['websocket']);assert.equal(context.running,false);
+    assert.equal(notices.at(-1)[1],'retry');assert.match(notices.at(-1)[0],/语音连接.*重新拨打/);
+  }
+  assert.equal(finished,3);assert.deepEqual(failures.map(x=>x.reason),[2,4,4]);
   const script=pageScript.slice(pageScript.indexOf('async function loadAgentProfile()'),pageScript.indexOf('function showCaptionHistory('));
   const avatarLoads=[],avatarEvents={};
   const image={dataset:{fallback},hidden:true,set src(value){avatarLoads.push(value);},get src(){return avatarLoads.at(-1);},
@@ -563,12 +536,10 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   for(let i=0;i<30&&voiceActive;i++)await delay(25);
   assert.equal(voiceActive,false);
   transcript='你好大肥鱼';
-  client=await connectPlatformVoiceHttp(origin,route.sender,{browserOrigin:publicOrigin,chunked:true,dropFirstWriteReceipt:true});
-  assert.equal(client.session.downstream_transport,'https');
-  client.upload('https',pcm);
-  await client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id==='https');
+  client=await connectPlatformVoice(origin,route.sender,{browserOrigin:publicOrigin});
+  client.upload('ws-reconnect',pcm);
+  await client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id==='ws-reconnect');
   assert.ok(client.frames.some(frame=>frame.type==='audio'&&frame.pcm.length>0));
-  assert.ok(client.lostReceipt);
   assert.equal(speechRequests.at(-1).voice,verifiedVoice);
   assert.doesNotMatch(JSON.stringify(client.frames),/whalenest-sticker|熟人玩笑|大肥鱼自己/);
   assert.doesNotMatch(JSON.stringify(speechRequests),/whalenest-sticker|熟人玩笑|大肥鱼自己/);

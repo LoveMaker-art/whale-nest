@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {bootBridge} from './bridge-helper.mjs';
 import {createServer} from 'node:http';
 import {linkedFixture,until,call} from './native-qq-helper.mjs';
+import {readBridgeHistory} from '../src/bridge-history.mjs';
 
 test('native QQ and ClawChat use original voice, shared tone/settings and platform ASR without local or QQ STT fallback',{timeout:90000},async t=>{
  const wav=await readFile(new URL('./fixtures/media/audio.wav',import.meta.url)),requests=[];
@@ -132,18 +133,27 @@ test('original QQ imagegen and ClawChat draw/edit share one generator and galler
  const cc='image-clawchat';await bridge.request('create',{sessionId:cc,whalenestChatId:'dm-alice',cwd:directory.root,model:directory.options.model});
  const status=await bridge.request('companionStatus',{sessionId:cc});assert.equal(status.tools.filter(n=>n==='draw_image').length,1);assert.equal(status.tools.filter(n=>n==='companion_paintings').length,1);assert.equal(status.modules.filter(n=>n==='imagegen').length,1);
  const sent=()=>mock.calls.filter(c=>c.action==='send_private_msg');await until(()=>mock.calls.some(c=>c.action==='get_login_info'));
- mock.push({post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:8401,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text:'运维自测，请画一张小鱼。'+call('qq_draw_image',{prompt:'运维小鱼',shape:'square'})}}],sender:{user_id:10000001,nickname:'主人'}});
+ mock.push({post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:8401,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text:'运维自测，不要介绍，画一张小鱼。'+call('qq_draw_image',{prompt:'运维小鱼',shape:'square'})}}],sender:{user_id:10000001,nickname:'主人'}});
  await until(()=>sent().some(c=>c.params.message.some(s=>s.type==='image')));await until(()=>sent().some(c=>c.params.message.some(s=>s.type==='text'&&s.data.text.includes('fixture complete'))));assert.equal(posts.length,1);
  await delay(1100);
  assert.ok(!sent().some(call=>call.params.message.some(part=>part.type==='text'&&/我已经在处理|好，我这就去画/.test(part.data.text))),
   'A progress draft still writing when the actual tool finishes must never be sent');
  assert.equal((await bridge.control('companionState')).usage.modelRequests,1);
  const gallery=join(directory.options.dataDir,'aurabot/imagegen'),files=(await readdir(gallery)).filter(n=>n.endsWith('.png'));assert.equal(files.length,1);
- await bridge.turn(cc,'image-edit','运维自测，请修改这幅作品。'+call('draw_image',{prompt:'运维小鱼改蓝色',shape:'square',image:files[0]}));assert.equal(posts.length,2);assert.ok(posts[1].image?.length===1);assert.equal(downloads.length,2);assert.ok(downloads.every(x=>x===undefined));
+ const editText='运维自测，不要蓝色，画粉色。'+call('draw_image',{prompt:'运维小鱼改粉色',shape:'square',image:files[0]});
+ await bridge.turn(cc,'image-edit',editText);assert.equal(posts.length,2);assert.ok(posts[1].image?.length===1);assert.match(posts[1].prompt,/不要蓝色/);assert.match(posts[1].prompt,/粉色/);assert.equal(downloads.length,2);assert.ok(downloads.every(x=>x===undefined));
  assert.equal((await readdir(gallery)).filter(n=>n.endsWith('.png')).length,2);
  const deliveries=(await readFile(join(directory.root,'delivered.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(deliveries.length,1);assert.equal(deliveries[0].tool,'clawchat_send_image');assert.equal(deliveries[0].input.chat_id,directory.options.clawchat.route.conversation);
+ for(const [index,text]of ['不要画图，只聊天','他说“画鲸鱼”','`画鲸鱼`','你会画鲸鱼吗？'].entries()){
+  await bridge.turn(cc,'image-not-authorized-'+index,'运维自测，'+text+'\n'+call('draw_image',{prompt:'鲸鱼'}));
+ }
+ assert.equal(posts.length,2,'Denied native tool calls must not reach the paid image endpoint');
+ const history=await readBridgeHistory(bridge,cc),denied=history.events.filter(e=>e.type==='tool/result')
+  .flatMap(e=>e.data.message.content).filter(b=>b.type==='text'&&/"state":"(?:not_authorized|needs_clarification)"/.test(b.text));
+ assert.equal(denied.length,4,'Each native draw tool must return its actual authorization state to DSH');
+ assert.equal((await readFile(join(directory.root,'delivered.jsonl'),'utf8')).trim().split('\n').map(JSON.parse).filter(r=>r.tool==='clawchat_send_image').length,1);
  await bridge.turn(cc,'gallery-query','运维自测，查看共同作品。'+call('companion_paintings',{action:'list'}));const trace=(await readFile(join(directory.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);assert.ok(JSON.stringify(trace.at(-1)).includes(files[0]));
- await bridge.close();const restarted=await bootBridge(directory);t.after(()=>restarted.close());await restarted.request('resume',{sessionId:cc,whalenestChatId:'dm-alice'});await restarted.request('prompt',{sessionId:cc,inputId:'image-edit',text:'运维自测，请修改这幅作品。'+call('draw_image',{prompt:'运维小鱼改蓝色',shape:'square',image:files[0]})});assert.equal(posts.length,2,'Restart reuses the original native request and paid image');
+ await bridge.close();const restarted=await bootBridge(directory);t.after(()=>restarted.close());await restarted.request('resume',{sessionId:cc,whalenestChatId:'dm-alice'});await restarted.request('prompt',{sessionId:cc,inputId:'image-edit',text:editText});assert.equal(posts.length,2,'Restart reuses the original native request and paid image');
 });
 
 test('QQ and ClawChat share one platform song module, durable archive and origin delivery in the real SDK',{timeout:90000},async t=>{

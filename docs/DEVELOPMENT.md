@@ -40,6 +40,18 @@ npm run test:deployment
 
 默认回归使用真实DSH/工具/SQLite和可控模型或网关，不自动发送真实平台消息；实际推理、消息回执和客户端效果分别记录。报告保存在私有.whale-nest/verification；不同轮次有重叠的用例不相加。
 
+### 通话字幕浏览器回归
+
+[布局回归](../test/realtime-layout.test.mjs)使用锁定的开发依赖 Playwright 1.65.2，以及该版本配套的 Chromium Headless Shell 159.0.8154.6（revision 1255）。安装依赖后准备浏览器，再沿原串行入口执行；浏览器未安装时测试失败，不跳过。Linux另需具备Playwright要求的Chromium系统库，可在测试环境用`npx playwright install-deps chromium`准备。
+
+```sh
+npm ci --ignore-scripts
+npx playwright install chromium --only-shell
+node scripts/test.mjs test/realtime-layout.test.mjs
+```
+
+测试直接加载产品HTML/CSS/JS，以本地麦克风和网关事件夹具驱动字幕，不启动生产服务、不调用模型或TTS。四种视口为320×568、390×844、844×390和1280×800；检查三行限高、滚动跟随、完整字幕、控件几何和实际点击，并单独检查旋转后的响应布局。浏览器二进制保存在Playwright缓存，开发依赖不进入运行包。此项不替代手机真实体验、音频听感或远端页面资源生效检查。
+
 ## 构建测试版
 
 先完成测试机源码验证并汇报，用户同意打包后才执行本节构建命令。公开发布另按[项目交付约定](../AGENTS.md#5-更新状态并交付)申请授权。
@@ -183,15 +195,15 @@ Core桥从原生已完成调度日志恢复投递意图及检查点，不重新�
 
 模板采用普通Markdown，围绕鲸鱼娘自身能力分节，简短说明各自的使用入口，语气沿用当前人格；QQ接入、两端聊天与共用档案属于伙伴能力，保留在总览。ClawChat通用平台管理及更新操作沿用各自工具和Skill入口。修改模板时同步更新`src/assets/workspace-instructions.json`的SHA-256，运行`node scripts/test.mjs test/workspace-instructions.test.mjs test/workspace-instructions-native.test.mjs test/distribution-inputs.test.mjs`，验证摘要、实际原生加载和分发输入；获准打包后再执行`npm run test:distribution`验证实际随包内容。格式依据与本轮内容审阅见[连续任务记录](tasks/connector-convergence-023.md#agents内容与格式优化)。
 
-官方首次问候读取实际工作目录的`clawchat/greeting.md`。鲸栖以[运行模板](../src/assets/greeting.md)加当前完整人格，在准备、官方Core启动前和人格变更时同步这一确切文件；根目录的`greeting.md`不是官方输入。同步保留既有`greeting-receipt.json`，不重发已完成问候，鲸栖也不再另发欢迎语。历史文案保存在[deploy/clawchat/greeting.md](../deploy/clawchat/greeting.md)。
+官方首次问候读取实际工作目录的`clawchat/greeting.md`。鲸栖以[运行模板](../src/assets/greeting.md)加当前完整人格和已有称呼，在准备、官方Core启动前和人格变更时同步这一确切文件；根目录的`greeting.md`不是官方输入。[部署模板](../deploy/clawchat/greeting.md)与运行模板一致。默认鲸鱼娘称“主人”且只问候；精确识别当前／旧受管内容和heldCustom，保留真正自定义及头像门禁。同步保留既有`greeting-receipt.json`，不重发已完成问候，鲸栖也不再另发欢迎语。V5回归及新克隆独立验收合同见[验证清单](../specs/archive/2026-12-03-companion-experience-fixes/validation.md#v5-开场绑定与源码候选)。
 
 平台准备全新用户实例时，在实际 `DSH_HOME/companion/aurabot-v1/instance.json` 的 `clawchat` 段设置 `"firstBinding": true`，沿用实例内 Connect 程序和配置的绝对路径。新实例的 `owners` 为空，由 Connect 在配对后提供身份。准备未绑定的桥时可将同一实例配置传给 `prepare:connect`。已有绑定实例沿正常更新流程保留其身份和资料。
 
-用 `prepare:connect` 处理未绑定模板时，输出的 `instance.json` 默认开启写歌、歌曲作品页和实时通话，并准备平台模型接线。预装实例使用这份配置经过支持 Liveware 中继的 Connect 启动。当前源实例采用原版官方连接器，源码候选直接验证；实时通话使用鲸栖独立DSH会话，实际开关以STATUS及实例配置为准。首次绑定核验主人后，两个本地服务启动，并通过原 Connect 绑定登记私有入口。已登记的私有入口分别保存在 `dataDir/call-liveware.json` 和 `dataDir/song-liveware.json`。验收时在原私聊打开[歌曲作品页](#歌曲-liveware)和[通话入口](tasks/realtime-call.md#接入与验收)。
+用 `prepare:connect` 处理未绑定模板时，输出的 `instance.json` 默认开启写歌、歌曲作品页和实时通话，并准备平台模型接线。预装实例使用这份配置经过支持Liveware中继的原版官方Connect启动，源码候选直接验证；实时通话通过官方会话查询及自有Runtime登记共享原私聊，未登记时先正常聊一句，已有登记重启恢复。实际开关和最近实例核验以STATUS为准。首次绑定核验主人后，两个本地服务启动，并通过原Connect绑定登记私有入口。已登记的私有入口分别保存在`dataDir/call-liveware.json`和`dataDir/song-liveware.json`。验收时在原私聊打开[歌曲作品页](#歌曲-liveware)和[通话入口](tasks/realtime-call.md#接入与验收)。
 
 启动准备和桥从本机 Connect 集中身份适配核对已验证的agent、安装主人与私聊，按身份维护`dataDir/first-binding.json`。复制来的runtime存在不再跳过首配；同一主人新账号只重建账号接线和应用引用，不删除源机云端应用或个人内容。仅私聊变化时更新路由并复用头像完成状态；源码候选在校验原安装与完整性后同批登记新接线，中断通过`binding-transition.json`恢复。不同主人仍须明确完成个人数据交接，不能直接继承旧授权。
 
-开场由官方Runtime独占生成、发送并保管回执，鲸栖不再另外发送欢迎语。鲸栖在首次准备、Core启动前和人格切换／编辑时，用当前完整人格加[问候模板](../src/assets/greeting.md)维护工作目录的`greeting.md`；自定义文件发生冲突时保留，需另行检查。AGENTS继续只管能力总览。头像通过既有官方工具读取，已有头像直接保留，空头像按需设置随包的[鲸鱼娘头像 PNG](../src/assets/whalenest-avatar.png)。未知操作只核对原回执，不重发。真实首次开场和新账号应用验收须使用新实例；既有实例重启不会重发开场。[本轮初始化修复](tasks/image-machine-audit.md#2026-11-26初始化修复执行记录)
+开场由官方Runtime独占生成、发送并保管回执，鲸栖不再另外发送欢迎语。鲸栖在首次准备、Core启动前和人格切换／编辑时，用当前完整人格加[问候模板](../src/assets/greeting.md)维护工作目录的`clawchat/greeting.md`；自定义文件发生冲突时保留，需另行检查。AGENTS继续只管能力总览。头像通过既有官方工具读取，已有头像直接保留，空头像按需设置随包的[鲸鱼娘头像 PNG](../src/assets/whalenest-avatar.png)。未知操作只核对原回执，不重发。真实模型措辞与全新实例自动生成、原通道送达分别取证；已有实例不清ACK或强行重发，不用运维输入成功代替新克隆自动路径。[初始化修复历史](tasks/image-machine-audit.md#2026-11-26初始化修复执行记录)
 
 ## ClawChat 对话自测
 

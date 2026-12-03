@@ -28,7 +28,7 @@ export async function buildAurabotImage(root,provenance){
  module=patch(module,'createImageGen({ getConfig:', 'createImageGen({ platform: api.imagePorts, getConfig:');
  const begin=module.indexOf('      execute: async ({ prompt, shape, image }) => {'),finish=module.indexOf('\n      },\n    }) : []))',begin);assert.ok(begin>=0&&finish>begin);
  let body=module.slice(begin,finish);
- body=patch(body,'      execute: async ({ prompt, shape, image }) => {', '      execute: async (args, exec) => api.imagePorts.execute(args, { chat, sessionId }, exec, async (request) => {\n        const { prompt, shape, image } = args');
+ body=patch(body,'      execute: async ({ prompt, shape, image }) => {', '      execute: async (args, exec) => api.imagePorts.execute(args, { chat, sessionId }, exec, async (request) => {\n        const { prompt, shape, image } = request.parameters');
  body=patch(body,'resolveDrawImage(image, { hub, chat })','resolveDrawImage(image, { hub: api.imagePorts.referenceHub(request), chat })');
  body=patch(body,'{ shape, image: reference })','{ shape, image: reference, requestId: request.id, signal: exec.signal })');
  const sentStart=body.indexOf('        const sent = await hub.sendSegments('),savedEnd=body.indexOf('        if (saved) api.log.debug',sentStart);assert.ok(sentStart>=0&&savedEnd>sentStart);

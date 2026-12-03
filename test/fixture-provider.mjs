@@ -141,6 +141,16 @@ export function apply(ctx) {
         MULTIPLE:'<whalenest-sticker>庆祝</whalenest-sticker><whalenest-sticker>安慰</whalenest-sticker>',
         UNSOLICITED:'<whalenest-sticker>庆祝</whalenest-sticker>'};
       const metadata=block.type==='text'&&scene&&(stickerGuide||scene==='UNSOLICITED')?frames[scene]:'';
+      if(plainText.includes('CALL_MULTIBLOCK_FIXTURE')) {
+        const texts=['海风很轻。<whalenest-sticker>熟人玩笑|自嘲|大肥鱼自己','</whalenest-sticker>我陪着你。'];
+        for(const [index,text] of texts.entries()) {
+          yield {type:'block-start',index,blockType:'text'};
+          for(const character of text)yield {type:'text-delta',index,text:character};
+          yield {type:'block-end',index,block:{type:'text',text}};
+        }
+        yield {type:'finish',reason:{kind:'stop'}};
+        return;
+      }
       yield { type: 'block-start', index: 0, blockType: block.type };
       if (block.type === 'text') {
         yield { type: 'text-delta', index: 0, text: block.text };

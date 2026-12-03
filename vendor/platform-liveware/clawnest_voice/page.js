@@ -831,12 +831,16 @@ function showCaptionHistory(show) {
 function renderCaptions(name) {
   const said = $('said').textContent, reply = $('reply').textContent;
   const speaking = $('reply').querySelector('.current')?.textContent;
-  const latest = speaking || reply.replace(/\s+/g,' ').match(/[^。！？!?]+[。！？!?]*\s*$/)?.[0]?.trim() || reply;
+  const latest = speaking || reply;
   const line = name === 'user_speaking' || name === 'interrupted' ? said : latest || said;
   const show = captionsEnabled && Boolean(running || micPrepare || said || reply || uiHistory.length);
   $('caption-current').hidden = !show || !line;
   $('captions-view').hidden = !show;
-  viewText('caption-current', show ? line : '');
+  const caption = $('caption-current'), text = show ? line : '';
+  if (caption.textContent !== text) {
+    viewText('caption-current', text);
+    caption.scrollTop = caption.scrollHeight;
+  }
 }
 function renderView() {
   if (!viewEnabled) return;

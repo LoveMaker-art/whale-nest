@@ -68,7 +68,7 @@ export default {
       // 能看图时把原图放进工具结果（image 块），她当轮就能看见自己画了什么
       render: drawResultBlocks,
       execute: async (args, exec) => api.imagePorts.execute(args, { chat, sessionId }, exec, async (request) => {
-        const { prompt, shape, image } = args
+        const { prompt, shape, image } = request.parameters
         const ownerRequest = hub.turnSendersAllOwner(sessionId) || (chat.kind === 'group' && hub.turnDirectFromOwner?.(sessionId))
         if (api.config().imageGen.ownerOnly && !ownerRequest) return { ok: false, message: '画图只给主人画哦；群里请主人单独 @ 我或引用回复我提出请求，多人同时提出请求时请分开发送。' }
         if (image && api.config().imageGen.img2img === false) return { ok: false, message: '参考图功能已关闭' }

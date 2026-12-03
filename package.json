@@ -43,5 +43,8 @@
     "@deepseek-ai/dsh-mcp-client": {
       "@modelcontextprotocol/client": "2.3.0"
     }
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
   }
 }

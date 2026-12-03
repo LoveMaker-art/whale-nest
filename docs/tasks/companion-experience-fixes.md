@@ -1,0 +1,172 @@
+# 陪伴体验修复连续记录
+
+对应[规格](../../specs/archive/2026-12-03-companion-experience-fixes/prd.md)、[实施计划](../../specs/archive/2026-12-03-companion-experience-fixes/plan.md)和[验收合同](../../specs/archive/2026-12-03-companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–5保留原检查点，本次仅实施Stage 6文档、综合源码验收及交付边界。
+
+## Stage 1：通话正文投影（2026-12-03）
+
+基线为本地规划提交 `9c6528c5213ed036429966470b665df099338a88`，包含全部未发布前序；功能分支 `t3/companion-stage-one-fixes`，初始工作区干净。沿用现有产品与架构文档，未创建缺失的 CONTEXT 或规格地基，未读取历史规格归档。恢复方式为在本功能分支撤回阶段检查点；没有运行配置、用户数据或部署需要回退。
+
+### 实现与红绿证据
+
+- 真实通话桥／Python 网关的首个失败探针证明：Issue #1 的完整内部标签原样进入字幕。复用原有表情帧过滤器后，同一探针的字幕、实际 TTS 输入、生成正文及播放记录一致且无标签。
+- 逐字符累计快照探针捕获空格丢失和相近代码标签被误吞；改为精确识别自有标记、保留正文空白并在完成时收尾。工具前后探针捕获普通 `<` 被推迟到下一消息之后；消息／工具边界现在按顺序收尾。
+- 过滤状态在原回合内按原消息隔离，独立于表情开关或抽取结果；不改官方 Core、私库、SDK 或协议，不增加模型调用。原有 2,000 字通话上限保持，标签体缓冲最多 80 字，分隔符仅保留待辨识前缀，决策最多保留两个以识别重复结果。取消后不释放待辨识内容。
+- 网关回归覆盖逐字符快照、未闭合／10 万字标签体、仅标签无语音、首句提前播放、工具边界、正常比较符与无关代码。桥事件回归覆盖所有两块拆分位置、重复快照、历史输出排除、delta/done 一致、游标重连及同请求去重。
+- 原生 DSH 回归用跨两个真实文本块的拆分标签，覆盖表情开启、关闭、未抽中及无普通表情回合；保留原共享线程、工具取消、冷启动、换会话和语音配置回归。已有网关场景同时覆盖 SSE、HTTPS 降级、未知上传回执复用及播放打断，新增断言检查字幕／TTS／播放前缀无内部内容。
+
+原始记录集中于忽略目录 `.whale-nest/verification/companion-experience-fixes/`，环境事实见 `environment.json`。三个先红后绿的探针分别为 `stage1-{red,green}-full.log`、`stage1-{red,green}-split.log`、`stage1-{red,green}-tools.log`。首次完整标签探针用串行 Node 测试入口；后续定向探针显式设 V8 堆 384 MiB，组回归沿仓库脚本限制执行。
+
+首次 V1：38/39 通过。新增三轮原生场景占用了官方固定历史窗口，原断言读不到最早文字；已把新增场景移至原历史恢复验收之后，保留全部原断言，未改产品历史逻辑。随后原生单文件回归 1/1 通过，见 `stage1-native-final.log`。此项是测试场景安排修正，没有连续三次修复失败。
+
+### 验收状态
+
+环境：macOS arm64、Node v24.22.2、Python 3.15.2（含 SQLite）；`npm ci --ignore-scripts` 按锁文件安装依赖，依赖文件未变。所有测试单机串行；模型、ASR、TTS 为本地夹具，DSH、存储、通话桥、网关、断句及播放确认走真实实现。没有平台付费或账号调用。
+
+本阶段没有 `typecheck` 脚本，使用变更 JS 的 `node --check` 补充语法校验。功能回归以验收合同 V1 及全部源码集合为准，不用语法检查替代功能测试。
+
+最终 V1 命令 `node scripts/test.mjs test/stickers.test.mjs test/realtime-call.test.mjs test/realtime-native.test.mjs test/voice-chat-native.test.mjs test/shared-call.test.mjs test/runtime-serial.test.mjs`：6 个文件、39/39 通过，无跳过，见 `stage1-v1-final.log` 与 `stage1-v1-report.json`。源码指纹为 `44c914e382fc5b8533a1814ebf686ef0d0d5201ee155e61e90690058cf6ba267`。
+
+全量 `npm test -- --reuse`：119 个源码文件、618 项中 614 通过、4 跳过、0 失败，约 529.6 秒，资源停止为 false，指纹与最终 V1 相同。没有匹配的全量成功报告，因此实际执行集合，没有复用旧成功；未选择发行／distribution 集合。4 个跳过均为 `native-install-recovery.test.mjs` 原有 Linux 专用场景，不计作 Linux 验收通过。原始输出及报告为 `stage1-source-full.log`、`stage1-source-report.json`。
+
+`node --check` 对 5 个变更 JS 文件通过；`npm run check`、`npm run check:vendor`、`git diff --check` 通过。三件套独立链接检查：44 个本地链接／锚点有效，见 `stage1-spec-links.log`。最终文档与提交范围复核见 `stage1-checks.log`。
+
+交付层级：Stage 1 代码完成、本地回归通过；未部署、未做远端／用户体验验收。检查点仅提交本功能分支（关联 R1 / Issue #1），无推送或合并。
+
+Stage 2–6、真实浏览器布局、Linux 源码部署、指定测试机、真实模型／TTS、手机听感及用户体验仍待各阶段执行。本次未推送、合并、重启服务、打包、公开发行或操作 Issue #1；未用旧端口或旧报告冒称实机通过。
+
+## Stage 2：长字幕独立滚动（2026-12-03）
+
+接续 Stage 1 检查点 `ff8b1e177f60b0abbd51b66dc88f7bc601a7801f`，在原功能分支 `t3/companion-stage-one-fixes` 完成 R2。初始工作区干净，规划提交 `9c6528c5213ed036429966470b665df099338a88` 及完整未发布前序均为祖先；没有从旧远端重建基线。Stage 1 源码保持，没有实施 Stage 3–6。恢复路径为撤回本阶段功能分支检查点；没有运行配置、用户数据或部署需要回退。
+
+### 实现与红绿证据
+
+- 使用真实产品 HTML/CSS/JS，通过浏览器麦克风输入和原 WebSocket 事件进入真实字幕、历史与控制流程，只替代外部网关、profile 和麦克风，不调用页面私有函数或复制简化样式。首个320×568探针在原页面失败：长字幕 `clientHeight=scrollHeight=21`，没有纵向滚动；头像及按钮横坐标被长文本挤到约4,900px。原始红／绿结果为 `stage2-{red,green}-layout.log`。
+- 网格列改为可收缩列，底部始终预留三行高度；字幕按原文换行、长串可折行，区域内纵向滚动。只有字幕文本更新时跟随末尾，手动向上阅读不会被80ms界面刷新拉回；字幕更新后继续跟随。
+- 第二个多行探针先红后绿：原页面只剩“最后一行主人。”；现在非正在播放的正文保留全部已显示句子及换行，正在播放句子的原同步选择继续保留。没有截短模型回复或新增全文状态，既有“查看字幕”及历史面板保留完整正文。证据为 `stage2-{red,green}-multiline.log`。探针初次等待尾部跨越换行而超时，缩窄等待条件后以明确正文断言捕获失败，再进行产品修复。
+- 产品改动仅为 `page.css` 与 `page.js`，两者均已在 `vendor/platform-liveware/SOURCE.json` 的 `clawnest_voice.adapted` 中登记；固定来源、版本与许可没有变。锁定 Playwright 1.65.2 为开发依赖，配套 Chromium Headless Shell 159.0.8154.6（revision 1255）；浏览器准备方法已补入 DEVELOPMENT。
+
+### 验收状态
+
+环境为 macOS arm64、Node v24.22.2、Python 3.15.2（含SQLite），详见忽略目录 `.whale-nest/verification/companion-experience-fixes/environment-stage2.json`。浏览器与其他源码测试单机串行，沿原入口的并发1和V8堆384MiB；没有发行／distribution测试。本仓库没有typecheck脚本，变更JS使用`node --check`补充语法检查。
+
+V2命令 `node scripts/test.mjs test/realtime-layout.test.mjs`：6/6通过，无跳过，约6.0秒。四种视口320×568、390×844、844×390和1280×800分别覆盖空、1行、3行、长中文、多行、无空格长串及URL；可见区最多3行、头像及静音／挂断矩形各边误差≤1 CSS px、无横向溢出，字幕与按钮不重叠。真实滚轮可读旧字幕，更新跟随末尾，全文历史可滚动，开关保留文字，真实点击静音／解除静音和挂断执行原动作；另测旋转后的响应布局及多句换行保留。首次矩阵布局和滚动断言均通过，但最终挂断断言硬编码中文、与默认英语locale不符；已固定中文locale并按原控件状态及实际`end_session`验证，最终全绿，没有修改挂断逻辑。初次输出保留在 `stage2-v2-initial.log`，最终为 `stage2-v2.log` 和 `stage2-v2-report.json`。
+
+Stage 1对应V1原命令串行回归：6文件、39/39通过，无跳过，约35.1秒；原共享会话、内部标签过滤、流式TTS／播放回执、取消及普通表情行为保持。证据为 `stage2-v1.log` 和 `stage2-v1-report.json`。V1与V2源码指纹相同：`b174b2e201919719c4045fb65154732e64adf58b6c87678a39a0317cfeb2280c`。
+
+全部源码 `npm test -- --reuse`：120个源码文件、624项中620通过、4跳过、0失败，约533.6秒，资源停止为false，源码指纹与V1／V2一致。新指纹没有匹配的全量成功报告，本次实际执行完整集合，没有复用旧成功；未选择发行／distribution集合。4个跳过仍为原有Linux专用安装恢复场景，不计作Linux通过。证据为 `stage2-source-full.log`、`stage2-source-report.json` 和 `stage2-verification-summary.json`。
+
+变更JS的`node --check`、`npm run check`、`npm run check:vendor`及`git diff --check`通过，见 `stage2-checks.log`。独立三件套检查46个本地链接／锚点有效，页面适配登记核对通过，见 `stage2-spec-links.log`。Stage 2三项及R1／R2复现准备已勾选；后续阶段、远端条件和未执行收尾继续未勾选。
+
+交付层级：R2代码完成、本地必要回归通过，在功能分支提交阶段检查点；未部署、未做手机实际体验或远端验收。Stage 3–6、Linux、真实模型／TTS与用户体验待后续阶段；本次未推送、合并、重启服务、打包、公开发行或更改Issue #1状态，没有扩大账号或付费调用范围。未发现规格缺口，也没有连续三次修复失败。
+
+## Stage 3：日记使用实际已读素材（2026-12-03）
+
+接续 Stage 2 检查点 `13d3f1feb5f8f73f30bb4747bfde297cc9e28991`，功能分支仍为`t3/companion-stage-one-fixes`；初始工作区干净，规划提交及完整未发布前序均保留。没有读取`specs/archive/`或创建缺失地基；Stage 1–2源码不变，Stage 4–6未实施。恢复路径为撤回本阶段源码检查点；生产未变，新增素材字段与既有经历、日记及发布记录兼容，不删除用户数据或回执。
+
+### 实现与红绿证据
+
+- 首个跨经历保存→日记compose探针捕获原输入只有标题、URL与coverage，缺少实际字幕。最小素材Interface接通后，compose收到唯一辨识的字幕、具名评论、资料摘要、简介和已记录感想。原始红绿证据为忽略目录`.whale-nest/verification/companion-experience-fixes/stage3-{red,green}-content.log`。
+- 第二个探针捕获101段字幕的第101段未经返回却被当作已读。现在仅按原摘要的首个有界页和`readSubtitle`实际返回过的页投影，保留快照、选择、时间范围及部分段标记；续读后素材增加，重启仍保留。完整轨道与完整阅读分别记录，旧快照没有阅读记录时不作全文推定。证据为`stage3-{red,green}-range.log`。
+- 新展示探针先捕获程序固定来源页脚，再验证仅显示日期、原生成正文与明确补充感想；模型自然说明局限不被删除。结构化来源、coverage、素材版本摘要及字幕范围仍由原查询入口返回。证据为`stage3-{red,green}-footer.log`。
+- 原生DSH的原compose探针先捕获缺少评论归属与范围说明的提示，再验证当前人格、真实字幕/评论、评论者观点、已读片段与快照区别及不拼固定技术页脚的指引。会话仍无工具，不读私聊或长期记忆，不增加分类模型或联网补抓。提示改动在固定上游兼容构建器及其生成文件同步，未改vendor、官方Core、私库、协议或SDK。证据为`stage3-{red,green}-native-prompt.log`。
+- 追加核对主人/日期/完成状态、旧摘要与缺正文、20项及8页上限、素材读取失败保留旧档且不预留新生成、旧正文逐字保留、显式修订、并发/重启/删除/未知请求，以及两平台公开草稿不包含新增私人素材。既有发布受众和确认/未知回执保持。
+
+### 验收状态
+
+日记定向入口`node scripts/test.mjs test/diary.test.mjs`为14/14通过，无跳过，见`stage3-diary-final.log`。V3初轮57项中56通过，唯一失败为新增QQ预览测试替身缺少`connected`方法；补齐替身后定向全绿，未改产品发布逻辑。初轮输出及报告保留为`stage3-v3-initial.log`、`stage3-v3-initial-report.json`；没有连续三次修复失败。
+
+最终V3按验证清单原命令运行9个文件，58/58通过，无跳过，约148.5秒；见`stage3-v3.log`和`stage3-v3-report.json`。源码指纹为`30034f1afa33f0a4e66afca571c6858ebe8b6dd9b3943eaf1ea1caaa8660427c`。模型和外部平台响应使用本地夹具，DSH、原compose、活动保存、档案及发布状态走真实实现；没有真实模型、账号或付费调用。
+
+环境为macOS arm64、Node v24.22.2，沿既有并发1和V8堆384MiB限制；环境采集见`environment-stage3.json`。本项目没有typecheck脚本，6个变更JS的`node --check`作为语法补充，功能以V3及源码集合为准。文档、固定来源、差异及46个规格链接/锚点检查通过；证据为`stage3-checks.log`、`stage3-spec-links.log`和`stage3-scope-review.log`。
+
+全部源码`npm test -- --reuse`：120个源码文件、631项中627通过、4跳过、0失败，约559.2秒，资源停止为false。新指纹没有匹配的全量成功报告，本次实际执行完整集合，没有复用旧成功；源码指纹与V3相同，未选择发行／distribution集合。4个跳过均为原有Linux专用安装恢复场景，不计作Linux通过；实际通话测试解释器为Python 3.15.2（含SQLite）。证据为`stage3-source-full.log`、`stage3-source-report.json`和`stage3-verification-summary.json`。全量同时通过Stage 1通话正文及Stage 2真实Chromium布局回归。
+
+交付层级：Stage 3代码完成、本地V3及完整源码回归通过，4项计划任务已勾选；检查点仅提交本功能分支，关联R3 / Issue #1。尚未部署、打包、推送、合并、发行或更改Issue状态，生产运行不变。真实模型表达、Linux及测试机验收仍属Stage 6，不用本地夹具代替；Stage 4–6保持未实施，用户体验仍待核对。未发现规格缺口，也没有连续三次修复失败。
+
+## Stage 4：生图按当前请求判断否定对象（2026-12-03）
+
+接续 Stage 3 检查点 `6fb4425`，功能分支仍为 `t3/companion-stage-one-fixes`，初始工作区干净；规划提交 `9c6528c5213ed036429966470b665df099338a88` 及全部未发布前序仍在祖先链。沿用原产品及技术文档，没有读取历史规格归档或创建缺失地基。Stage 1–3 产品源码保持，Stage 5–6 未实施。恢复路径为撤回本阶段功能分支检查点；没有部署、配置或用户数据需要回退，既有作品、参数指纹及未知回执继续兼容。
+
+### 实现与红绿证据
+
+- 首个探针经原 `qq_draw_image` 工具及其真实 `imagePorts.execute` 授权入口复现“不要介绍，画一只小鲸鱼”被拒绝，外部图像客户端和发送端只用本地夹具。按语句判断当前请求后，同一探针生成一次、先保存再投递一次并取得夹具回执。证据为忽略目录 `.whale-nest/verification/companion-experience-fixes/stage4-{red,green}-introduction.log`。
+- 第二个探针捕获局部禁止虽已放行、实际生成参数却丢失“不要画猫”。现在明确替代对象和排除条件作为同一份参数传给原生成链并持久保存；模型提供的画面描述、shape、参考图及原请求指纹保留，不改写调用者参数。覆盖“不用解释，画一张图”“不要画猫，画狗”“不要蓝色，画粉色”及同回合重复请求，证据为 `stage4-{red,green}-exclusions.log`。
+- 引用／转述探针证明原宽泛关键词允许“他说‘画鲸鱼’”触发生成。现在代码、引用中的绘图指令和没有当前明确请求的表达在计费前返回 `needs_clarification`、`generated=false`、`saved=false`，由原模型沿人格澄清，不增加分类模型。反例包含行内／围栏代码、引用行、能力询问、普通聊天和未来／含糊意图；证据为 `stage4-{red,green}-mentions.log`。
+- 整轮禁止探针捕获“画鲸鱼，不要画图”仍会生成。现在禁止绘图本身优先于同轮其他绘图提及，返回 `not_authorized`；局部对象和颜色禁止仍传给后端。补充探针区分引用指令与引用对象，“不要画‘猫’，画狗”保留实际排除对象。证据分别为 `stage4-{red,green}-prohibition.log` 和 `stage4-{red,green}-quoted-subject.log`。以上各探针均先红后绿、逐个推进，没有连续三次修复失败。
+- 原生 DSH／原 QQ Hub 回归在原工具、原图像 HTTP 客户端及共同作品库上验证 QQ“不要介绍”生成、ClawChat 排除蓝色的粉色参考图修改、实际生成参数、原会话投递和重启去重。另强制模型夹具调用禁止／引用／代码／含糊请求的绘图工具，核对真实工具澄清状态及零新增生成／图片投递。主人身份、后台回合、跨会话参考图、一次一张、参数冲突及作品恢复继续由原权限与业务入口执行；没有改官方 Core、私库、SDK、协议或增加生成器。
+- 静态复核发现以绘图动词开头的讨论句仍可能被当作指令，主动中止当时尚未完成的全量源码集合，随后探针确认“画图很有趣”会生成。加入讨论／意图未定的判断后，同一探针及“画鲸鱼很难”“做一张图需要很多时间”等反例返回澄清、零生成／投递。证据为 `stage4-{red,green}-discussion.log`；中止的集合另存 `stage4-source-interrupted.log` 和对应报告，不计作成功，也不是连续修复失败。最终验收须使用补充修复后的同一指纹重新执行 V4 和全部源码集合。
+
+### 验收状态
+
+最终 V4 命令 `node scripts/test.mjs test/image-adapter.test.mjs test/image-client.test.mjs test/media-delivery-native.test.mjs test/native-qq-media.test.mjs`：4文件、23/23通过，无跳过，约55.6秒，资源停止为false；源码指纹为 `e1e58f40252438c0b62a2f4be3fbfcec022dd5eb82d839cc7c586c2b91bbacf9`。原始输出和报告为 `stage4-v4.log`、`stage4-v4-report.json`。前两次V4成功结果分别为21/21和22/22，随后新增边界与原生状态断言，均以本次最终结果为准，重叠用例不相加。
+
+本机为macOS arm64、Node v24.22.2，环境采集见 `environment-stage4.json`；测试沿既有单机串行、并发1及V8堆384MiB执行。项目没有typecheck脚本，5个变更JS以 `node --check` 补充语法校验，见 `stage4-syntax.log`；不将其代替功能回归。DSH、原工具、会话、作品保存和业务回执走真实实现，外部模型、图像服务及两个渠道响应使用本地夹具；没有真实平台、账号或付费调用，不计为远端或用户体验通过。
+
+六个定向红绿探针使用 `NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=1 --test-name-pattern='<对应英文测试名>' test/image-adapter.test.mjs`，场景名及实际失败／成功断言均在上述日志。兼容生成文件已通过 `buildAurabotImage` 按固定上游摘要重新生成，构建器与生成文件一起变更；没有运行发行构建。
+
+最终全部源码 `npm test -- --reuse`：120文件、637项中633通过、4跳过、0失败，约540.8秒，资源停止为false，源码指纹与最终V4一致。没有匹配的全量成功报告，本次实际运行完整集合，没有复用旧成功。4个跳过仍为原有Linux专用安装恢复场景，不计作Linux通过；实际通话解释器为Python 3.15.2（含SQLite）。完整集合也通过Stage 1通话正文与Stage 2真实Chromium布局回归，没有执行发行／distribution集合。证据为 `stage4-source-full.log`、`stage4-source-report.json` 和 `stage4-verification-summary.json`。
+
+`npm run check`、`npm run check:vendor`、`git diff --check` 通过，三件套46个本地链接／锚点有效；来源、许可及原始人格哈希保持。证据为 `stage4-doc-checks.log`、`stage4-vendor-checks.log`、`stage4-diff-check.log`、`stage4-spec-links.log` 及 `stage4-scope-review.json`。验证清单的现有V4入口未改名或扩展命令，无须修改其验收合同。
+
+交付层级：仅Stage 4 / R4代码完成、本地V4及完整源码回归通过，3项计划任务已勾选，功能分支提交阶段检查点（R4 / Issue #1）。Stage 1–3源码保留，Stage 5–6及手机、真实模型、指定测试机和用户体验继续待后续阶段。本次没有部署、重启生产服务、打包、推送、合并、发布或更改Issue状态；没有真实账号及付费调用。未发现规格缺口，也没有连续三次修复失败。
+
+
+## Stage 5：默认首次问候只打招呼（2026-12-03）
+
+接续 Stage 4 检查点 `955a8b4`，功能分支仍为 `t3/companion-stage-one-fixes`，初始工作区干净；规划提交 `9c6528c5213ed036429966470b665df099338a88` 及全部未发布前序仍在祖先链。沿用现有产品与技术文档，没有读取历史规格归档或创建缺失地基；Stage 1–4 产品源码保持，Stage 6 未实施。恢复路径为撤回本阶段功能分支检查点；没有部署、运行配置或用户数据需要回退。
+
+### 实现与红绿证据
+
+- 首个探针通过真实 `syncGreeting` 入口捕获默认输入缺少关系称呼和纯问候约束。受管资源及部署模板增量补入：默认鲸鱼娘称“主人”、沿用当前人格和已设称呼、不以平台昵称替换，只简短打招呼，不介绍平台、列功能、能力邀约或追问；完整原人格保留，没有固定问候台词。证据为忽略目录 `.whale-nest/verification/companion-experience-fixes/stage5-{red,green}-guidance.log`。
+- 第二个探针捕获原输入没有带入已有 `aurabot/config.json` 的 `ownerName`。现在沿用这份既有称呼设置，不增加第二份状态；切换人格或修改称呼后同步更新，完整人格正文不改写。证据为 `stage5-{red,green}-address.log`。
+- 上一版完整受管输入在归属记录缺失时原来被当作自定义冲突；仅按已发布的精确指引摘要及当前完整人格包裹识别后可接续。固定 v1/v2 输入样本分别来自原能力邀约版和本轮基线的两行问候版；兼容指引单独保存和完整输入、记录缺失/重置、头像等待/释放，不按标记或相似度覆盖用户编辑。证据为 `stage5-{red,green}-previous.log` 和 `stage5-previous-matrix.log`。
+- `heldCustom` 中的旧受管输入原来会在头像释放后恢复旧指引；同一精确识别现在也用于保留副本。定向探针先使用有效空输入摘要重现旧指引恢复，再修复为新版输入，真正用户自定义仍逐字保留。证据为 `stage5-{red,green}-held.log`；首轮替身记录使用了不匹配的摘要，已在产品改动前修正，未作为根因证据。
+- 追加保护回归覆盖用户修改旧模板、完整人格或仅指引后的保留，真实启动状态的头像未就绪→就绪，以及同步、人格变更和重复准备后原绑定、官方问候草稿/ACK逐字不变。源码选择回归通过实际候选 `greeting.mjs`、依赖与新版资源调用 `syncGreeting`，验证新输入生效且安装资源未改动；没有新增发送器、模型分类、官方Core/私库或协议改动。证据为 `stage5-protection.log` 和 `stage5-source-resource.log`。
+
+### 验收状态
+
+V5 命令 `node scripts/test.mjs test/greeting.test.mjs test/first-binding.test.mjs test/startup-state.test.mjs test/source-candidate.test.mjs test/runtime-activation.test.mjs`：5文件、62/62通过，无跳过，约22.0秒，资源停止为false。原首配回归覆盖官方唯一发送方、旧发送中记录核对和重启不重新生成。原始输出和同指纹报告为 `stage5-v5.log` 与 `stage5-v5-report.json`。
+
+环境为 macOS arm64、Node v24.22.2、Python 3.15.2（含SQLite），见 `environment-stage5.json`；沿用单机串行、并发1及V8堆384MiB。项目没有typecheck脚本，3个变更JS使用 `node --check` 补充语法检查，不将其代替功能回归。问候验证覆盖实际同步和源码加载入口；账号/模型/平台响应仍使用既有本地夹具，没有真实模型或账号调用。
+
+最终全部源码 `npm test -- --reuse`：120文件、660项中656通过、4跳过、0失败，约549.3秒，资源停止为false；源码指纹与V5相同，为 `bc3289db75449f3227856791f48ab07905e4a1989544cbdc1872a5874c458c90`。新指纹没有匹配的全量成功报告，本次实际执行完整集合，没有复用旧成功。4个跳过仍为原有Linux专用安装恢复场景，不计作Linux通过；完整集合也通过Stage 1通话正文和Stage 2真实Chromium四视口回归，没有运行发行／distribution集合。证据为 `stage5-source-full.log`、`stage5-source-report.json` 和 `stage5-verification-summary.json`。
+
+`npm run check`、`npm run check:vendor`、3个变更JS的 `node --check`、`git diff --check` 及三件套46个本地链接/锚点检查通过；来源、许可及原始人格哈希保持。证据为 `stage5-doc-checks.log`、`stage5-vendor-checks.log`、`stage5-syntax.log`、`stage5-diff-check.log`、`stage5-spec-links.log` 和 `stage5-scope-review.json`。V5仍使用验证清单原有5个文件，未新增测试命令或更改验收合同。
+
+交付层级：仅Stage 5 / R5源码及本地V5、完整源码回归完成，前三项本地计划已勾选，检查点提交本功能分支（R5 / Issue #1）。Stage 1–4产品源码保留，Stage 6未实施。真实模型措辞和全新实例自动生成/原通道送达分别待验；本阶段没有指定可用新实例、模型接线或真实调用额度，不沿用旧SSH端口、清除现有问候ACK、强行重发或为测试创建新克隆。该待验项在计划中保持未勾选，不用输入检查替代自动送达。
+
+本次没有部署、重启生产服务、打包、推送、合并、公开发行或操作Issue #1，没有真实账号或付费调用；手机、Linux、测试机及用户体验仍待后续授权与验收。未发现规格缺口，也没有连续三次修复失败。
+
+## Stage 6：文档收敛与综合源码交付（2026-12-03）
+
+接续Stage 5检查点`4c83ca9ed6723957cf709d97bd995989f4b3f4f2`，分支仍为`t3/companion-stage-one-fixes`，初始工作区干净；规划提交及完整未发布前序均在祖先链。未读取`specs/archive/`，缺失的CONTEXT与规格地基沿原约定不创建。运行源码、测试代码、锁定依赖和人格均保持Stage 5状态，只同步六项修复涉及的现行文档。恢复路径为撤回本阶段文档检查点，私有基线另存`stage6-doc-baseline/`，没有运行配置或数据切换。
+
+### 来源核对与文档红绿
+
+源码package仍为1.2.4；12月3日只读访问GitHub最新发行页，HTTP200重定向至v1.2.3。GitHub API返回HTTP403／rate limit，未重试；公开页面、查询时间和摘要保存在本任务忽略目录的`stage6-github-release.{html,json}`。首页对外版本探针先捕获旧1.2.2声明失败，再以实际最新发行链接变绿，见`stage6-{red,green}-readme.log`及`stage6-readme-probe.mjs`；这是文档入口探针，不增加永久业务测试或扩大检查器扫描范围。
+
+ClawNest只读核对先使用创作者技能检查CLI，已装0.2.1、最新0.2.2，提示仅涉及构建容器不连接ClawChat、容器内冷启动对话和building昵称。依技能先询问升级选择，尚无回复，未升级、未启动发布流程或继续平台查询。12月2日原平台响应已另存`stage6-clawnest-history.json`并标为historicalOnly，与[原首启记录](clawnest-1.2.4.md#新实例39269首次自动开场验收)一致：1.2.4镜像published、原商品审核submitted、兼容字段null；不把历史响应写成12月3日当前审核状态。
+
+源机及克隆版本均只沿12月2日已有证据：源实例1.2.3／113、15028为1.2.3／1、39269为1.2.4／2。本轮没有指定可核验的新连接目标、实例身份、账号范围、模型接线和真实用量预算，没有连接任何历史SSH端口；不能把这些记录当作本轮目标或新鲜健康。
+
+README改为分渠道入口，ARCHITECTURE、IMPLEMENTATION-INVENTORY与接线说明清除现行独立通话及Core media.3依赖；旧四类补丁、SQL／lock和过渡独立通话明确标注日期及替代关系，历史原文保留。固定Runtime库0.2.26、仓库DSH依赖rc.1和最近运行Core 0.2.27／DSH rc.5分开记录，没有修改来源清单。STATUS顶部集中版本、开关证据日期、R1—R6交付层级及缺口，MIGRATION同步已完成／待验，PRODUCT及受影响功能说明同步实际行为。DEVELOPMENT保留真实浏览器方法，并纠正共享会话及问候实际资源路径。
+
+### 综合源码验收
+
+本轮环境为macOS arm64、Node v24.22.2、Python 3.15.2（含SQLite），见`environment-stage6.json`。全部测试沿并发1／V8堆384MiB，文档及来源检查不调用模型；无typecheck脚本，本阶段没有产品JS改动，不编造类型检查命令。
+
+- `npm run test:deployment`实际运行4文件、12/12通过、0跳过，约1.58秒，resourceStopped=false；覆盖源码资源加载、候选变更拒绝、启动依赖、原SDK及安装前空闲／归属检查。证据为`stage6-deployment.log`与`stage6-deployment-report.json`，不构建发行包。
+- `npm test -- --reuse`成功复用Stage 5全源码报告：120文件、660项中656通过、4个原有Linux专用安装恢复场景跳过、0失败。报告suite=source、集合、源码SHA-256、macOS平台、Node版本及Python路径／版本全部相同；本轮未重复执行660项。证据为`stage6-source-reuse.log`、`stage6-source-report.json`和原`stage5-source-full.log`。
+- 同一源码指纹为`bc3289db75449f3227856791f48ab07905e4a1989544cbdc1872a5874c458c90`；647个源码／测试／部署／vendor／integration及锁定输入逐文件SHA-256清单保存为`stage6-source-manifest.json`，清单字节摘要为`0ad31d011e9d8d3c6406c340b656847dbf7352ecf0175f06f31fde1619e53c36`，与成功测试报告交叉核对。这是本地源码清单，目标运行依赖、预置素材及实际路径仍须现场预检，不冒称候选已激活。
+- 真实Chromium 159.0.8154.6／Playwright 1.65.2的四视口、旋转及多行6项布局证据从相同全量成功报告单列`stage6-browser-evidence.json`；Linux单列`stage6-linux-evidence.json`明确testsExecuted=false／pending，4项Mac跳过不计作Linux通过。V1—V5所有合同文件均在这份相同集合中，不用早前158项替代新增失败路径。
+- `npm run check`、`npm run check:vendor`、三件套本地链接／锚点检查和`git diff --check`通过，见`stage6-{doc-checks,vendor-checks,spec-links,diff-check}.log`。固定来源、许可及原始人格哈希保持；本阶段只提交Markdown，未修改业务、测试或检查脚本，没有临时运行诊断和无引用夹具进入源码。
+
+R1—R6分别映射到V1—V6及STATUS顶部交付表；各R项原失败探针、功能边界与成功报告仍保留在前五阶段。V7、手机、真实模型、账号和新克隆没有本轮证据，全部明确待验。双审与最终QA仍由原工作流回传本会话判定，本开发交付不替代其通过结论。
+
+### 未执行的实机与交付边界
+
+source-mode入口及其回归继续复用，未对未知实例执行preflight或activate。V7所需账号／模型／绝对目录／宿主／可执行文件、独立恢复点、原配置继承、唯一SDK、用户任务／通话空闲和切换前输入一致性均待指定实例现场核对。远端Linux、新页面实际资源内容、真实模型与原通道回执、ASR／TTS、首声／打断／重连／挂断回聊，以及重启／保留新增数据回退均未执行，不以本地夹具或HTTP200替代。
+
+R3真实活动及自然感想、R4有界真实生图须先具备对应素材／账号／调用额度；未知请求不重做付费。R5真实模型措辞与新克隆自动首条生成／原通道送达分别待验，不清旧ACK、不强制重发、不新建克隆。手机横竖屏／听感及用户体验仍待确认。阶段计划仅勾选实际完成的本地项，部署和V7继续未勾选。缺条件属于规格已明确允许的待验边界，未发现需求歧义，不触发specGapFound；没有连续三次修复失败。
+
+本阶段只交付源码和文档检查点，不合并、推送、关闭Issue、部署、重启生产、登录账号、调用付费服务、打包或公开发行。原会话取得指定实例及额度后接续V7；源码实机通过并汇报前不申请打包，公开发行另需授权，最终QA由原会话闭环。

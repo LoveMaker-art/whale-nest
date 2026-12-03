@@ -9,7 +9,7 @@ export const stickerScenes = [...legacyScenes,'吃喝','问候','回应','感谢
 export const stickerDirections = ['大肥鱼自己','给对方','一起','围观'];
 const directions = stickerDirections;
 const reserved = new Set([...stickerScenes,...directions,NEVER_RANDOM,'通用']);
-const open = '<whalenest-sticker';
+const open = '<whalenest-sticker>';
 const close = '</whalenest-sticker>';
 const guidance = '本轮已抽中自动配表情。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景和最具体的话题，可加补充词。表达方向为大肥鱼自己、给对方、一起或围观。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
 const safeTopic = value => typeof value==='string'&&/^[\p{L}\p{N}]{1,8}$/u.test(value);
@@ -126,9 +126,10 @@ function suffixLength(text, delimiter) {
 
 // Keep delimiter prefixes until they can be classified. The frame body stays
 // bounded even if the provider omits its terminator.
-function frameFilter() {
+export function createStickerFrameFilter() {
   let pending='', header=false, body='', overflow=false;
   const decisions=[];
+  const decide=value=>{if(decisions.length<2)decisions.push(value);};
   return {
     decisions,
     push(delta) {
@@ -146,8 +147,8 @@ function frameFilter() {
         if(at<0) { pending=pending.slice(pending.length-carry); break; }
         pending=pending.slice(at+delimiter.length);
         if(header) {
-          const value=overflow?'':body.match(/^>\s*([^<>\r\n]+?)\s*$/)?.[1];
-          decisions.push(parseDecision(value));
+          const value=overflow?'':body.match(/^\s*([^<>\r\n]+?)\s*$/)?.[1];
+          decide(parseDecision(value));
           body='';overflow=false;
         }
         header=!header;
@@ -155,8 +156,10 @@ function frameFilter() {
       return output;
     },
     finish() {
-      if (header || pending.length>=3) decisions.push(null);
-      return !header && pending.length<3 ? pending : '';
+      if (header || pending.length>=3) decide(null);
+      const output=!header && pending.length<3 ? pending : '';
+      pending='';header=false;body='';overflow=false;
+      return output;
     },
   };
 }
@@ -228,12 +231,12 @@ export function createStickerSelection(options,{getConfig,settings,policy,mood,s
           else round.attempt=false;
         }
         if (chunk.type==='text-delta') {
-          if(!blocks.has(chunk.index))blocks.set(chunk.index,{filter:frameFilter(),text:''});
+          if(!blocks.has(chunk.index))blocks.set(chunk.index,{filter:createStickerFrameFilter(),text:''});
           const block=blocks.get(chunk.index),text=block.filter.push(chunk.text);
           block.text=(block.text+text).slice(-1500);
           if (text) yield {...chunk,text};
         } else if(chunk.type==='block-end'&&chunk.block.type==='text') {
-          const filter=frameFilter();
+          const filter=createStickerFrameFilter();
           const text=filter.push(chunk.block.text)+filter.finish();
           blocks.set(chunk.index,{closed:true,filter,text:text.slice(-1500)});
           yield {...chunk,block:{...chunk.block,text}};

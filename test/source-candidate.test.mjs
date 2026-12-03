@@ -56,6 +56,34 @@ test('source selection loads our modules and their resources without touching of
   assert.deepEqual(readFileSync(join(f.installedRoot,'src/voice-fixture.mjs')),before);
 });
 
+test('source mode syncs the actual new greeting resource through the managed input entry',t=>{
+ const f=fixture(t),manifestPath=join(f.source,'source-manifest.json'),manifest=JSON.parse(readFileSync(manifestPath));
+ for(const name of ['src/greeting.mjs','src/state.mjs','src/startup-state.mjs','src/instance-binding.mjs','src/assets/greeting.md',
+  'vendor/aurabot/src/persona/personas.js','vendor/aurabot/src/core/store.js','vendor/aurabot/src/chat/faces.js']){
+  const bytes=readFileSync(new URL('../'+name,import.meta.url));
+  mkdirSync(dirname(join(f.source,name)),{recursive:true});writeFileSync(join(f.source,name),bytes);manifest.files[name]=sha(bytes);
+ }
+ const bytes=JSON.stringify(manifest);writeFileSync(manifestPath,bytes);
+ f.record.manifestSha256=sha(bytes);writeFileSync(sourceCandidateFile(f.options),JSON.stringify(f.record));
+ const installedInput=join(f.installedRoot,'src/assets/greeting.md');mkdirSync(dirname(installedInput),{recursive:true});
+ writeFileSync(installedInput,'STALE_INSTALLED_GREETING');
+ const inputRoot=join(f.root,'new-workspace'),module=join(f.installedRoot,'src/greeting.mjs');
+ const result=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',
+  `import {syncGreeting} from ${JSON.stringify(pathToFileURL(module).href)};
+   import {readFileSync} from 'node:fs';
+   const result=syncGreeting(${JSON.stringify({instanceId:'source-greeting',cwd:inputRoot,dataDir:inputRoot})},
+     {body:'SOURCE_CURRENT_PERSONA_COMPLETE'},{hold:false});
+   console.log(JSON.stringify({result,input:readFileSync(${JSON.stringify(join(inputRoot,'clawchat/greeting.md'))},'utf8')}));`],
+  {encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,WHALENEST_SOURCE_INSTANCE:f.config,
+   NODE_OPTIONS:sourceNodeOptions(process.env.NODE_OPTIONS,fileURLToPath(new URL('../scripts/source-preload.mjs',import.meta.url)))}}));
+ assert.equal(result.result.state,'updated');
+ assert.ok(result.input.includes('SOURCE_CURRENT_PERSONA_COMPLETE'));
+ assert.ok(result.input.endsWith(readFileSync(new URL('../src/assets/greeting.md',import.meta.url),'utf8')));
+ assert.match(result.input,/默认鲸鱼娘称“主人”/);
+ assert.match(result.input,/只输出简短问候/);
+ assert.equal(readFileSync(installedInput,'utf8'),'STALE_INSTALLED_GREETING');
+});
+
 test('cold startup selects own modules while the manager is offline and CLI formatting changes',t=>{
  const f=fixture(t);
  writeFileSync(f.options.clawchat.delivery.connectBin,'#!'+process.execPath+'\nthrow Error("Manager offline; human output changed");');

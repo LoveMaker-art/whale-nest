@@ -32,7 +32,7 @@ node scripts/test.mjs test/stickers.test.mjs test/realtime-call.test.mjs test/re
 
 ### V2 真实浏览器布局
 
-拟新增入口：`test/realtime-layout.test.mjs`；实现后必跑，当前不存在，不列为已经执行的命令。
+已新增入口：[test/realtime-layout.test.mjs](../../../test/realtime-layout.test.mjs)；浏览器准备与版本见[开发说明](../../../docs/DEVELOPMENT.md#通话字幕浏览器回归)。阶段实际结果另见连续任务记录，本节仍为必跑验收合同。
 
 ```sh
 node scripts/test.mjs test/realtime-layout.test.mjs

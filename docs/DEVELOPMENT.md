@@ -40,6 +40,18 @@ npm run test:deployment
 
 默认回归使用真实DSH/工具/SQLite和可控模型或网关，不自动发送真实平台消息；实际推理、消息回执和客户端效果分别记录。报告保存在私有.whale-nest/verification；不同轮次有重叠的用例不相加。
 
+### 通话字幕浏览器回归
+
+[布局回归](../test/realtime-layout.test.mjs)使用锁定的开发依赖 Playwright 1.65.2，以及该版本配套的 Chromium Headless Shell 159.0.8154.6（revision 1255）。安装依赖后准备浏览器，再沿原串行入口执行；浏览器未安装时测试失败，不跳过。Linux另需具备Playwright要求的Chromium系统库，可在测试环境用`npx playwright install-deps chromium`准备。
+
+```sh
+npm ci --ignore-scripts
+npx playwright install chromium --only-shell
+node scripts/test.mjs test/realtime-layout.test.mjs
+```
+
+测试直接加载产品HTML/CSS/JS，以本地麦克风和网关事件夹具驱动字幕，不启动生产服务、不调用模型或TTS。四种视口为320×568、390×844、844×390和1280×800；检查三行限高、滚动跟随、完整字幕、控件几何和实际点击，并单独检查旋转后的响应布局。浏览器二进制保存在Playwright缓存，开发依赖不进入运行包。此项不替代手机真实体验、音频听感或远端页面资源生效检查。
+
 ## 构建测试版
 
 先完成测试机源码验证并汇报，用户同意打包后才执行本节构建命令。公开发布另按[项目交付约定](../AGENTS.md#5-更新状态并交付)申请授权。

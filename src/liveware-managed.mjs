@@ -28,7 +28,14 @@ export function createManagedLivewareProvider({readOptions = readInstance,...dep
     },
     async acquire(context) {
       const read = () => readOptions(context);
-      requireLivewareOwner(read(),context.bindingId);
+      const options=read();
+      requireLivewareOwner(options,context.bindingId);
+      // Bun 1.3.10 reports an upstream 101 as an ordinary HTTP response.
+      // Keep the same proxy and owner checks in Node, owned by this handle.
+      if(process.versions.bun){
+        const {startManagedLivewareWorker}=await import('./liveware-managed-worker.mjs');
+        return await startManagedLivewareWorker(join(options.dataDir,'instance.json'),context.bindingId);
+      }
       return await startManagedLiveware(read,{...dependencies,bindingId:context.bindingId});
     },
   };

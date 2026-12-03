@@ -5,6 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {connect} from 'node:net';
+import {spawn} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {homedir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {livewareCommands} from '../src/liveware-command.mjs';
 import {createManagedLivewareProvider,startManagedLiveware} from '../src/liveware-managed.mjs';
@@ -469,6 +472,74 @@ test('managed entry preserves WebSocket upgrade headers and both directions of r
     });
     socket.on('connect',()=>socket.write('GET /ws HTTP/1.1\r\nHost: app-managed-call.apps.clawling.io\r\nOrigin: https://app-managed-call.apps.clawling.io\r\nX-ClawChat-User-Id: owner\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: fixture\r\nSec-WebSocket-Version: 13\r\n\r\n'));
   });
+});
+
+test('the public provider supports HTTP, SSE and WebSocket under the actual Bun host', {timeout:15000},async t=>{
+  const bun=process.env.WHALENEST_TEST_BUN??join(homedir(),'.bun/bin/bun');
+  if(!existsSync(bun)){t.skip('Set WHALENEST_TEST_BUN to the actual Bun host executable');return;}
+  const f=await fixture(t,{legacy:false});f.apps.push(managedApp);
+  const frame=Buffer.from([0x81,0x82,1,2,3,4,0x49,0x6b]);
+  let upgrades=0,finishSse;
+  const backend=createServer((req,res)=>{
+    if(req.url==='/events'){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: first\n\n');
+      finishSse=()=>res.end('data: second\n\n');
+    }else res.end('backend');
+  });
+  const peers=new Set();
+  backend.on('connection',socket=>{peers.add(socket);socket.once('close',()=>peers.delete(socket));});
+  backend.on('upgrade',(req,socket,head)=>{
+    upgrades++;assert.equal(req.headers['x-clawchat-user-id'],'owner');
+    assert.equal(req.headers.origin,new URL(managedUrl).origin);
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: fixture\r\n\r\n');
+    if(head.length)socket.write(head);socket.pipe(socket);
+  });
+  await new Promise(resolve=>backend.listen(0,'127.0.0.1',resolve));
+  f.cleanup.push(async()=>{for(const socket of peers)socket.destroy();await new Promise(resolve=>backend.close(resolve));});
+  f.options.realtime.port=backend.address().port;
+  await discoverManagedLiveware(f.options,{commands:f.commands});
+  // A verified binding whose Core has not opened background initialization yet:
+  // this transport fixture must never launch real platform CLI operations.
+  f.options.clawchat.firstBinding=true;
+  await writeFile(join(f.directory,'first-binding.json'),JSON.stringify({platformInstanceId:'bun-proxy-fixture',
+    identity:{account:route.account,owner:route.sender,conversation:route.conversation}}));
+  await writeFile(join(f.directory,'binding-core.json'),JSON.stringify({coreEpoch:'bun-proxy-fixture-startup',state:'starting'}));
+  const config=join(f.directory,'instance.json');await writeFile(config,JSON.stringify(f.options));
+  const script=`import {readFileSync} from 'node:fs';import {createManagedLivewareProvider} from ${JSON.stringify(new URL('../src/liveware-managed.mjs',import.meta.url).href)};
+    const service=await createManagedLivewareProvider({readOptions:()=>JSON.parse(readFileSync(${JSON.stringify(config)}))}).acquire({bindingId:'dsh'});
+    console.log(JSON.stringify({upstream:service.upstream}));process.stdin.resume();process.stdin.once('end',async()=>{await service.release();});`;
+  const env={...process.env,BUN_BE_BUN:'1',BUN_OPTIONS:'',NODE_OPTIONS:'',CLAWNEST_INSTANCE_ID:'bun-proxy-fixture',WHALENEST_SOURCE_INSTANCE:'',WHALENEST_NODE_EXECUTABLE:process.execPath};
+  const child=spawn(bun,['--eval',script],{env,stdio:['pipe','pipe','pipe']});
+  let stderr='';child.stderr.on('data',b=>{stderr=(stderr+b).slice(-2000);});
+  const stopped=new Promise(resolve=>child.once('close',resolve));
+  f.cleanup.push(async()=>{child.stdin.end();const timer=setTimeout(()=>child.kill('SIGKILL'),2000);const code=await stopped;clearTimeout(timer);assert.equal(code,0,'provider release must stop its Node worker cleanly');});
+  const upstream=await new Promise((resolve,reject)=>{
+    let text='';const timer=setTimeout(()=>reject(Error('Bun provider startup timed out: '+stderr)),6000);
+    child.once('error',reject);child.once('close',()=>reject(Error('Bun provider exited: '+stderr)));
+    child.stdout.on('data',chunk=>{text+=chunk;if(!text.includes('\n'))return;clearTimeout(timer);try{resolve(JSON.parse(text.split('\n')[0]).upstream);}catch(error){reject(error);}});
+  });
+  const headers={'x-clawchat-user-id':'owner',origin:new URL(managedUrl).origin};
+  const request=async(path,options)=>{try{return await fetch(upstream+path,options);}catch(error){throw Error('Bun proxy '+path+' failed; parent exit='+child.exitCode+'; '+stderr,{cause:error});}};
+  assert.equal((await request('/healthz')).status,200);
+  assert.equal((await request('/',{headers:{...headers,'x-clawchat-user-id':'intruder'}})).status,403);
+  assert.equal((await request('/',{headers:{...headers,origin:'https://attacker.invalid'}})).status,403);
+  const stream=await request('/events',{headers}),reader=stream.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value),/first/);finishSse();
+  assert.match(new TextDecoder().decode((await reader.read()).value),/second/);await reader.cancel();
+  await new Promise((resolve,reject)=>{
+    const socket=connect(Number(new URL(upstream).port),'127.0.0.1');let data=Buffer.alloc(0),upgraded=false;
+    const timer=setTimeout(()=>{socket.destroy();reject(Error('Bun-hosted provider did not complete WebSocket handshake/frame echo'));},1800);
+    socket.once('error',reject);
+    socket.on('data',chunk=>{
+      data=Buffer.concat([data,chunk]);
+      if(!upgraded){const end=data.indexOf('\r\n\r\n');if(end<0)return;assert.match(data.subarray(0,end).toString(),/^HTTP\/1.1 101/);data=data.subarray(end+4);upgraded=true;socket.write(frame);}
+      if(data.length>=frame.length){clearTimeout(timer);assert.deepEqual(data,frame);socket.destroy();resolve();}
+    });
+    socket.once('connect',()=>socket.write('GET /ws HTTP/1.1\r\nHost: app-managed-call.apps.clawling.io\r\nOrigin: https://app-managed-call.apps.clawling.io\r\nX-ClawChat-User-Id: owner\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: fixture\r\nSec-WebSocket-Version: 13\r\n\r\n'));
+  });
+  assert.equal(upgrades,1);
+  f.options.clawchat.route={...route,sender:'changed'};await writeFile(config,JSON.stringify(f.options));
+  assert.equal((await request('/',{headers})).status,403,'the worker re-reads owner configuration');
 });
 
 test('binding identity changes fence an existing managed service and release is repeatable',async t=>{

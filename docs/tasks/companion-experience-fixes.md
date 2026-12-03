@@ -1,6 +1,6 @@
 # 陪伴体验修复连续记录
 
-对应[规格](../../specs/active/companion-experience-fixes/prd.md)、[实施计划](../../specs/active/companion-experience-fixes/plan.md)和[验收合同](../../specs/active/companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–4 保留原检查点，本次仅实施 Stage 5 / R5。
+对应[规格](../../specs/active/companion-experience-fixes/prd.md)、[实施计划](../../specs/active/companion-experience-fixes/plan.md)和[验收合同](../../specs/active/companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–5保留原检查点，本次仅实施Stage 6文档、综合源码验收及交付边界。
 
 ## Stage 1：通话正文投影（2026-12-03）
 
@@ -136,3 +136,37 @@ V5 命令 `node scripts/test.mjs test/greeting.test.mjs test/first-binding.test.
 交付层级：仅Stage 5 / R5源码及本地V5、完整源码回归完成，前三项本地计划已勾选，检查点提交本功能分支（R5 / Issue #1）。Stage 1–4产品源码保留，Stage 6未实施。真实模型措辞和全新实例自动生成/原通道送达分别待验；本阶段没有指定可用新实例、模型接线或真实调用额度，不沿用旧SSH端口、清除现有问候ACK、强行重发或为测试创建新克隆。该待验项在计划中保持未勾选，不用输入检查替代自动送达。
 
 本次没有部署、重启生产服务、打包、推送、合并、公开发行或操作Issue #1，没有真实账号或付费调用；手机、Linux、测试机及用户体验仍待后续授权与验收。未发现规格缺口，也没有连续三次修复失败。
+
+## Stage 6：文档收敛与综合源码交付（2026-12-03）
+
+接续Stage 5检查点`4c83ca9ed6723957cf709d97bd995989f4b3f4f2`，分支仍为`t3/companion-stage-one-fixes`，初始工作区干净；规划提交及完整未发布前序均在祖先链。未读取`specs/archive/`，缺失的CONTEXT与规格地基沿原约定不创建。运行源码、测试代码、锁定依赖和人格均保持Stage 5状态，只同步六项修复涉及的现行文档。恢复路径为撤回本阶段文档检查点，私有基线另存`stage6-doc-baseline/`，没有运行配置或数据切换。
+
+### 来源核对与文档红绿
+
+源码package仍为1.2.4；12月3日只读访问GitHub最新发行页，HTTP200重定向至v1.2.3。GitHub API返回HTTP403／rate limit，未重试；公开页面、查询时间和摘要保存在本任务忽略目录的`stage6-github-release.{html,json}`。首页对外版本探针先捕获旧1.2.2声明失败，再以实际最新发行链接变绿，见`stage6-{red,green}-readme.log`及`stage6-readme-probe.mjs`；这是文档入口探针，不增加永久业务测试或扩大检查器扫描范围。
+
+ClawNest只读核对先使用创作者技能检查CLI，已装0.2.1、最新0.2.2，提示仅涉及构建容器不连接ClawChat、容器内冷启动对话和building昵称。依技能先询问升级选择，尚无回复，未升级、未启动发布流程或继续平台查询。12月2日原平台响应已另存`stage6-clawnest-history.json`并标为historicalOnly，与[原首启记录](clawnest-1.2.4.md#新实例39269首次自动开场验收)一致：1.2.4镜像published、原商品审核submitted、兼容字段null；不把历史响应写成12月3日当前审核状态。
+
+源机及克隆版本均只沿12月2日已有证据：源实例1.2.3／113、15028为1.2.3／1、39269为1.2.4／2。本轮没有指定可核验的新连接目标、实例身份、账号范围、模型接线和真实用量预算，没有连接任何历史SSH端口；不能把这些记录当作本轮目标或新鲜健康。
+
+README改为分渠道入口，ARCHITECTURE、IMPLEMENTATION-INVENTORY与接线说明清除现行独立通话及Core media.3依赖；旧四类补丁、SQL／lock和过渡独立通话明确标注日期及替代关系，历史原文保留。固定Runtime库0.2.26、仓库DSH依赖rc.1和最近运行Core 0.2.27／DSH rc.5分开记录，没有修改来源清单。STATUS顶部集中版本、开关证据日期、R1—R6交付层级及缺口，MIGRATION同步已完成／待验，PRODUCT及受影响功能说明同步实际行为。DEVELOPMENT保留真实浏览器方法，并纠正共享会话及问候实际资源路径。
+
+### 综合源码验收
+
+本轮环境为macOS arm64、Node v24.22.2、Python 3.15.2（含SQLite），见`environment-stage6.json`。全部测试沿并发1／V8堆384MiB，文档及来源检查不调用模型；无typecheck脚本，本阶段没有产品JS改动，不编造类型检查命令。
+
+- `npm run test:deployment`实际运行4文件、12/12通过、0跳过，约1.58秒，resourceStopped=false；覆盖源码资源加载、候选变更拒绝、启动依赖、原SDK及安装前空闲／归属检查。证据为`stage6-deployment.log`与`stage6-deployment-report.json`，不构建发行包。
+- `npm test -- --reuse`成功复用Stage 5全源码报告：120文件、660项中656通过、4个原有Linux专用安装恢复场景跳过、0失败。报告suite=source、集合、源码SHA-256、macOS平台、Node版本及Python路径／版本全部相同；本轮未重复执行660项。证据为`stage6-source-reuse.log`、`stage6-source-report.json`和原`stage5-source-full.log`。
+- 同一源码指纹为`bc3289db75449f3227856791f48ab07905e4a1989544cbdc1872a5874c458c90`；647个源码／测试／部署／vendor／integration及锁定输入逐文件SHA-256清单保存为`stage6-source-manifest.json`，清单字节摘要为`0ad31d011e9d8d3c6406c340b656847dbf7352ecf0175f06f31fde1619e53c36`，与成功测试报告交叉核对。这是本地源码清单，目标运行依赖、预置素材及实际路径仍须现场预检，不冒称候选已激活。
+- 真实Chromium 159.0.8154.6／Playwright 1.65.2的四视口、旋转及多行6项布局证据从相同全量成功报告单列`stage6-browser-evidence.json`；Linux单列`stage6-linux-evidence.json`明确testsExecuted=false／pending，4项Mac跳过不计作Linux通过。V1—V5所有合同文件均在这份相同集合中，不用早前158项替代新增失败路径。
+- `npm run check`、`npm run check:vendor`、三件套本地链接／锚点检查和`git diff --check`通过，见`stage6-{doc-checks,vendor-checks,spec-links,diff-check}.log`。固定来源、许可及原始人格哈希保持；本阶段只提交Markdown，未修改业务、测试或检查脚本，没有临时运行诊断和无引用夹具进入源码。
+
+R1—R6分别映射到V1—V6及STATUS顶部交付表；各R项原失败探针、功能边界与成功报告仍保留在前五阶段。V7、手机、真实模型、账号和新克隆没有本轮证据，全部明确待验。双审与最终QA仍由原工作流回传本会话判定，本开发交付不替代其通过结论。
+
+### 未执行的实机与交付边界
+
+source-mode入口及其回归继续复用，未对未知实例执行preflight或activate。V7所需账号／模型／绝对目录／宿主／可执行文件、独立恢复点、原配置继承、唯一SDK、用户任务／通话空闲和切换前输入一致性均待指定实例现场核对。远端Linux、新页面实际资源内容、真实模型与原通道回执、ASR／TTS、首声／打断／重连／挂断回聊，以及重启／保留新增数据回退均未执行，不以本地夹具或HTTP200替代。
+
+R3真实活动及自然感想、R4有界真实生图须先具备对应素材／账号／调用额度；未知请求不重做付费。R5真实模型措辞与新克隆自动首条生成／原通道送达分别待验，不清旧ACK、不强制重发、不新建克隆。手机横竖屏／听感及用户体验仍待确认。阶段计划仅勾选实际完成的本地项，部署和V7继续未勾选。缺条件属于规格已明确允许的待验边界，未发现需求歧义，不触发specGapFound；没有连续三次修复失败。
+
+本阶段只交付源码和文档检查点，不合并、推送、关闭Issue、部署、重启生产、登录账号、调用付费服务、打包或公开发行。原会话取得指定实例及额度后接续V7；源码实机通过并汇报前不申请打包，公开发行另需授权，最终QA由原会话闭环。

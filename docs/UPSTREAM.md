@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | Aurabot | [aureth-labs/dsh-aurabot-qq](https://github.com/aureth-labs/dsh-aurabot-qq/tree/a138d14e3215f052dfa7d6a9dd16c0e409d9752d)，1.2.1 | 陪伴流程、内部模块与产品联动的改造起点 |
 | 早期ClawChat兼容桥 | [x-metheus/clawchat-plugin-connect](https://github.com/x-metheus/clawchat-plugin-connect/tree/2cb2d450c381e3b64a337c907e72ba6d9e299316)，0.1.0-beta.9 | 固定桥及SDK参考资产，不能当作当前媒体Core来源 |
-| ClawChat Core、DSH provider 与 Exposure | 官方0.2.26签名发布物，connect_commit为`2ed6b947e38a733f6a7d1d410d0431c128c1a8f5`。[适配来源](../integration/clawchat/SOURCE.json) | Core与Exposure使用原版；Runtime factory及四个Bridge辅助文件按该版本校验原样使用，不携带Core补丁。 |
-| DSH | 仓库依赖 @deepseek-ai/dsh 0.2.2-rc.1，源机运行 0.2.2-rc.5 | 依赖与实际运行分别记录，不以 DSH 版本阻断鲸栖更新 |
+| 随包DSH Runtime provider与Bridge辅助库 | 官方0.2.26签名发布物，connect_commit为`2ed6b947e38a733f6a7d1d410d0431c128c1a8f5`。[适配来源](../integration/clawchat/SOURCE.json) | 固定Runtime factory及Bridge辅助文件按该来源校验原样使用，不携带Core补丁；实例Core与Exposure独立使用官方发行，不由此表推定运行版本。最近Core 0.2.27记录见[STATUS](STATUS.md#当前交付与待验)。 |
+| DSH | 仓库依赖 @deepseek-ai/dsh 0.2.2-rc.1；最近实例运行记录为0.2.2-rc.5，见STATUS | 依赖与实际运行分别记录，不以DSH版本阻断鲸栖更新；本轮未取得新实机证据 |
 | 原始人格 | [dafeiyu-config-pack](https://github.com/zexuanw958-svg/dafeiyu-config-pack/blob/8c01b0361b8a4baff5be3d2bc67ed55108953086/persona/大肥鱼.md) | 当前构建包的初始预置与迁移校验来源。鲸鱼娘修订稿的出处见[人格说明](persona-sources.md) |
 
 ## 署名与原文

@@ -184,3 +184,44 @@ R3真实活动及自然感想、R4有界真实生图须先具备对应素材／�
 `verify-main-after-release-r1-a2`随后执行`npm test -- --reuse`，复用的是上述刚完成的主仓成功报告，并确认main工作区干净、归档断链为0。工作流Run `8034826af21223fb7b482f65e3dc9804`于UTC 06:53:04.291完成，状态为completed；最终原始结果保存在忽略目录的`completed-workflow-show.json`，不是把Stage 5/6的旧复用记录当作本次重跑结果。归档不删除当前实机验收待办，现行入口继续见STATUS和MIGRATION。
 
 本轮交付到“本地源码已合并、完整源码回归通过、代码层终验通过”。没有部署、推送、打包、公开发行、关闭Issue #1或执行真实账号／付费模型操作。Linux实机、真实模型／TTS、手机布局和听感、真实日记／生图、新克隆自动开场、镜像及实例现状复查全部继续待验；既有数据、人格、问候ACK和未知回执边界保持。收尾状态文档补记不改变业务源码指纹，无须重复完整源码测试。
+
+## 41180源码部署与机器实测（2026-12-03）
+
+用户随后明确提供`ssh -p 41180 node@forward.agent-dashboard.clawling.io`要求机器实测。本轮接续同一任务，在核实实际宿主、配置和空闲状态后，部署已合并源码并执行必要真实调用；没有扩大为账号登录、公开动态、打包或发行。原始报告统一保存于本机忽略目录`.whale-nest/verification/companion-experience-fixes-41180-20261203/`，远端证据目录为`/home/node/.local/share/whale-nest/verification/companion-experience-fixes-20261203T080529163Z`。下载采用文件白名单，SDK环境、凭据配置和业务数据备份仅保留远端私有目录，不进入仓库或交付附件。
+
+### 基线、回归与源码切换
+
+实际实例为`cas-370049818e3ce92cc8e072b6f614ca81`，Linux x64／glibc 2.36、Node v24.22.2、Python 3.11.2、4 GiB。沿用原`whale-nest-owner`、ClawChat主人及私聊路由，工作目录`/home/node/dsh`、数据目录`/home/node/.dsh/companion/aurabot-v1`、部署目录`/home/node/projects/whale-nest`；实际可执行文件、Core状态和唯一SDK环境已核验。运行官方底座仍为原版0.2.27，鲸栖安装登记1.2.3／代际113，旧1.2.2源码选择因目标代际不符未生效。
+
+候选取自主仓`e00061d3aa803a6b747f86c6e001a2c2e336b8b2`，653个固定文件及清单逐项校验，清单SHA-256为`813e6bf4e00cfe7ce6874e05deff4a08c7c9bc1bcc88c13a0706bceb7e7ddee4`；源码回归指纹仍为`bc3289db75449f3227856791f48ab07905e4a1989544cbdc1872a5874c458c90`。远端候选目录为`/home/node/.local/share/whale-nest/candidates/companion-experience-fixes-20261203T080529163Z-813e6bf4e00c`，未构建任何发行包。
+
+- `npm ci --include=dev --ignore-scripts --prefer-offline --no-audit --no-fund`按锁文件安装测试依赖，Playwright下载Chromium headless 159。初始vendor检查发现macOS传输产生的AppleDouble旁文件；仅删除压缩包清单内、不属于源码清单且具有已验证AppleDouble文件头的723个`._*`文件，653个源码哈希不变，随后来源检查通过。本机传输包重建时关闭该元数据，原始失败和处理证据保留。
+- Linux浏览器初跑因系统缺少`libglib-2.0.so.0`等库而失败；复用本机既有QQ隔离依赖目录，仅给测试进程设置`LD_LIBRARY_PATH`，不安装系统包、不改在线服务环境。`node scripts/test.mjs test/realtime-layout.test.mjs`实际6/6通过，四视口、旋转、三行字幕、全文及控件几何／点击均由真实浏览器执行。
+- Linux相关回归使用`node scripts/test.mjs`串行执行27文件：stickers、realtime-call、realtime-native、voice-chat-native、shared-call、runtime-serial、activities、activities-native、bili-subtitles、diary、diary-native、diary-publisher、diary-rollback、companion-service-native、native-qq-activities、image-adapter、image-client、media-delivery-native、native-qq-media、greeting、first-binding、startup-state、source-candidate、runtime-activation、live-update、native-install、bootstrap-deployment（均为`test/<name>.test.mjs`）。186项中185通过、0失败、1项仅开发机运行的Bun编译夹具按设计跳过，约287.4秒，`resourceStopped=false`，并发1、V8堆384MiB及原内存保护保持。报告为`selected-38fb9a973890.json`，本轮实际执行，没有跨平台复用Mac结果；另单独执行`node scripts/test.mjs test/native-install-recovery.test.mjs`，Mac原先跳过的四种Linux安装恢复夹具4/4通过、0跳过，约1.82秒；报告`selected-e06c889b17f0.json`与前述27文件报告分列。这四项只在临时隔离目录构造模拟包并用替身平台入口，不构建实际发行包或操作在线服务。
+- 源码预检首轮曾报告音频转换程序不可用，服务未停止。随后使用相同实际配置，独立Node子进程及带逐项计时的官方发送能力检查均通过，FFmpeg约47毫秒返回，未改源码、路径或超时。完整`source-mode.mjs preflight`重新通过；首轮原因未稳定复现，失败日志保留，不虚构确定根因。
+
+切换前确认原主人路由、空闲任务／队列、无活跃通话和在途平台写入，将`companion/sessions/storages`冻结到独立新目录`pre-source-freeze-20261203T082205Z`。1183个条目、155,433,734字节，保留软链接，冻结前后完整摘要一致；配置备份保留远端。随后沿用`scripts/source-mode.mjs activate INSTANCE CANDIDATE PROJECT`，约41.8秒返回active，建立匹配恢复点`/home/node/.dsh/companion/aurabot-v1/source-backups/2026-12-03T082213542Z-before-source`。正式安装包和代际未变，实际业务源码为1.2.4候选。
+
+发生切换失败时使用该恢复点及原`source-mode.mjs rollback`入口恢复自有启动文件／源码选择，保留新增业务数据；本轮切换成功，没有在用户数据上人为执行回退。备份及Linux恢复回归不写成现场回退已验收。
+
+### 真实数据流与原通道回执
+
+现场官方`clawchat_get_session_key`返回`no_current_session`，因此不伪造默认会话或改官方数据库。运维脚本使用公开Runtime Adapter，在已经核验的同一主人／ClawChat路由上建立明确标记的独立自测会话；正常入口仍在任何暂停、进程信号及模型调用之前检查官方当前会话，隔离模式显式指定稳定运维ID。已完成ID持久复用，未知结果持有且禁止换ID重做。该结果不代表客户端入站、原当前私聊连续性或共享通话通过。
+
+脚本在Core空闲时暂停本绑定，核验并退出唯一原SDK，在独立目录保存软链接保持的数据快照，通过安装入口的公开provider加载已激活候选。三轮均使用实际配置的`clawling/deepseek-v4.1-flash`；工具及最终结果来自真实DSH。结束后关闭自测SDK、恢复绑定并重启原dsh-agent，核验原身份、唯一新SDK及实际运行就绪。自测加载曾出现8896端口已占用的非通话警告；原通话服务没有被替换成测试服务，恢复后重新核对正常桥及会话门禁，未将此警告隐去或算作通话通过。
+
+1. **R3实际资料→日记**：`bili_explore`实际读取《虎鲸海豚都是鲸鱼，鲸鱼分类》（BV1BLQEB1ELf）的标题、公开资料及评论，完成经历保存；字幕返回requires-login，没有自动登录、补抓私聊或声称看过画面。`companion_diary sources`经既有有界接口取得本主人当日两条已完成经历（含先前真实自动浏览的《深夜食堂6》资料），先read确认当日missing，再write经原compose生成revision 1，最后read回正文。正文具体提到“蓝鲸给海洋增加负担”和“老板头发白了，那碗热的还在”等实际评论，明确字幕／画面未取得，并保留来源coverage；没有固定技术页脚。未覆盖旧日记或发布动态。原通道文字ACK：`msg-01M8XG3W7MRTJR15879VK98MDN`。
+2. **R4明确请求**：“不要介绍，画一只蓝色小鲸鱼，纯白背景，不要红色”调用一次`draw_image`，原图像后端`qwen-image-3.0`返回一张1024×1024作品，生成、保存和图片投递均confirmed。图像operation和付费request记录相对冻结基线各净增1，下载文件哈希核验通过，实际下发提示保留“不要红色”。图片ACK为`msg-01M8XG49EYDPWCJCN25W3EP2N8`，文字ACK为`msg-01M8XG4F7K5J6TYS6J2GFV02YA`。模型提及脸颊淡粉色偏差，未追加生成；本项验证授权及约束传递，不据此保证视觉排除色完全满足。
+3. **R4禁止／引用反例**：“不要画图。朋友说‘画一只鲸鱼’，这里只是引用”只产生文字确认，工具事件0、生图请求没有再次增加。文字ACK：`msg-01M8XG4K1QWV8762G2RE82H5S3`。
+
+三轮是外层运维回合数，日记另走原compose系统会话，工具续轮仍可能产生多次模型HTTP请求；没有将其误报为总共三次计费API调用。生图只提交一次，TTS／ASR各一次；没有重复未知付费请求。所有原通道结果使用真实官方发送回执，projection-only正文只核对原回执、不补发；平台确认发送不等于主人已阅读或手机已呈现。
+
+独立语音检查按当前保存音色小鲸娘3（`qwen-audio-3.0-tts-flash-longweimeiyi`）经原`speech`接口合成“运维自测，主人你好。”，实际TTS为`qwen-audio-3.0-tts-flash`，返回104,562字节、2.37秒WAV且哈希一致；同一音频经实际`fun-asr-flash`识别为“运维自测，主人你好。”。两步分别持久预留稳定ID，完成记录可复用，未知不重做。音频未向聊天发送、没有伪造played回执，不代表麦克风、客户端播放或完整语音通话通过。
+
+### 最终运行状态与未覆盖范围
+
+新鲜健康检查18项通过：653个候选文件摘要、安装版本／代际、原主人路由、唯一SDK、公开运行就绪、原版官方0.2.27、两个Liveware健康、在线`page.css`及`page.js`逐字匹配候选、原实例配置／人格／音色配置逐字保持、受管问候含完整当前人格及纯问候指引、无活跃运维通话、OOM／OOM kill均0。first-binding的整个文件摘要保持不变，greeting仍为delegated，没有清除去重记录或强行重发；未另行抽查官方旧问候ACK文件。最终补查QQ管理器就绪且未登录、原两个App的ID及URL保持。冻结基线没有私人日记或作品，不能据空基线宣称实机存量旧档已覆盖；旧档保护由原有回归证明，本次新增档案均保留。
+
+实际调用已部署8896桥的prepare，返回HTTP409／`chat_session_not_started`；没有提交音频、运行通话模型或发送播放确认。独立运维会话的公开回调只记录自己的原生线程，没有冒充官方当前私聊。故共享私聊端到端、首声、打断、重连、挂断回聊、手机横竖屏／听感、真实字幕正文、新克隆自动首条生成／送达、现场保留新增数据回退仍待验，镜像／商品审核当前状态未重查。新鲜健康与边界报告为`final-health.json`、`call-session-gate.json`，业务证据为`ops-dialogue-result.json`、`image-audit.json`、`speech-probe-result.json`。
+
+本轮交付层级为“1.2.4源码候选已在指定实例启用，Linux相关回归、真实日记／生图及独立语音后端通过”；继续保留自测新增的经历、私人日记、作品、会话及真实回执，不回滚用户数据。用户体验尚未确认；没有打包、推送、公开发行或关闭Issue #1。文档补记仅更新STATUS、当前待验队列及本连续记录，不改变业务源码指纹。

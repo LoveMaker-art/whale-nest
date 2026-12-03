@@ -27,9 +27,24 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
   return {route,sessionId,turn,signal:exec.signal};
  }
  function authorizeDrawing(call,args){
-  const text=call.turn.text.replace(/```[\s\S]*?```/g,'').replace(/\{[^\n]*\}/g,'');
-  assert.ok(/画|绘|生[成图]|做.{0,12}(图|壁纸|头像)|改.{0,12}(图|图片|颜色|背景)|修改|重绘/.test(text)&&!/(不要|不用|别|禁止).{0,8}(画|绘|生图|生成|改图)/.test(text),'仅在主人明确要求生图或修改图片时使用');
+  const clarify=()=>({result:{ok:false,generated:false,saved:false,state:'needs_clarification',message:'当前消息未明确授权现在生成或修改图片；请先按当前人格确认绘图意图，不调用付费生成。'}});
+  // Quoted instructions and code are data, never an authorization from this turn.
+  const text=call.turn.text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g,' ')
+   .replace(/`[^`\n]*(?:`|$)/g,' ')
+   .replace(/“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)/g,quoted=>/画|绘|生图|生成|改|做.*图/.test(quoted)?' ':quoted)
+   .replace(/^\s*>.*$/gm,' ').replace(/\{[^\n]*\}/g,' ');
+  const clauses=text.split(/[。.!！?？;；\n]/).filter(sentence=>!/(?:他说|她说|朋友说|转述|引用|代码|例句|这句话|这条指令)/.test(sentence))
+   .flatMap(sentence=>sentence.split(/[，,]/)).map(c=>c.trim().replace(/^运维自测[：:\s]*/,'')).filter(Boolean);
+  // A ban on the action vetoes the turn; bans on a subject or color remain constraints.
+  if(clauses.some(c=>/^(?:请)?(?:不要|不用|别|禁止|不想|不必|停止)(?:再|继续)?(?:(?:帮|给|替|为)我)?(?:画|绘制|绘图|绘画|生图|生成|改图)(?:$|[了啦吧啊\s]|(?:任何)?(?:图|图片|画|作品)(?:$|[了啦吧啊\s]))/.test(c)))
+   return {result:{ok:false,generated:false,saved:false,state:'not_authorized',message:'主人本轮禁止生成或修改图片，未调用图像后端；继续按当前人格回应。'}};
+  const direct=/^(?:(?:请|麻烦)(?:你)?\s*)?(?:(?:帮|给|替|为)我\s*)?(?:现在|直接|马上)?\s*(?:(?:画|绘制|重绘).+|生图|生成.{0,12}(?:图|壁纸|头像).*|做.{0,12}(?:图|壁纸|头像).*|(?:改|修改).{0,12}(?:图|画|作品|颜色|背景).*|把.{0,20}(?:图|画|作品).{0,12}改.+)$/;
+  const discussion=/(?:吗|么|是否|能否|会不会|要不要|也许|以后|如果|有空|下次|不行|不要|别画|是什么意思|怎么画|需要)|(?:很|真|挺|太)(?:难|有趣|好看|费时|可爱)(?:了)?$/;
+  if(!clauses.some(c=>direct.test(c)&&!discussion.test(c)))return clarify();
   assert.ok(typeof args.prompt==='string'&&args.prompt.trim()&&args.prompt.length<=8000,'需要实际画面描述');
+  const exclusions=clauses.filter(c=>/^(不要|不用|别|禁止)/.test(c)&&!/(介绍|解释|废话)/.test(c));
+  const prompt=[args.prompt,...(exclusions.length?['主人本轮绘图要求（含排除条件）：'+clauses.join('，')]:[])].join('\n');
+  if(prompt.length>8000)return clarify();return {parameters:{...args,prompt}};
  }
  function checkedPainting(file){const path=paintingPath(file);assert.ok(path&&!lstatSync(path).isSymbolicLink()&&lstatSync(path).isFile(),'作品不存在或不是普通文件');return path;}
  const drawingId=call=>'whalenest-image-'+hash([options.instanceId,routeKey(call.route),call.sessionId,String(call.turn.message.id??call.turn.message.source.connectInputId)]);
@@ -66,11 +81,11 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
   referenceHub:call=>({referenceImage:(_chat,mode)=>reference(call,mode)}),saved,
   send:async(call,_bytes,path)=>{const result=await deliver(call.route,call.sessionId,basename(path),call.id,call.signal);call.record.delivery=result;writeState(recordFile(call.id),call.record);return result;},
   async execute(args,where,exec,run){
-   const call={...actor(where,exec),chat:where.chat,exec};authorizeDrawing(call,args);
+   const call={...actor(where,exec),chat:where.chat,exec},authorization=authorizeDrawing(call,args);if(authorization.result)return authorization.result;const {parameters}=authorization;
    const id=drawingId(call),file=recordFile(id),fingerprint=hash([args.prompt,args.shape??null,args.image??null]);
    const old=readState(file,null);if(old){assert.equal(old.scope,scope,'作品请求归属冲突');assert.equal(old.fingerprint,fingerprint,'同一主人回合只生成一张，请发新请求后再修改描述');return old.result??{ok:false,generated:!!old.file,saved:!!old.file,state:old.state,file:old.file,operationId:id,message:'原请求已存在，请查询或恢复已有结果，禁止另起付费请求重试'};}
    if(flights.has(id))return flights.get(id);
-   call.id=id;call.record={scope,requestId:id,parameters:args,fingerprint,state:'running',route:call.route,sessionId:call.sessionId,createdAt:new Date().toISOString()};writeState(file,call.record);
+   call.id=id;call.parameters=parameters;call.record={scope,requestId:id,parameters,fingerprint,state:'running',route:call.route,sessionId:call.sessionId,createdAt:new Date().toISOString()};writeState(file,call.record);
    const promise=(async()=>{try{const result=await run(call);call.record.result=result;call.record.state=result.state==='confirmed'?'confirmed':call.record.file?'saved':'held';writeState(file,call.record);return result;}
     catch(error){call.record.state=call.record.file?'saved':'held';call.record.error=error.message;writeState(file,call.record);return {ok:false,generated:!!call.record.file,saved:!!call.record.file,file:call.record.file,operationId:id,state:call.record.state,message:error.message};}})();
    flights.set(id,promise);try{return await promise;}finally{flights.delete(id);}

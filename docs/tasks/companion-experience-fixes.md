@@ -1,6 +1,6 @@
 # 陪伴体验修复连续记录
 
-对应[规格](../../specs/active/companion-experience-fixes/prd.md)、[实施计划](../../specs/active/companion-experience-fixes/plan.md)和[验收合同](../../specs/active/companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–2 保留原检查点，本次仅实施 Stage 3 / R3。
+对应[规格](../../specs/active/companion-experience-fixes/prd.md)、[实施计划](../../specs/active/companion-experience-fixes/plan.md)和[验收合同](../../specs/active/companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–3 保留原检查点，本次仅实施 Stage 4 / R4。
 
 ## Stage 1：通话正文投影（2026-12-03）
 
@@ -82,3 +82,30 @@ Stage 1对应V1原命令串行回归：6文件、39/39通过，无跳过，约35
 全部源码`npm test -- --reuse`：120个源码文件、631项中627通过、4跳过、0失败，约559.2秒，资源停止为false。新指纹没有匹配的全量成功报告，本次实际执行完整集合，没有复用旧成功；源码指纹与V3相同，未选择发行／distribution集合。4个跳过均为原有Linux专用安装恢复场景，不计作Linux通过；实际通话测试解释器为Python 3.15.2（含SQLite）。证据为`stage3-source-full.log`、`stage3-source-report.json`和`stage3-verification-summary.json`。全量同时通过Stage 1通话正文及Stage 2真实Chromium布局回归。
 
 交付层级：Stage 3代码完成、本地V3及完整源码回归通过，4项计划任务已勾选；检查点仅提交本功能分支，关联R3 / Issue #1。尚未部署、打包、推送、合并、发行或更改Issue状态，生产运行不变。真实模型表达、Linux及测试机验收仍属Stage 6，不用本地夹具代替；Stage 4–6保持未实施，用户体验仍待核对。未发现规格缺口，也没有连续三次修复失败。
+
+## Stage 4：生图按当前请求判断否定对象（2026-12-03）
+
+接续 Stage 3 检查点 `6fb4425`，功能分支仍为 `t3/companion-stage-one-fixes`，初始工作区干净；规划提交 `9c6528c5213ed036429966470b665df099338a88` 及全部未发布前序仍在祖先链。沿用原产品及技术文档，没有读取历史规格归档或创建缺失地基。Stage 1–3 产品源码保持，Stage 5–6 未实施。恢复路径为撤回本阶段功能分支检查点；没有部署、配置或用户数据需要回退，既有作品、参数指纹及未知回执继续兼容。
+
+### 实现与红绿证据
+
+- 首个探针经原 `qq_draw_image` 工具及其真实 `imagePorts.execute` 授权入口复现“不要介绍，画一只小鲸鱼”被拒绝，外部图像客户端和发送端只用本地夹具。按语句判断当前请求后，同一探针生成一次、先保存再投递一次并取得夹具回执。证据为忽略目录 `.whale-nest/verification/companion-experience-fixes/stage4-{red,green}-introduction.log`。
+- 第二个探针捕获局部禁止虽已放行、实际生成参数却丢失“不要画猫”。现在明确替代对象和排除条件作为同一份参数传给原生成链并持久保存；模型提供的画面描述、shape、参考图及原请求指纹保留，不改写调用者参数。覆盖“不用解释，画一张图”“不要画猫，画狗”“不要蓝色，画粉色”及同回合重复请求，证据为 `stage4-{red,green}-exclusions.log`。
+- 引用／转述探针证明原宽泛关键词允许“他说‘画鲸鱼’”触发生成。现在代码、引用中的绘图指令和没有当前明确请求的表达在计费前返回 `needs_clarification`、`generated=false`、`saved=false`，由原模型沿人格澄清，不增加分类模型。反例包含行内／围栏代码、引用行、能力询问、普通聊天和未来／含糊意图；证据为 `stage4-{red,green}-mentions.log`。
+- 整轮禁止探针捕获“画鲸鱼，不要画图”仍会生成。现在禁止绘图本身优先于同轮其他绘图提及，返回 `not_authorized`；局部对象和颜色禁止仍传给后端。补充探针区分引用指令与引用对象，“不要画‘猫’，画狗”保留实际排除对象。证据分别为 `stage4-{red,green}-prohibition.log` 和 `stage4-{red,green}-quoted-subject.log`。以上各探针均先红后绿、逐个推进，没有连续三次修复失败。
+- 原生 DSH／原 QQ Hub 回归在原工具、原图像 HTTP 客户端及共同作品库上验证 QQ“不要介绍”生成、ClawChat 排除蓝色的粉色参考图修改、实际生成参数、原会话投递和重启去重。另强制模型夹具调用禁止／引用／代码／含糊请求的绘图工具，核对真实工具澄清状态及零新增生成／图片投递。主人身份、后台回合、跨会话参考图、一次一张、参数冲突及作品恢复继续由原权限与业务入口执行；没有改官方 Core、私库、SDK、协议或增加生成器。
+- 静态复核发现以绘图动词开头的讨论句仍可能被当作指令，主动中止当时尚未完成的全量源码集合，随后探针确认“画图很有趣”会生成。加入讨论／意图未定的判断后，同一探针及“画鲸鱼很难”“做一张图需要很多时间”等反例返回澄清、零生成／投递。证据为 `stage4-{red,green}-discussion.log`；中止的集合另存 `stage4-source-interrupted.log` 和对应报告，不计作成功，也不是连续修复失败。最终验收须使用补充修复后的同一指纹重新执行 V4 和全部源码集合。
+
+### 验收状态
+
+最终 V4 命令 `node scripts/test.mjs test/image-adapter.test.mjs test/image-client.test.mjs test/media-delivery-native.test.mjs test/native-qq-media.test.mjs`：4文件、23/23通过，无跳过，约55.6秒，资源停止为false；源码指纹为 `e1e58f40252438c0b62a2f4be3fbfcec022dd5eb82d839cc7c586c2b91bbacf9`。原始输出和报告为 `stage4-v4.log`、`stage4-v4-report.json`。前两次V4成功结果分别为21/21和22/22，随后新增边界与原生状态断言，均以本次最终结果为准，重叠用例不相加。
+
+本机为macOS arm64、Node v24.22.2，环境采集见 `environment-stage4.json`；测试沿既有单机串行、并发1及V8堆384MiB执行。项目没有typecheck脚本，5个变更JS以 `node --check` 补充语法校验，见 `stage4-syntax.log`；不将其代替功能回归。DSH、原工具、会话、作品保存和业务回执走真实实现，外部模型、图像服务及两个渠道响应使用本地夹具；没有真实平台、账号或付费调用，不计为远端或用户体验通过。
+
+六个定向红绿探针使用 `NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=1 --test-name-pattern='<对应英文测试名>' test/image-adapter.test.mjs`，场景名及实际失败／成功断言均在上述日志。兼容生成文件已通过 `buildAurabotImage` 按固定上游摘要重新生成，构建器与生成文件一起变更；没有运行发行构建。
+
+最终全部源码 `npm test -- --reuse`：120文件、637项中633通过、4跳过、0失败，约540.8秒，资源停止为false，源码指纹与最终V4一致。没有匹配的全量成功报告，本次实际运行完整集合，没有复用旧成功。4个跳过仍为原有Linux专用安装恢复场景，不计作Linux通过；实际通话解释器为Python 3.15.2（含SQLite）。完整集合也通过Stage 1通话正文与Stage 2真实Chromium布局回归，没有执行发行／distribution集合。证据为 `stage4-source-full.log`、`stage4-source-report.json` 和 `stage4-verification-summary.json`。
+
+`npm run check`、`npm run check:vendor`、`git diff --check` 通过，三件套46个本地链接／锚点有效；来源、许可及原始人格哈希保持。证据为 `stage4-doc-checks.log`、`stage4-vendor-checks.log`、`stage4-diff-check.log`、`stage4-spec-links.log` 及 `stage4-scope-review.json`。验证清单的现有V4入口未改名或扩展命令，无须修改其验收合同。
+
+交付层级：仅Stage 4 / R4代码完成、本地V4及完整源码回归通过，3项计划任务已勾选，功能分支提交阶段检查点（R4 / Issue #1）。Stage 1–3源码保留，Stage 5–6及手机、真实模型、指定测试机和用户体验继续待后续阶段。本次没有部署、重启生产服务、打包、推送、合并、发布或更改Issue状态；没有真实账号及付费调用。未发现规格缺口，也没有连续三次修复失败。

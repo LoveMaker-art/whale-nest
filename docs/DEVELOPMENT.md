@@ -52,6 +52,21 @@ node scripts/test.mjs test/realtime-layout.test.mjs
 
 测试直接加载产品HTML/CSS/JS，以本地麦克风和网关事件夹具驱动字幕，不启动生产服务、不调用模型或TTS。四种视口为320×568、390×844、844×390和1280×800；检查三行限高、滚动跟随、完整字幕、控件几何和实际点击，并单独检查旋转后的响应布局。浏览器二进制保存在Playwright缓存，开发依赖不进入运行包。此项不替代手机真实体验、音频听感或远端页面资源生效检查。
 
+### 通话时序日志
+
+通话页面为每次页面访问、拨打尝试和语音轮次记录关联编号。页面导航、加载、可交互、头像、麦克风、连接、原私聊准备、可说话，以及每轮识别／文字到达／音频到达／播放／结束均进入实例私有的`dataDir/realtime/platform/telemetry.sqlite3`，与控制台WARNING级别无关。日志只含编号、版本、数值时序及状态，不保存语音或对话正文。SQLite事务确认后才返回上传成功，手机待确认队列按原事件编号重放去重，重载和服务重启保留；异常或缺少阶段显示incomplete／null，不以0冒充成功。
+
+查询当前选中源码的记录（默认最近10次页面访问），不调用模型或重新运行通话：
+
+```sh
+node /absolute/project/scripts/call-timings.mjs /absolute/instance.json --limit 10
+node /absolute/project/scripts/call-timings.mjs /absolute/instance.json --call vs_CALL_ID --raw
+```
+
+可用`--visit UUID`定位页面；`--raw`包含逐阶段原始数值记录。`page_load_ms`从浏览器导航开始计时，`page_interactive_ms`记录首次可交互绘制，`page_avatar_ms`单列动态头像加载；ClawChat点击应用到网页开始导航之前的等待，页面无法观测。`dial_to_ready_ms`要求麦克风校准、传输连接和原DSH私聊准备全部完成。每轮`voice_end_to_text_ms`／`voice_end_to_audio_ms`从最后一个超过VAD人声阈值的采样帧计时，包含静音判定等待；`silence_detection_ms`单列该等待，`speech_end_to_*`从VAD切句完成计时。客户端耗时只在同一页面的单调时钟上相减，服务端识别、模型、TTS等分段另列`server_timings`，不跨设备直接相减UTC时间。
+
+日志按30天和约20万事件滚动留存；手机未确认队列上限2048条，容量丢弃会留下`trace_overflow`计数。网络不可达、页面关闭或浏览器禁用／清理本地存储时不能保证客户端尚未确认的记录可恢复；已在服务端确认的记录继续保留。页面需重新打开以取得新构建，更新前未留存的历史启动时序不能补造。实际启用及验收范围见[当前状态](STATUS.md#当前交付与待验)。
+
 ## 构建测试版
 
 先完成测试机源码验证并汇报，用户同意打包后才执行本节构建命令。公开发布另按[项目交付约定](../AGENTS.md#5-更新状态并交付)申请授权。

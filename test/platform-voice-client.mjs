@@ -3,7 +3,7 @@ import {WebSocket} from 'undici';
 import {setTimeout as delay} from 'node:timers/promises';
 
 /** Exercise the app's actual SSE/WS contract without a hardware microphone. */
-export async function connectPlatformVoice(origin,owner,{browserOrigin}={}) {
+export async function connectPlatformVoice(origin,owner,{browserOrigin,visitId,attemptId}={}) {
   const headers = {'x-clawchat-user-id':owner};
   const page = await fetch(origin,{headers});
   assert.equal(page.status,200);
@@ -55,6 +55,7 @@ export async function connectPlatformVoice(origin,owner,{browserOrigin}={}) {
       ws.addEventListener('error',()=>reject(Error('Voice websocket failed')),{once:true});
     }),delay(4000,undefined,{ref:false}).then(()=>{throw Error('Voice websocket timeout');})]);
     send({type:'start',protocol_version:2,build_id:build,
+      ...(visitId?{visit_id:visitId}:{}),...(attemptId?{attempt_id:attemptId}:{}),
       capabilities:{sse_downstream:1,stream_upload:1,recorder:1}});
     const start = await waitFor(frame=>frame.type==='session'&&frame.state==='started');
     assert.equal(start.downstream_transport,'sse');

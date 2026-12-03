@@ -48,6 +48,30 @@ const recorder = new VoiceRecorder.Recorder({storage: recorderStorage,
   fetcher: typeof fetch === 'function' ? (...args) => fetch(...args) : undefined,
   beacon: navigator.sendBeacon ? (...args) => navigator.sendBeacon(...args) : undefined,
   url: basePath() + 'phone-events'});
+const callTrace = new VoiceRecorder.Trace({storage:recorderStorage,
+  fetcher:typeof fetch==='function'?(...args)=>fetch(...args):undefined,
+  beacon:navigator.sendBeacon?(...args)=>navigator.sendBeacon(...args):undefined,
+  url:basePath()+'phone-events',buildId:BUILD_HEX,
+  visitId:document.querySelector('meta[name="voice-visit-id"]')?.content});
+callTrace.mark('navigation_started',{}, {},0);
+callTrace.mark('page_script_ready');
+let traceRuntimeReady=false, traceMicReady=false;
+function traceReady(){
+  if(traceRuntimeReady&&traceMicReady&&connected&&(downstreamTransport!=='sse'||streamReady))callTrace.once('call_ready');
+}
+function tracePageLoad(){
+  const n=performance.getEntriesByType?.('navigation')?.[0];
+  callTrace.once('page_loaded',n?{dns_ms:n.domainLookupEnd-n.domainLookupStart,
+    connect_ms:n.connectEnd-n.connectStart,ttfb_ms:n.responseStart-n.requestStart,
+    download_ms:n.responseEnd-n.responseStart,dom_ms:n.domContentLoadedEventEnd,
+    load_ms:n.loadEventEnd||performance.now()}:{});
+}
+if(document.readyState==='complete')tracePageLoad();else window.addEventListener('load',tracePageLoad,{once:true});
+window.addEventListener('DOMContentLoaded',()=>callTrace.once('page_dom_ready'),{once:true});
+document.addEventListener('visibilitychange',()=>{callTrace.mark(document.hidden?'page_hidden':'page_visible');callTrace.leave();});
+window.addEventListener('pagehide',()=>{callTrace.mark('page_closed');callTrace.leave();});
+window.addEventListener('pageshow',()=>callTrace.mark('page_visible',{hidden:Number(document.hidden)}));
+window.addEventListener('online',()=>void callTrace.flush());
 // Query wins over storage, including when storage is unavailable. Changes apply next reply.
 function playbackSetting(key, fallback, max) {
   const query = new URLSearchParams(location.search).get(key);
@@ -211,6 +235,7 @@ function settleMicCapture(attempt, reason) {
   armMicWatchdog(attempt); renderView();
 }
 function requestMic(constraints, valid) {
+  callTrace.mark('microphone_requested');
   let requested;
   try { requested = navigator.mediaDevices.getUserMedia(constraints); }
   catch (error) { requested = Promise.reject(error); }
@@ -267,6 +292,7 @@ function micProgress(stage, reason = 0) {
   if (!attempt) return;
   if (!reason && stage !== attempt.stage && (stage === 4 || stage === 6)) armMicWatchdog(attempt);
   attempt.stage = stage;
+  callTrace.mark('microphone_stage',{stage,reason});
   recorder.add('timing', {code: 59, type: attempt.sequence, state: stage, reason,
     duration: Math.max(0, performance.now() - attempt.started),
     rate: VoiceRecorder.state(context?.state), count: vad?.calibratedMs || 0,
@@ -275,6 +301,8 @@ function micProgress(stage, reason = 0) {
 function stopMicPrepare(reason) {
   const attempt = micPrepare;
   if (!attempt) return;
+  if(reason===1){traceMicReady=true;callTrace.once('microphone_calibrated');traceReady();}
+  else if(reason!==3)callTrace.mark('startup_failed',{reason,stage:attempt.stage});
   if (attempt.capturePending) permissionEvidence(attempt, reason === 2 ? 5 : 6);
   if (reason !== 1) { stopTracks(attempt.stream); attempt.stream = null; }
   micProgress(attempt.stage, reason);
@@ -356,11 +384,12 @@ function openStream(sessionId, resume = false) {
       streamRetries = 0;
       if (f.type === 'sse_ready') {
         recorder.message(f.type); streamReady = true; reconnects = 0;
+        callTrace.once('stream_ready');traceReady();
         clearTimeout(connectionDeadline); micProgress(6); renderView(); return;
       }
       if (f.type === 'sse_heartbeat') return;
       if (f.type === 'diagnostic_binary') { recorder.message(f.type); diagnosticBinary(decode64(f.data)); return; }
-      if (f.type === 'audio') { recorder.message(f.type); const pcm = decode64(f.pcm); countPCM(pcm); playPCM(pcm, f); return; }
+      if (f.type === 'audio') { recorder.message(f.type); const pcm = decode64(f.pcm); countPCM(pcm); if(f.client_turn_id===activeTurn)callTrace.once('first_audio_received',{bytes:pcm.byteLength},{client_turn_id:f.client_turn_id}); playPCM(pcm, f); return; }
       message({data: JSON.stringify(f)});
     } catch (error) {
       playbackFailure(error, 8); pageFailure(4);
@@ -796,7 +825,7 @@ function renderConnectionLamp(name, fatal) {
 async function loadAgentProfile() {
   const avatar = $('agent-avatar');
   const fallback = new URL(basePath() + avatar.dataset.fallback, location.href).href;
-  avatar.addEventListener('load', () => { avatar.hidden = false; }, {once:true});
+  avatar.addEventListener('load', () => { avatar.hidden = false; callTrace.once('avatar_ready'); }, {once:true});
   avatar.addEventListener('error', () => {
     if (avatar.src !== fallback) avatar.src = fallback;
   });
@@ -805,6 +834,7 @@ async function loadAgentProfile() {
       const response = await fetch(basePath() + 'profile', {credentials:'same-origin',cache:'no-store'});
       if (!response.ok) break;
       const profile = await response.json();
+      if(!profile.pending)callTrace.once('profile_ready');
       if (profile.name && profile.name !== agentDisplayName) {
         agentDisplayName = profile.name;
         viewText('agent-name', agentDisplayName);
@@ -1062,6 +1092,7 @@ function abortUpload(notify = true) {
 }
 function stopReply() {
   if (busy || sources.size || playbackQueue.length) {
+    if(activeTurn)callTrace.once('turn_interrupted',{}, {client_turn_id:activeTurn});
     clearAudio(); send({type: 'barge_in', source: 'vad_confirmed', preserve_upload: liveUpload?.id}); busy = false; activeTurn = null;
   }
 }
@@ -1090,6 +1121,7 @@ function openUpload(rate, mode, stamps) {
     send: data => socketSend(socket, data),
     end: at => {
       stamps.t_last_frame_sent = at; recorder.add('timing', stamps);
+      callTrace.mark('upload_finished',{}, {client_turn_id:id},at);
       if (liveUpload !== u || ws !== socket || !connected) return;
       send({type: 'utterance_end', client_turn_id: id, voiced_ms: u.voicedMs,
         accepted: true, phone_timestamps_ms: stamps});
@@ -1099,12 +1131,15 @@ function openUpload(rate, mode, stamps) {
       notice(t('上传较慢，请稍后再说。')); if (vad) vad.reset(); } }
   });
   liveUpload = u; phoneTurns.set(id, stamps);
+  if(Number.isFinite(stamps.t_vad_start))callTrace.mark('speech_started',{}, {client_turn_id:id},stamps.t_vad_start);
   send({type: 'utterance_start', client_turn_id: id, candidate, encoding: 'pcm_s16le',
     sample_rate: inputRate, upload_mode: mode});
   return u;
 }
 function completeUpload(u, voicedMs) {
   if (!u || liveUpload !== u) return;
+  if(Number.isFinite(u.stamps.t_voice_end))callTrace.mark('voice_ended',{}, {client_turn_id:u.id},u.stamps.t_voice_end);
+  if(Number.isFinite(u.stamps.t_vad_end))callTrace.mark('speech_ended',{}, {client_turn_id:u.id},u.stamps.t_vad_end);
   u.voicedMs = voicedMs;
   if (busy) pendingTurn = u.id;
   else { clearAudio(); archiveGroup(); uiTurn = u.id; serverDebug = {}; activeTurn = u.id; busy = true;
@@ -1211,6 +1246,7 @@ function schedulePCM({output, meta, epoch}, at) {
       pendingTimers.delete(timer);
       if (epoch === receipt.epoch && context.state === 'running' && sources.has(node)) {
         const stamps = phoneTurns.get(meta.client_turn_id) || {};
+        callTrace.once('first_audio_played',{}, {client_turn_id:meta.client_turn_id});
         if (stamps.t_first_audio_played === undefined) phoneMark(stamps, 't_first_audio_played');
         recorder.add('play_start', {samples: meta.samples, ...stamps});
         send({type: 'audio_started', client_turn_id: meta.client_turn_id, segment_id: meta.segment_id, phone_timestamps_ms: stamps});
@@ -1280,6 +1316,7 @@ function message(event) {
       countPCM(event.data);
       const meta = expectedAudio; expectedAudio = null;
       if (!meta) throw Error('unexpected_audio');
+      callTrace.once('first_audio_received',{bytes:event.data.byteLength},{client_turn_id:meta.client_turn_id});
       playPCM(event.data, meta); return;
     }
     const f = JSON.parse(event.data);
@@ -1293,10 +1330,14 @@ function message(event) {
       return;
     }
     recorder.message(f.type);
+    if(f.type==='call_ready'){traceRuntimeReady=true;callTrace.once('runtime_ready');traceReady();return;}
+    if(f.type==='sse_ready'){callTrace.once('stream_ready');queueMicrotask(traceReady);}
+    if(f.type==='error')callTrace.mark(f.client_turn_id?'turn_failed':'startup_failed',{},f.client_turn_id?{client_turn_id:f.client_turn_id}:{});
     if (diagnosticControl(f)) return;
     if (f.type === 'session') {
       retiredSession = null; selfBusyRetry = false;
       admittedSession = f.session_id;
+      callTrace.admitted(f.session_id);
       connected = true; $('connection').textContent = t('已连接');
       $('time').textContent = formatTime(f.elapsed_seconds);
       $('time').title = t('通话时长') + ' / ' + formatTime(f.session_limit_seconds);
@@ -1356,6 +1397,7 @@ function message(event) {
       uiPartial = true; $('said').textContent = f.text; renderView();
       if (uiFollow && !$('settings-sheet').open) $('transcript').scrollTop = $('transcript').scrollHeight;
     } else if (f.type === 'transcript' && (f.client_turn_id === activeTurn || f.client_turn_id === pendingTurn)) {
+      callTrace.once('asr_result',{}, {client_turn_id:f.client_turn_id});
       if (f.client_turn_id === pendingTurn) {
         clientStats.confirmed++; clearAudio(); archiveGroup(); uiTurn = pendingTurn; serverDebug = {}; activeTurn = pendingTurn; pendingTurn = null; busy = true;
         $('reply').textContent = ''; $('reply').classList.remove('empty'); debugStats(true);
@@ -1364,13 +1406,14 @@ function message(event) {
       if (uiFollow && !$('settings-sheet').open) $('transcript').scrollTop = $('transcript').scrollHeight;
     }
       else if (f.type === 'submit_wait' && f.client_turn_id === activeTurn) { uiSubmitWait = true; state('thinking', t('仍在停止上一条回复，请稍候。')); }
-      else if (f.type === 'turn' && f.client_turn_id === activeTurn) { uiSubmitWait = false; syncReply(); state('thinking', t('正在准备回复')); }
+      else if (f.type === 'turn' && f.client_turn_id === activeTurn) { callTrace.once('turn_accepted',{}, {client_turn_id:f.client_turn_id}); uiSubmitWait = false; syncReply(); state('thinking', t('正在准备回复')); }
     else if (f.type === 'turn_activity' && f.client_turn_id === activeTurn && ['waiting','responding'].includes(f.state)) {
       turnWaiting = f.state === 'waiting';
       if (turnWaiting && busy) state('thinking', t('正在查询，稍候继续回复'));
     }
     else if (f.type === 'subtitle' && f.client_turn_id === activeTurn) {
       if (!Voice.hasBody(f.text)) return;
+      callTrace.once('first_text',{characters:f.text.length},{client_turn_id:f.client_turn_id});
       syncReply().subtitle(f.text, f.text_seq);
       renderView();
     }
@@ -1381,7 +1424,7 @@ function message(event) {
     } else if (f.type === 'audio') expectedAudio = f; // Always consume its following binary, even after local cancellation.
     else if (f.type === 'segment_end' && f.client_turn_id === activeTurn) { sealedSegments.add(f.segment_id); report(receipt.seal(f.segment_id, f.samples)); flushPlayback(); }
     else if (f.type === 'tts_done' && f.client_turn_id === activeTurn) { if (bufferPolicy) bufferPolicy.finish(); else flushPlayback(true); textSync?.finish(); bufferMetrics(); }
-    else if (f.type === 'turn_complete' && f.client_turn_id === activeTurn) { if (bufferPolicy) bufferPolicy.finish(); else flushPlayback(true); textSync?.finish(); bufferMetrics(true); phoneTurns.delete(f.client_turn_id); busy = false; state('listening', t('继续说，或点结束对话')); }
+    else if (f.type === 'turn_complete' && f.client_turn_id === activeTurn) { callTrace.once('turn_completed',{}, {client_turn_id:f.client_turn_id}); if (bufferPolicy) bufferPolicy.finish(); else flushPlayback(true); textSync?.finish(); bufferMetrics(true); phoneTurns.delete(f.client_turn_id); busy = false; state('listening', t('继续说，或点结束对话')); }
     else if (f.type === 'delivery_status' && f.chat_final_error) notice(t('声音已播放，但聊天记录写入未确认。请到聊天中查看。'));
     else if (f.type === 'debug' && (!f.client_turn_id || f.client_turn_id === activeTurn || f.client_turn_id === pendingTurn)) {
       serverDebug = {...serverDebug, ...(f.elapsed_ms || {}), ...(f.phone_timestamps_ms || {}), ...(f.metrics || {})}; debugStats();
@@ -1402,6 +1445,7 @@ function recordClose(code, reason) {
 }
 function retryConnection(text = t('连接中断，正在重连；这段录音不会重发')) {
   if (!running || paused) return;
+  callTrace.mark('reconnecting',{count:reconnects});
   clearTimeout(reconnectTimer); clearTimeout(connectionDeadline);
   if (reconnects >= MAX_RECONNECTS) {
     finish(false); state('error', t('重连未成功，请重新拨打'));
@@ -1419,6 +1463,7 @@ function retryConnection(text = t('连接中断，正在重连；这段录音不
 }
 function connect() {
   if (!running || paused) return;
+  callTrace.mark('socket_connecting');
   connected = false; state('connecting', reconnects ? t('正在重新连接') : t('正在建立语音连接'));
   if (reconnects) notice(t('连接中断，正在重连。'), 'dismiss', t('知道了'));
   const base = location.pathname.replace(/[^/]*$/, '');
@@ -1448,13 +1493,15 @@ function connect() {
     releaseMedia(() => socket.close()); closeStream();
     retryConnection(t('连接响应超时，正在重连'));
   }, 8000);
-  ws.onopen = () => { opened = true; clearTimeout(socketUpgradeTimer); recorder.add('ws_open', {ready: socket.readyState}); if (ws === socket) socketSend(socket, JSON.stringify({type: 'start', build_id: BUILD_ID, protocol_version: PROTOCOL_VERSION,
+  ws.onopen = () => { opened = true; callTrace.mark('socket_open',{transport:Number(usingHttps)}); clearTimeout(socketUpgradeTimer); recorder.add('ws_open', {ready: socket.readyState}); if (ws === socket) socketSend(socket, JSON.stringify({type: 'start', build_id: BUILD_ID, protocol_version: PROTOCOL_VERSION,
+      ...callTrace.context(),
       connection_id: connectionId, resume_session: admittedSession,
       capabilities: CAPABILITIES, downstream_transport: transportPreference || 'sse', diagnostic_ws: Number(transportPreference === 'ws')})); };
   ws.onmessage = event => { if (ws === socket) message(event); };
   ws.onerror = () => { if (switchToHttps()) return; recorder.add('ws_error', {ready: socket.readyState}); failureSnapshot(0, socket); recorder.upload(); if (ws === socket) notice(t('网络异常，请检查网络。')); };
   ws.onclose = event => {
     if (switchToHttps()) return;
+    callTrace.mark('socket_closed',{reason:event?.code||1006});
     recorder.add('ws_close', {code: event?.code || 1006, reason: VoiceRecorder.reason(event?.reason),
       reason_length: event?.reason?.length || 0, clean: Number(!!event?.wasClean), ready: socket.readyState});
     failureSnapshot(event?.code || 1006, socket); recorder.upload();
@@ -1472,6 +1519,7 @@ function connect() {
 }
 async function begin() {
   if (running || micPrepare || uiTerminal === 'client_outdated' || uiTerminal === 'quota_exceeded') return;
+  callTrace.beginAttempt();traceRuntimeReady=false;traceMicReady=false;
   startAttemptAt = performance.now(); startResult(0);
   selfBusyRetry = !!retiredSession;
   resetView();
@@ -1505,6 +1553,7 @@ async function begin() {
     if (await resumed === MIC_CANCELLED || micPrepare !== attempt) return;
     attempt.resuming = false; micProgress(2);
     if (context.state !== 'running') throw Error('autoplay_blocked');
+    callTrace.mark('audio_context_ready');
     recorder.add('context', {state: VoiceRecorder.state(context.state)});
     context.onstatechange = () => {
       recorder.add('context', {state: VoiceRecorder.state(audioContext.state)});
@@ -1518,6 +1567,7 @@ async function begin() {
     if (micPrepare !== attempt) { stopTracks(stream); return; }
     attempt.promptPending = false;
     mic = stream;
+    callTrace.mark('microphone_ready');
     // Permission UI can suspend audio after the first resume. Never admit that graph.
     if (context.state !== 'running') {
       if (await prepareResult(attempt, diagnosticResume(context)) === MIC_CANCELLED) return;
@@ -1581,6 +1631,7 @@ async function begin() {
         if (busy || sources.size) { ducked = true; replyGain(vad.config.duck_gain); clientStats.ducked++; }
         if (!turnWaiting) state('recording', t('停顿后会自动发送')); debugStats(true);
       }
+      if((result.started||vad.recording)&&result.rms>=result.exit_threshold)captureStamps.t_voice_end=performance.now();
       if (uploadMode === 'stream' && liveUpload) {
         for (const frame of result.capture) liveUpload?.queue.push(liveUpload.converter.push(frame));
       }
@@ -1627,6 +1678,9 @@ async function begin() {
   }
 }
 function finish(notify = true, controlSource = 'user_end') {
+  if(activeTurn&&(busy||sources.size||playbackQueue.length))callTrace.once('turn_interrupted',{}, {client_turn_id:activeTurn});
+  if(running||micPrepare)callTrace.mark('call_ended');
+  callTrace.leave();
   sensitivityMetrics(1); settingsTurn = null; ignoredSpeech = halfDuplexMuted = false; turnInterrupts = {confirmed:0, ignored:0};
   if (viewEnabled) { $('mic-level').value = 0; $('mic-level-state').textContent = t('开始聊天后可查看音量'); }
   const provisionalStream = micPrepare?.stream;
@@ -1914,4 +1968,5 @@ function setupMotion() {
 }
 
 setupView();
+requestAnimationFrame(()=>requestAnimationFrame(()=>callTrace.once('page_interactive')));
 if (viewEnabled) { loadDiagnostics(); setupMotion(); void loadAgentProfile(); }

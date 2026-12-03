@@ -149,6 +149,8 @@ class Manager:
                 await friends[-1].close('preempted')
             session = Session(self, user, owner, emit)
             session.client = client or {}
+            if getattr(self, 'telemetry', None) is not None:
+                self.telemetry.bind(session.id, session.client)
             session.connection_id = connection_id
             if transport is not None:
                 session.downstream_transport = transport
@@ -488,7 +490,7 @@ class Session:
         await self.emit({'type': 'debug', 'client_turn_id': turn.client_id,
             'timestamps_ms': stamps, 'elapsed_ms': {k: round(v - origin, 3) for k, v in stamps.items()},
             'durations_ms': durations, 'phone_timestamps_ms': turn.phone_stamps, 'metrics': dict(self.client_metrics)})
-        audit('latency', self.id, turn.id, **{k: round(v - origin, 3) for k, v in stamps.items()},
+        audit('latency', self.id, turn.id, client_turn_id=turn.client_id, **{k: round(v - origin, 3) for k, v in stamps.items()},
             **durations, **self.client_metrics)
 
     async def submit(self, turn, text):

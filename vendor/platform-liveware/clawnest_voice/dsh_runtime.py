@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from .gateway import Manager
 from .quota import QuotaStore
 from .serve import Server
 from .upstream import Hub, Plugin, VoiceError
+from .telemetry import TelemetryStore, TraceHandler
 
 
 class DshVoiceManager(Manager):
@@ -26,15 +28,25 @@ class DshVoiceManager(Manager):
         return {}
 
     async def prepare(self, session):
+        started = time.monotonic()
+        self.telemetry.server('runtime_prepare_started', call_id=session.id)
         try:
             await self.plugin.prepare_call(session.id)
+            self.telemetry.server('runtime_ready', call_id=session.id,
+                                  duration_ms=round((time.monotonic()-started)*1000,3))
+            if not session.closed:
+                await session.emit(dict(type='call_ready', session_id=session.id))
         except VoiceError as error:
+            self.telemetry.server('runtime_prepare_failed', call_id=session.id, error=error.code,
+                                  duration_ms=round((time.monotonic()-started)*1000,3))
             if error.code in ('chat_session_not_started', 'chat_session_not_observed',
                               'chat_session_unavailable', 'session_changed'):
                 await session.error(error)
             else:
                 logging.getLogger('voice').warning('voice_session_prepare_unavailable')
         except (OSError, TimeoutError):
+            self.telemetry.server('runtime_prepare_failed', call_id=session.id, error='transport',
+                                  duration_ms=round((time.monotonic()-started)*1000,3))
             # The first utterance can still prepare through the same bridge.
             logging.getLogger('voice').warning('voice_session_prepare_unavailable')
 
@@ -73,6 +85,15 @@ async def main(settings):
     plugin = Plugin(settings['bridge'], lambda: settings['secret'],
                     config.request_timeout, config.plugin_events_gap_seconds)
     manager = DshVoiceManager(config, settings['owner'], hub, hub, plugin, quota)
+    manager.telemetry = TelemetryStore(path / 'telemetry.sqlite3')
+    voice_log = logging.getLogger('voice')
+    handler = TraceHandler(manager.telemetry)
+    voice_log.setLevel(logging.INFO)
+    voice_log.propagate = False
+    console = logging.StreamHandler(sys.stderr)
+    console.setLevel(logging.WARNING)
+    console.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+    voice_log.addHandler(handler); voice_log.addHandler(console)
     manager.hub_base = settings['base']
     server = Server(manager, public_origin=settings['public_origin'],
                     default_avatar=Path(settings['default_avatar']).read_bytes())
@@ -88,6 +109,8 @@ async def main(settings):
     finally:
         await server.close()
         quota.close()
+        voice_log.removeHandler(handler); voice_log.removeHandler(console)
+        manager.telemetry.close()
 
 
 if __name__ == '__main__':

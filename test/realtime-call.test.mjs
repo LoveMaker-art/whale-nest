@@ -18,7 +18,7 @@ import {connectPlatformVoice,connectPlatformVoiceHttp} from './platform-voice-cl
 
 // Keep the real bridge, gateway, sentence splitter and playback acknowledgements;
 // only the external model/ASR/TTS services are fixtures.
-async function visibleCall(t,prompt) {
+async function visibleCall(t,prompt,clientOptions={}) {
   const root=await mkdtemp(join(tmpdir(),'whalenest-visible-call-'));
   const speech=[],playback=[];
   let service,client;
@@ -50,12 +50,41 @@ async function visibleCall(t,prompt) {
       },{sessionRef:'text-session',workspace:{workingDirectory:root}});
     },
   });
-  client=await connectPlatformVoice('http://127.0.0.1:'+service.port,'owner');
-  return {client,speech,playback,async records(){
+  await clientOptions.onReady?.('http://127.0.0.1:'+service.port);
+  client=await connectPlatformVoice('http://127.0.0.1:'+service.port,'owner',clientOptions);
+  return {client,speech,playback,root,origin:'http://127.0.0.1:'+service.port,async records(){
     const directory=join(root,'realtime/platform-turns');
     return Promise.all((await readdir(directory)).map(async file=>JSON.parse(await readFile(join(directory,file),'utf8'))));
   }};
 }
+
+test('the actual gateway durably acknowledges traces before a call and retains associated server timings at INFO level',async t=>{
+ const visit='11111111-1111-4111-8111-111111111111',attempt='22222222-2222-4222-8222-222222222222';
+ const f=await visibleCall(t,async function*(){yield {kind:'assistant',text:'主人你好。',data:{outputKind:'final'}};},{visitId:visit,attemptId:attempt,
+  async onReady(origin){
+    const r=await fetch(origin+'/phone-events',{method:'POST',headers:{'x-clawchat-user-id':'owner','content-type':'application/json'},body:JSON.stringify({version:3,events:[{
+      event_id:'44444444-4444-4444-8444-444444444444',visit_id:visit,build_id:'abcdef012345',stage:'navigation_started',utc_ms:Date.now(),ms:0}]})});
+    assert.equal(r.status,200,'page navigation is durably acknowledged before any voice session exists');
+  }});
+ const headers={'x-clawchat-user-id':'owner','content-type':'application/json'};
+ const event={event_id:'33333333-3333-4333-8333-333333333333',visit_id:visit,attempt_id:attempt,call_id:f.client.callId,
+  build_id:'abcdef012345',stage:'dial_clicked',utc_ms:Date.now(),ms:100};
+ const post=body=>fetch(f.origin+'/phone-events',{method:'POST',headers,body:JSON.stringify(body)});
+ assert.equal((await post({version:3,events:[event]})).status,200);
+ assert.equal((await post({version:3,events:[event]})).status,200);
+ assert.equal((await post({version:3,events:[{...event,text:'must not be stored'}]})).status,400);
+ assert.equal((await fetch(f.origin+'/phone-events',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({version:3,events:[event]})})).status,403);
+ f.client.upload('trace-turn',Buffer.alloc(24000,41));
+ await f.client.waitFor(frame=>frame.type==='turn_complete');
+ const report=JSON.parse(execFileSync(process.env.WHALENEST_TEST_PYTHON??'python3',['-B','-m','clawnest_voice.telemetry',
+  '--database',join(f.root,'realtime/platform/telemetry.sqlite3'),'--visit',visit,'--raw'],{
+  cwd:fileURLToPath(new URL('../vendor/platform-liveware/',import.meta.url)),encoding:'utf8',timeout:10000}));
+ const events=report.visits[0].events;
+ assert.equal(events.filter(e=>e.event_id===event.event_id).length,1);
+ assert.ok(events.some(e=>e.stage==='runtime_ready'&&e.source==='server'));
+ assert.ok(events.some(e=>e.stage==='latency'&&e.client_turn_id==='trace-turn'));
+ assert.ok(events.every(e=>!('text' in e)));
+});
 
 test('call subtitles, TTS and played text omit the complete internal sticker frame',async t=>{
   const f=await visibleCall(t,async function*(){
@@ -401,6 +430,7 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   const transports=[];
   const timers=new Map();
   const context={
+    callTrace:{mark(){},context(){return {}; }},
     running:true,paused:false,reconnects:0,preferHttps:false,micPrepare:null,
     ws:undefined,socketUpgradeTimer:undefined,connectionDeadline:undefined,
     location:{pathname:'/',protocol:'https:',host:'app-fixture.apps.clawling.io'},t:text=>text,
@@ -422,6 +452,7 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   const correctedAvatar='https://media.clawling.chat/current.png';
   const queuedProfiles=[{pending:true},{name:'',avatar:correctedAvatar,pending:false}];
   await runInNewContext(script+'\nloadAgentProfile()',{
+    callTrace:{once(){}},
     $:()=>image,URL,location:{href:origin+'/'},basePath:()=>'/',setTimeout:callback=>callback(),
     fetch:async()=>({ok:true,json:async()=>queuedProfiles.shift()}),
   });

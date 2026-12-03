@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+from .telemetry import trace_context
 from collections import deque
 
 from .client_protocol import client_metadata, compatible
@@ -144,6 +145,7 @@ class HttpVoiceTransport:
             if resume is not None and (not isinstance(resume, str) or not re.fullmatch(r'vs_[0-9a-f]{32}', resume)):
                 raise VoiceError('invalid_resume_session', 400)
             client = client_metadata(body)
+            client.update(trace_context(body))
             if not compatible(client, self.build_id):
                 raise VoiceError('client_outdated', 409)
             async with self.admission:

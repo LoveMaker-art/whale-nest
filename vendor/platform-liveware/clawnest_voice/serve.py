@@ -26,6 +26,7 @@ from .quota import QuotaStore, QuotaExceeded
 from .upstream import Hub, Plugin, VoiceError, StreamingTranscriber
 from .dsh_http import HttpVoiceTransport
 from .diagnostic import Diagnostic, MAGIC, SSEStream, ReplayLane, validate_summary, stamp_packet
+from .telemetry import trace_context
 
 HERE = Path(__file__).resolve().parent
 GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -279,6 +280,7 @@ class Server:
         self.default_avatar = default_avatar
         self.last_websocket = (0, 'none')
         self.manager, self.config = manager, manager.config
+        self.telemetry = getattr(manager, 'telemetry', None)
         self.clients = set()
         self.server = None
         self.janitor = None
@@ -332,7 +334,7 @@ class Server:
             writer.close()
 
     async def response(self, writer, status, body, content_type='application/json', cache_control='no-store', etag=None):
-        reasons = {200: 'OK', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 429: 'Too Many Requests'}
+        reasons = {200: 'OK', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 429: 'Too Many Requests', 500: 'Internal Server Error', 503: 'Service Unavailable'}
         writer.write((f'HTTP/1.1 {status} {reasons.get(status, "Error")}\r\n'
             f'Content-Type: {content_type}\r\n'
             + (f'Content-Length: {len(body)}\r\n' if status != 304 else '')
@@ -377,6 +379,17 @@ class Server:
                     self.failure_snapshots_seen.pop(next(iter(self.failure_snapshots_seen)))
 
     def record_phone_events(self, data):
+        if isinstance(data, dict) and data.get('version') == 3:
+            if self.telemetry is None:
+                raise VoiceError('telemetry_unavailable', 503)
+            try:
+                self.telemetry.record_client(data)
+            except ValueError:
+                raise VoiceError('invalid_phone_events', 400) from None
+            except Exception:
+                logging.getLogger('voice').warning('voice_telemetry_write_failed')
+                raise VoiceError('telemetry_unavailable', 503) from None
+            return
         if isinstance(data, dict) and data.get('version') == 2:
             self.record_failure_snapshots(data)
             return
@@ -488,6 +501,11 @@ class Server:
                 filename = 'classic.html' if path in ('/classic', '/classic.html') else path[1:] if path.endswith(('.js', '.css')) else 'page.html'
                 kind = 'application/javascript; charset=utf-8' if filename.endswith('.js') else 'text/css; charset=utf-8' if filename.endswith('.css') else 'text/html; charset=utf-8'
                 body = self.assets[filename]
+                if filename == 'page.html':
+                    visit_id = str(uuid.uuid4())
+                    body = body.replace(b'__VOICE_VISIT_ID__', visit_id.encode())
+                    if self.telemetry is not None:
+                        self.telemetry.server('page_requested', visit_id=visit_id)
                 etag = '"' + hashlib.sha256(body).hexdigest() + '"' if filename.endswith(('.js', '.css')) else None
                 cached = etag and any(tag.strip() in (etag, 'W/' + etag, '*')
                     for tag in headers.get('if-none-match', '').split(','))
@@ -577,6 +595,7 @@ class Server:
             if not isinstance(start, dict) or start.get('type') != 'start':
                 raise VoiceError('start_required', 400)
             client = client_metadata(start)
+            client.update(trace_context(start))
             if not compatible(client, self.build_id):
                 audit('client_outdated', **client)
                 # Backup pages render message only for forbidden/403, then stop reconnecting.

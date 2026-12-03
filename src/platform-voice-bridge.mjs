@@ -5,6 +5,7 @@ import {readState,writeState} from './state.mjs';
 import {selectFastVoiceModel} from './voice-model.mjs';
 import {callStateFile} from './call-state.mjs';
 import {defaultPlatformVoice} from './speech.mjs';
+import {createStickerFrameFilter} from './sticker-selection.mjs';
 
 const callIdPattern = /^vs_[a-f0-9]{32}$/;
 const clientIdPattern = /^[a-zA-Z0-9_-]{1,100}$/;
@@ -89,26 +90,41 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
               if(signal.aborted)await turn.cancelSession();
             }};
           const spokenByMessage = new Map();
+          let previousMessage;
+          const release = (message,delta) => {
+            message.pending = (message.pending + delta).slice(0,2000-turn.generated.length);
+            if (!message.pending.trim()) return;
+            const part = ((!message.visible && turn.generated ? '\n' : '') + message.pending).slice(0,2000-turn.generated.length);
+            message.pending = '';
+            if (!part.trim()) return;
+            message.visible = true;
+            if (!turn.generated) turn.timing.firstVisibleMs=Math.round(performance.now()-started);
+            turn.generated += part;
+            emit(turn,'delta',{text:part});
+          };
           emit(turn,'activity',{state:'responding'});
           for await (const item of session.prompt(input)) {
             if (signal.aborted) continue;
             if (item.source && item.source !== 'live') continue;
-            if (item.kind === 'tool' && item.state === 'streaming') emit(turn,'activity',{state:'waiting'});
+            if (item.kind === 'tool' && item.state === 'streaming') {
+              if (previousMessage) release(previousMessage,previousMessage.filter.finish());
+              emit(turn,'activity',{state:'waiting'});
+            }
             if (item.kind !== 'assistant' || !['assistant','final'].includes(item.data?.outputKind)) continue;
             const key = item.id ?? 'reply';
-            const prefix = spokenByMessage.get(key) ?? '';
-            const text = item.text?.trim() ?? '';
+            if (!spokenByMessage.has(key)) spokenByMessage.set(key,{raw:'',pending:'',visible:false,filter:createStickerFrameFilter()});
+            const message = spokenByMessage.get(key);
+            if (previousMessage && previousMessage !== message) release(previousMessage,previousMessage.filter.finish());
+            previousMessage = message;
+            const text = item.text ?? '';
             // Only release new visible text. A correction cannot rewrite audio heard already.
-            if (!text.startsWith(prefix)) continue;
-            const delta = text.slice(prefix.length);
-            if (!delta.trim()) continue;
-            const part = ((!prefix && turn.generated ? '\n' : '') + delta).slice(0,2000-turn.generated.length);
-            if (!part.trim()) continue;
-            spokenByMessage.set(key,text);
-            if (!turn.generated) turn.timing.firstVisibleMs=Math.round(performance.now()-started);
-            turn.generated += part;
-            emit(turn,'delta',{text:part});
+            if (!text.startsWith(message.raw)) continue;
+            const delta = message.filter.push(text.slice(message.raw.length));
+            message.raw = text;
+            release(message,delta);
+            if (item.state === 'complete') release(message,message.filter.finish());
           }
+          if (!signal.aborted) for (const message of spokenByMessage.values()) release(message,message.filter.finish());
         } finally {
           delete turn.cancelSession;
           await session.voiceMode(false);

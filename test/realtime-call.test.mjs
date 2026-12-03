@@ -10,10 +10,191 @@ import {runInNewContext} from 'node:vm';
 import {setTimeout as delay} from 'node:timers/promises';
 import {startPlatformVoiceLiveware} from '../src/platform-voice-liveware.mjs';
 import {defaultPlatformVoice} from '../src/speech.mjs';
+import {startPlatformVoiceBridge} from '../src/platform-voice-bridge.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
 import {serveLiveware} from '../src/liveware-service.mjs';
 import {prepareConnect} from '../scripts/prepare-connect.mjs';
 import {connectPlatformVoice,connectPlatformVoiceHttp} from './platform-voice-client.mjs';
+
+// Keep the real bridge, gateway, sentence splitter and playback acknowledgements;
+// only the external model/ASR/TTS services are fixtures.
+async function visibleCall(t,prompt) {
+  const root=await mkdtemp(join(tmpdir(),'whalenest-visible-call-'));
+  const speech=[],playback=[];
+  let service,client;
+  const platform=createServer(async(req,res)=>{
+    const body=[];for await(const chunk of req)body.push(chunk);
+    if(req.url==='/v1/audio/transcriptions')
+      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({text:'运维自测'}));
+    else if(req.url==='/v1/audio/speech') {
+      speech.push(JSON.parse(Buffer.concat(body)).input);
+      res.writeHead(200,{'Content-Type':'audio/pcm'}).end(Buffer.alloc(11000,40));
+    } else res.writeHead(404).end();
+  });
+  await new Promise(resolve=>platform.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{
+    await client?.close();await service?.close();
+    platform.closeAllConnections();await new Promise(resolve=>platform.close(resolve));
+    await rm(root,{recursive:true,force:true});
+  });
+  const provider=join(root,'provider.json');
+  await writeFile(provider,JSON.stringify({models:{providers:{clawling:{apiKey:'fixture',
+    baseUrl:'http://127.0.0.1:'+platform.address().port+'/v1'}}}}));
+  service=await startPlatformVoiceLiveware({dataDir:root,cwd:root,clawchat:{route:{conversation:'private',sender:'owner'}},
+    speech:{enabled:true,providerConfigPath:provider,asrModel:'fixture-asr',ttsModel:'fixture-tts'},
+    realtime:{port:0,python:process.env.WHALENEST_TEST_PYTHON}},{
+    async withCallSession(request,signal,run) {
+      await run({prepareVoice:async()=> 'native-thread',voiceMode:async()=>{},
+        voicePlayback:async value=>{playback.push(value);},prompt,
+        cancel:async()=>{},
+      },{sessionRef:'text-session',workspace:{workingDirectory:root}});
+    },
+  });
+  client=await connectPlatformVoice('http://127.0.0.1:'+service.port,'owner');
+  return {client,speech,playback,async records(){
+    const directory=join(root,'realtime/platform-turns');
+    return Promise.all((await readdir(directory)).map(async file=>JSON.parse(await readFile(join(directory,file),'utf8'))));
+  }};
+}
+
+test('call subtitles, TTS and played text omit the complete internal sticker frame',async t=>{
+  const f=await visibleCall(t,async function*(){
+    yield {kind:'assistant',text:'海风很轻。<whalenest-sticker>熟人玩笑|自嘲|大肥鱼自己</whalenest-sticker>我陪着你。',data:{outputKind:'final'}};
+  });
+  f.client.upload('visible',Buffer.alloc(24000,41));
+  await f.client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id==='visible');
+  assert.equal(f.client.frames.filter(frame=>frame.type==='subtitle').map(frame=>frame.text).join(''),'海风很轻。我陪着你。');
+  assert.equal(f.speech.join(''),'海风很轻。我陪着你。');
+  const [record]=await f.records();
+  assert.equal(record.generated,'海风很轻。我陪着你。');
+  assert.equal(record.played,'海风很轻。我陪着你。');
+});
+
+test('character-split cumulative call snapshots keep normal comparisons and unrelated code',async t=>{
+  const text='海风很轻。<whalenest-sticker>熟人玩笑|自嘲|大肥鱼自己</whalenest-sticker>我陪着你。x < 3；`<div>`；`<whalenest-stickerish>`；末尾 <';
+  const expected='海风很轻。我陪着你。x < 3；`<div>`；`<whalenest-stickerish>`；末尾 <';
+  const f=await visibleCall(t,async function*(){
+    for(let n=1;n<=text.length;n++) {
+      const item={id:'split',kind:'assistant',state:'streaming',text:text.slice(0,n),data:{outputKind:'assistant'}};
+      yield item;
+      yield item; // duplicate cumulative snapshots must not repeat spoken text
+    }
+    yield {id:'split',kind:'assistant',state:'complete',text,data:{outputKind:'final'}};
+  });
+  f.client.upload('split',Buffer.alloc(24000,41));
+  await f.client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id==='split');
+  assert.equal(f.client.frames.filter(frame=>frame.type==='subtitle').map(frame=>frame.text).join(''),expected);
+  assert.doesNotMatch(f.speech.join(''),/熟人玩笑|大肥鱼自己|<whalenest-sticker>/);
+  assert.match(f.speech.join(''),/我陪着你/);
+  const [record]=await f.records();assert.equal(record.generated,expected);
+});
+
+test('call text before and after tools keeps message order and never speaks a control-only block',async t=>{
+  const f=await visibleCall(t,async function*(){
+    yield {id:'before',kind:'assistant',state:'streaming',text:'先看 x <',data:{outputKind:'assistant'}};
+    yield {kind:'tool',state:'streaming'};
+    yield {id:'hidden',kind:'assistant',state:'complete',text:'<whalenest-sticker>跳过</whalenest-sticker>',data:{outputKind:'assistant'}};
+    yield {id:'after',kind:'assistant',state:'complete',text:'工具后继续。`a < b`。',data:{outputKind:'final'}};
+  });
+  f.client.upload('tools',Buffer.alloc(24000,41));
+  await f.client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id==='tools');
+  const expected='先看 x <\n工具后继续。`a < b`。';
+  assert.equal(f.client.frames.filter(frame=>frame.type==='subtitle').map(frame=>frame.text).join(''),expected);
+  assert.doesNotMatch(f.speech.join(''),/whalenest|跳过/);
+  assert.equal((await f.records())[0].generated,expected);
+});
+
+test('unfinished and oversized call frames are discarded without holding the first spoken sentence',async t=>{
+  let release,turn=0;
+  const gate=new Promise(resolve=>{release=resolve;});t.after(()=>release());
+  const f=await visibleCall(t,async function*(){
+    turn++;
+    const item={id:'reply',kind:'assistant',data:{outputKind:'assistant'}};
+    if(turn===1) {
+      yield {...item,text:'我先陪你看海。<whalenest-sticker>'};
+      await gate;
+      yield {...item,text:'我先陪你看海。<whalenest-sticker>'+ '隐'.repeat(100000)};
+    } else if(turn===2) {
+      yield {...item,text:'新一轮正常。<whalenest-sticker>'+ '隐'.repeat(100000)+'</whalenest-sticker>继续聊。'};
+    } else yield {...item,text:'比较符号仍在：2 < 3。<whalenest-stic'};
+  });
+  const pcm=Buffer.alloc(24000,41);
+  f.client.upload('unfinished',pcm);
+  await f.client.waitFor(frame=>frame.type==='audio'&&frame.client_turn_id==='unfinished',3000);
+  assert.ok(!f.client.frames.some(frame=>frame.type==='generation_done'));
+  release();
+  await f.client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id==='unfinished');
+  for(const [id,expected] of [['oversized','新一轮正常。继续聊。'],['partial','比较符号仍在：2 < 3。']]) {
+    f.client.upload(id,pcm);
+    await f.client.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id===id);
+    assert.equal(f.client.frames.filter(frame=>frame.type==='subtitle'&&frame.client_turn_id===id).map(frame=>frame.text).join(''),expected);
+  }
+  assert.deepEqual(f.playback.map(value=>value.played),['我先陪你看海。','新一轮正常。继续聊。']);
+  assert.doesNotMatch(f.speech.join(''),/隐|whalenest/);
+  for(const record of await f.records()) {
+    assert.equal(record.generated,record.played);
+    assert.doesNotMatch(record.generated,/隐|whalenest/);
+  }
+});
+
+test('a control-only call fails without subtitle, TTS or a successful playback',async t=>{
+  const f=await visibleCall(t,async function*(){
+    yield {id:'only',kind:'assistant',text:'<whalenest-sticker>跳过</whalenest-sticker>',data:{outputKind:'final'}};
+  });
+  f.client.upload('only',Buffer.alloc(24000,41));
+  await assert.rejects(f.client.waitFor(frame=>frame.type==='turn_complete'),/plugin_error/);
+  assert.deepEqual(f.speech,[]);
+  assert.ok(!f.client.frames.some(frame=>['subtitle','audio','generation_done','turn_complete'].includes(frame.type)));
+});
+
+test('every two-chunk frame boundary has identical delta/done replay and duplicate requests never regenerate',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'whalenest-call-replay-'));
+  const secret=Buffer.from('fixture-secret'),text='海风很轻。<whalenest-sticker>熟人玩笑|自嘲|大肥鱼自己</whalenest-sticker>我陪着你。';
+  let split=0,prompts=0;
+  const bridge=await startPlatformVoiceBridge({dataDir:root,clawchat:{route:{sender:'owner',conversation:'private'}}},{secret,
+    async withCallSession(request,signal,run) {
+      return run({prepareVoice:async()=> 'native-thread',voiceMode:async()=>{},voicePlayback:async()=>{},
+        async *prompt(){
+          prompts++;
+          yield {id:'reply',kind:'assistant',source:'history',text:'不得读历史',data:{outputKind:'final'}};
+          yield {id:'reply',kind:'assistant',text:text.slice(0,split),data:{outputKind:'assistant'}};
+          yield {id:'reply',kind:'assistant',state:'complete',text,data:{outputKind:'final'}};
+          yield {id:'reply',kind:'assistant',state:'complete',text,data:{outputKind:'final'}};
+        },
+      },{sessionRef:'original',workspace:{workingDirectory:root}});
+    },
+  });
+  t.after(async()=>{await bridge.close();await rm(root,{recursive:true,force:true});});
+  const base='http://127.0.0.1:'+bridge.port,headers={'x-voice-secret':secret.toString()};
+  const post=async(path,body)=>{
+    const response=await fetch(base+path,{method:'POST',headers,body:JSON.stringify(body)});
+    assert.ok(response.ok,await response.clone().text());return response.json();
+  };
+  const events=async(id,cursor=0)=>{
+    const response=await fetch(base+'/voice/v1/turns/'+id+'/events',{headers:{...headers,'last-event-id':String(cursor)}});
+    assert.equal(response.status,200);
+    return (await response.text()).split('\n\n').filter(Boolean).map(row=>{
+      const [,index,type,data]=/^id: (\d+)\nevent: (\w+)\ndata: (.+)$/.exec(row);
+      return {index:Number(index),type,...JSON.parse(data)};
+    });
+  };
+  let callId;
+  for(split=0;split<=text.length;split++) {
+    if(split%30===0) {
+      if(callId)await post('/voice/v1/calls/'+callId+'/close',{});
+      callId='vs_'+String(split).padStart(32,'0');
+    }
+    const input={user_id:'owner',call_id:callId,client_turn_id:'split-'+split,text:'运维自测'};
+    const {turn_id:id}=await post('/voice/v1/turns',input),rows=await events(id);
+    assert.equal(rows.filter(row=>row.type==='delta').map(row=>row.text).join(''),'海风很轻。我陪着你。');
+    assert.equal(rows.find(row=>row.type==='done').text,'海风很轻。我陪着你。');
+    const cursor=rows.find(row=>row.type==='delta').index;
+    assert.deepEqual(await events(id,cursor),rows.filter(row=>row.index>cursor));
+    assert.equal((await post('/voice/v1/turns',input)).turn_id,id);
+    assert.equal(prompts,split+1);
+    await post('/voice/v1/turns/'+id+'/delivery',{delivered_text:'海风很轻。我陪着你。',final:true});
+  }
+});
 
 test('optional companion settings cannot fail official preparation or model discovery',async t=>{
   const home = await mkdtemp(join(tmpdir(),'whalenest-optional-call-'));
@@ -182,9 +363,9 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
         turnCount++;
         yield {kind:'reasoning',text:'private reasoning'};
         if (prompt==='流式测试') {
-          yield {id:'streamed',kind:'assistant',state:'streaming',text:'海面上的风很轻。',data:{outputKind:'assistant'}};
+          yield {id:'streamed',kind:'assistant',state:'streaming',text:'海面上的风很轻。<whalenest-sticker>熟人玩笑|自嘲|大肥鱼自己',data:{outputKind:'assistant'}};
           await new Promise(resolve=>{releaseStream=resolve;});
-          yield {id:'streamed',kind:'assistant',state:'complete',text:'海面上的风很轻。浪花正在醒来。',data:{outputKind:'final'}};
+          yield {id:'streamed',kind:'assistant',state:'complete',text:'海面上的风很轻。<whalenest-sticker>熟人玩笑|自嘲|大肥鱼自己</whalenest-sticker>浪花正在醒来。',data:{outputKind:'final'}};
           return;
         }
         if (prompt==='等一下') {
@@ -342,6 +523,13 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   assert.ok(client.frames.some(frame=>frame.type==='audio'&&frame.pcm.length>0));
   assert.ok(client.lostReceipt);
   assert.equal(speechRequests.at(-1).voice,verifiedVoice);
+  assert.doesNotMatch(JSON.stringify(client.frames),/whalenest-sticker|熟人玩笑|大肥鱼自己/);
+  assert.doesNotMatch(JSON.stringify(speechRequests),/whalenest-sticker|熟人玩笑|大肥鱼自己/);
+  const receipts=await Promise.all((await readdir(dir)).map(async name=>JSON.parse(await readFile(join(dir,name)))));
+  for(const receipt of receipts) {
+    assert.ok(receipt.generated.startsWith(receipt.played));
+    assert.doesNotMatch(receipt.generated+receipt.played,/whalenest-sticker|熟人玩笑|大肥鱼自己/);
+  }
 });
 
 test('an unobserved text Session stops call admission with an actionable hint before any ASR request',{timeout:18000},async t=>{

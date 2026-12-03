@@ -16,14 +16,16 @@ import {connectPlatformVoice} from './platform-voice-client.mjs';
 test('Liveware shares the selected native text Session, retains tools/playback/cancel and survives restart without exposing call turns in text history',{timeout:120000},async t=>{
   const dir=await bridgeDirectory();
   let bridge,adapter,call,gateway,tts=0,asr=0;
+  const speech=[];
   let heard='运维自测：WRITE_BLUE 周五五点在东门见。';
   const model=createServer(async(req,res)=>{
-    for await(const _ of req){}
+    const body=[];for await(const chunk of req)body.push(chunk);
     if(req.url.endsWith('transcriptions')){
       asr++;
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:heard}));
     } else {
       tts++;
+      speech.push(JSON.parse(Buffer.concat(body)).input);
       res.writeHead(200,{'content-type':'audio/pcm'}).end(Buffer.alloc(12000,42));
     }
   });
@@ -175,4 +177,25 @@ test('Liveware shares the selected native text Session, retains tools/playback/c
   const draft=await Array.fromAsync(textSession.prompt({...textInput('write-song'),prompt:'【运维自测】写歌'}));
   assert.ok(draft.some(activity=>activity.kind==='assistant'&&activity.text==='你想写什么主题的歌？'));
   assert.doesNotMatch(await readFile(join(dir.root,'trace.jsonl'),'utf8'),/"connectInputId":"write-song"/);
+  call=await connectPlatformVoice('http://127.0.0.1:'+server.port,route.sender);
+  // Use actual native text blocks and persisted expression configuration. Voice
+  // has no ordinary sticker round: filtering must not depend on a successful draw.
+  for(const [id,patch] of [['enabled',{stickersEnabled:true,stickerChance:1}],
+    ['disabled',{stickersEnabled:false}],['not-drawn',{stickersEnabled:true,stickerChance:0}]]) {
+    await bridge.control('expressionConfigure',patch);
+    heard='运维自测 CALL_MULTIBLOCK_FIXTURE';
+    const from=speech.length;
+    call.upload(id,pcm);
+    await call.waitFor(frame=>frame.type==='turn_complete'&&frame.client_turn_id===id);
+    assert.equal(call.frames.filter(frame=>frame.type==='subtitle'&&frame.client_turn_id===id).map(frame=>frame.text).join(''),'海风很轻。我陪着你。');
+    assert.equal(speech.slice(from).join(''),'海风很轻。我陪着你。');
+  }
+  const cleanRecords=await Promise.all((await readdir(join(dir.options.dataDir,'realtime/platform-turns')))
+    .map(async file=>JSON.parse(await readFile(join(dir.options.dataDir,'realtime/platform-turns',file),'utf8'))));
+  for(const record of cleanRecords) {
+    assert.ok(record.generated.startsWith(record.played));
+    if(record.state==='played')assert.equal(record.generated,record.played);
+    assert.doesNotMatch(record.generated,/whalenest-sticker|熟人玩笑|大肥鱼自己/);
+  }
+
 });

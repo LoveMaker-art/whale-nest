@@ -443,8 +443,24 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   runInNewContext(pageScript.slice(pageScript.indexOf('function connect()'),pageScript.indexOf('async function begin()'))
     +'\nconnect();',context);
   assert.deepEqual(transports,['websocket']);
-  timers.get(2000)();
+  assert.equal(timers.has(2000),false,'a slow public handshake must not fall back after only two seconds');
+  assert.ok(timers.has(5000),'WebSocket gets a five-second opening budget');
+  const opening=timers.get(5000);
+  Object.assign(context,{recorder:{add(){}},socketSend(){},BUILD_ID:1,PROTOCOL_VERSION:2,
+    connectionId:'fixture',admittedSession:null,CAPABILITIES:{},transportPreference:null});
+  // A socket which opens after the former two-second budget remains selected,
+  // even if an already queued opening timeout callback is delivered afterwards.
+  timers.set(3000,()=>context.ws.onopen());
+  for(const [at,callback]of [...timers].sort((a,b)=>a[0]-b[0]))if(at<=3000){timers.delete(at);callback();}
+  opening();
+  assert.deepEqual(transports,['websocket']);assert.equal(timers.has(5000),false);
+  transports.length=0;
+  context.preferHttps=false;context.connect();
+  timers.get(5000)();
   assert.deepEqual(transports,['websocket','https']);
+  transports.length=0;
+  context.preferHttps=false;context.connect();context.ws.onerror();
+  assert.deepEqual(transports,['websocket','https'],'an explicit connection error still falls back immediately');
   const script=pageScript.slice(pageScript.indexOf('async function loadAgentProfile()'),pageScript.indexOf('function showCaptionHistory('));
   const avatarLoads=[],avatarEvents={};
   const image={dataset:{fallback},hidden:true,set src(value){avatarLoads.push(value);},get src(){return avatarLoads.at(-1);},

@@ -1483,7 +1483,7 @@ function connect() {
     return true;
   }
   clearTimeout(socketUpgradeTimer);
-  if (!usingHttps && canUseHttps) socketUpgradeTimer = setTimeout(switchToHttps,2000);
+  if (!usingHttps && canUseHttps) socketUpgradeTimer = setTimeout(switchToHttps,5000);
   ws.binaryType = 'arraybuffer';
   clearTimeout(connectionDeadline);
   connectionDeadline = setTimeout(() => {

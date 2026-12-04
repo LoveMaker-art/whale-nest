@@ -20,7 +20,7 @@ import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
  * its original completion hooks and one MusicHub archive; no RVC studio runs. */
 export function createSongAdapter(options,{getConfig,getNative,getRoute,client=createSongClient(options),
  senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:options.singing?.maxBytes??32*1024*1024}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now}={}){
- let api,stopped=false,timer,creating=false;const workers=new Map(),controller=new AbortController();
+ let api,stopped=false,timer,creating=false,lastTickId;const workers=new Map(),controller=new AbortController();
  const view=r=>({ok:!['failed','uncertain','submitting'].includes(r.state),operationId:r.requestId,title:r.parameters.title,state:r.state,jobId:r.jobId??null,saved:!!r.artifact,
   projectId:r.projectId??r.requestId,version:r.version??1,page:songProjectUrl(options,r),
   ...(r.composition?.abc?{melody:{...songMelodyFacts(r.composition),...(r.composition.melodyMode==='graft'&&r.jobId?{attached:true}: {})}}: {}),
@@ -50,6 +50,14 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
     replyNotice:{kind:'song:playback',facts:'歌曲《'+r.parameters.title+'》当前状态为 '+r.state+'，下方附上私有页面。'+(r.truncated?'平台报告成品可能已截断，需提醒主人检查已有作品。':''),fallback,appendix:url}});
   return url;
  }
+ async function checkReceipt(sender,receipt){
+  const settings={signal:controller.signal};
+  if(/^whalenest-media-[a-f0-9]{64}$/.test(receipt.requestId??''))return sender.check?sender.check(receipt.requestId,settings):{};
+  const operationId=receipt.operationRequestId??receipt.requestId;
+  if(sender.checkRequest)return sender.checkRequest(operationId,settings);
+  // Compatibility for older injected senders without the business-ID API.
+  return sender.check?sender.check(receipt.requestId,settings):{};
+ }
  async function send(r,settings={}){
   return client.withRequest(r.requestId,async()=>{
    const latest=client.inspect(r.requestId);
@@ -61,8 +69,19 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
  async function sendLocked(r,{route=r.route,sessionId=r.sessionId,requestId='song-result:'+r.requestId,reconcileOnly=false}={}){
   if(r.delivery?.state==='uncertain'){
    const target=r.delivery.route??r.route,sid=r.delivery.sessionId??r.sessionId;
-   if(target.channel==='clawchat'){currentRoute({...r,route:target});const sender=senderFor(target,sid);if(sender.check)r.delivery={...r.delivery,...await sender.check(r.delivery.requestId,{signal:controller.signal})};client.save(r);
-    if(r.delivery.state==='confirmed'){completed(r);announcePlayback(r,target,r.delivery.operationRequestId??r.delivery.requestId);}}
+   if(target.channel==='clawchat'){
+    let receipt;
+    try{
+     currentRoute({...r,route:target});
+     receipt=await checkReceipt(senderFor(target,sid),r.delivery);
+    }catch(error){
+     // A missing or temporarily unreadable journal is not a new send failure.
+     // Keep this song queryable and eligible for a later read-only check.
+     r.delivery.reconciliationError=error.message;client.save(r);return r.delivery;
+    }
+    r.delivery={...r.delivery,...receipt};delete r.delivery.reconciliationError;client.save(r);
+    if(r.delivery.state==='confirmed'){completed(r);announcePlayback(r,target,r.delivery.operationRequestId??r.delivery.requestId);}
+   }
    return r.delivery;
   }
   if(reconcileOnly)return r.delivery;
@@ -121,9 +140,11 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
  }
  async function tick(){
   if(stopped||workers.size)return;
-  const next=client.list().reverse().find(r=>(!r.pollingHeld&&recoverableSongJob(r)&&['queued','running','ready'].includes(r.state)
+  const candidates=client.list().reverse().filter(r=>(!r.pollingHeld&&recoverableSongJob(r)&&['queued','running','ready'].includes(r.state)
    ||r.state==='saved'&&(!r.delivery&&!r.deliveryHeld||r.delivery?.state==='uncertain'&&(r.delivery.route??r.route).channel==='clawchat')&&!isArchivedSong(options.dataDir,r)));
-  if(!next)return;
+  if(!candidates.length)return;
+  const previous=candidates.findIndex(r=>r.requestId===lastTickId);
+  const next=candidates[(previous+1)%candidates.length];lastTickId=next.requestId;
   if(now()-Date.parse(next.createdAt)>20*60*1000&&next.state!=='saved'){next.pollingHeld=true;next.error='等待超时，原任务仍保留，请查询或恢复已有歌曲';client.save(next);notice(next,'long-wait','歌曲《'+next.parameters.title+'》等待较久，已保留原平台任务。可以查询或恢复已有结果，没有重新生成。');return;}
   await advance(next.requestId);
  }
@@ -162,7 +183,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   if(previous?.state==='uncertain'){
    if(call.route.channel==='clawchat'){
     const sender=senderFor(call.route,call.sessionId);
-    if(sender.check){r.exports[requestId]={...previous,...await sender.check(previous.requestId,{signal:controller.signal})};client.save(r);}
+    r.exports[requestId]={...previous,...await checkReceipt(sender,previous)};client.save(r);
    }
    return r.exports[requestId];
   }

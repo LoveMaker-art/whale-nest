@@ -143,3 +143,77 @@ test('an archived running project finishes on disk without automatic delivery',a
  const result=await f.adapter.managementTool(cc,'cc-session').execute({action:'list'},actor('list','查看'));
  assert.deepEqual(result.items,[]);
 });
+
+test('interrupted ClawChat sends recover business placeholders through checkRequest after restart',async t=>{
+ for(const action of ['tick','status','list'])for(const resend of [false,true]){
+  const f=await fixture(t),notices=[],business=[],mediaId='whalenest-media-'+'a'.repeat(64);let sends=0,checks=0,requestChecks=0;
+  await f.adapter.close();f.options.singing.playback={enabled:true};
+  await writeFile(join(f.root,'song-liveware.json'),JSON.stringify({binding:cc.account,owner:cc.sender,url:'https://app-test.apps.clawling.io/'}));
+  const deps={...f.deps,queueNotice:n=>notices.push(n),senderFor:()=>({
+   send:async input=>{sends++;business.push(input.requestId);throw Error('interrupted after media intent');},
+   check:async id=>{checks++;assert.match(id,/^whalenest-media-[a-f0-9]{64}$/);return {state:'confirmed',requestId:id,messageId:'ack'};},
+   checkRequest:async id=>{requestChecks++;assert.equal(id,business[0]);return {state:'confirmed',requestId:mediaId,messageId:'ack'};},
+  })};
+  let adapter=createSongAdapter(f.options,deps);adapter.module().setup(f.api);
+  const first=await adapter.create(args,{sessionId:'cc-session'},actor('song','唱吧'));
+  await adapter.advance(first.operationId,{deliver:!resend});
+  if(resend)await adapter.managementTool(cc,'cc-session').execute({action:'send',operationId:first.operationId},actor('resend','发来'));
+  assert.equal(f.client.inspect(first.operationId).delivery.requestId,business[0]);
+  await adapter.close();adapter=createSongAdapter(f.options,deps);t.after(()=>adapter.close());adapter.module().setup(f.api);
+  for(let i=0;i<2;i++){
+   if(action==='tick')await adapter.tick();else assert.equal((await adapter.managementTool(cc,'cc-session').execute({action,operationId:first.operationId},actor('query','状态'))).ok,true);
+  }
+  assert.equal(f.client.inspect(first.operationId).delivery.state,'confirmed',action+' resend='+resend);
+  assert.equal(sends,1);assert.equal(checks,0);assert.equal(requestChecks,1);assert.equal(f.counts.notes,1);
+  assert.equal(notices.filter(n=>n.replyNotice.kind==='song:playback').length,1);
+ }
+});
+
+test('unresolved or broken old receipts cannot starve queued running or ready songs and can confirm later',async t=>{
+ for(const failure of ['pending-false','throw'])for(const stage of ['queued','running','ready']){
+  const f=await fixture(t),notices=[],mediaId='whalenest-media-'+'b'.repeat(64);let confirmed=false,checks=0;
+  await f.adapter.close();f.options.singing.playback={enabled:true};
+  await writeFile(join(f.root,'song-liveware.json'),JSON.stringify({binding:cc.account,owner:cc.sender,url:'https://app-test.apps.clawling.io/'}));
+  const sender=f.deps.senderFor;
+  const adapter=createSongAdapter(f.options,{...f.deps,queueNotice:n=>notices.push(n),senderFor:(...where)=>({
+   ...sender(...where),send:async input=>input.requestId.includes(old.operationId)?{state:'uncertain',requestId:mediaId}:sender(...where).send(input),
+   check:async id=>{assert.equal(id,mediaId);checks++;if(confirmed)return {state:'confirmed',requestId:id,messageId:'late-ack'};
+    if(failure==='throw')throw Error('Unknown media receipt');return {state:'uncertain',requestId:id,pending:false};},
+  })});t.after(()=>adapter.close());adapter.module().setup(f.api);
+  const old=await adapter.create(args,{sessionId:'cc-session'},actor('old','唱吧'));await adapter.advance(old.operationId);
+  const oldest=f.client.inspect(old.operationId);oldest.createdAt=new Date(Date.now()-60000).toISOString();oldest.pollingHeld=true;oldest.deliveryHeld=true;f.client.save(oldest);
+  const next=await adapter.create(args,{sessionId:'cc-session'},actor('next','好呀'));
+  const record=f.client.inspect(next.operationId);record.state=stage;f.client.save(record);
+  for(let i=0;i<3;i++)await adapter.tick();
+  assert.equal(f.client.inspect(next.operationId).state,'saved',failure+' '+stage);
+  assert.equal(f.counts.downloads,2);assert.equal(f.counts.sends,1);assert.ok(checks>0);
+  confirmed=true;for(let i=0;i<3;i++)await adapter.tick();
+  assert.equal(f.client.inspect(old.operationId).delivery.state,'confirmed');assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,2);
+  assert.equal(notices.filter(n=>n.replyNotice.kind==='song:playback').length,2);
+ }
+});
+
+test('list and status retain readable song state when one receipt check throws',async t=>{
+ for(const action of ['list','status']){
+  const f=await fixture(t),notices=[],mediaId='whalenest-media-'+'c'.repeat(64);let confirmed=false;
+  await f.adapter.close();f.options.singing.playback={enabled:true};
+  await writeFile(join(f.root,'song-liveware.json'),JSON.stringify({binding:cc.account,owner:cc.sender,url:'https://app-test.apps.clawling.io/'}));
+  const sender=f.deps.senderFor;
+  const adapter=createSongAdapter(f.options,{...f.deps,queueNotice:n=>notices.push(n),senderFor:(...where)=>({
+   ...sender(...where),send:async input=>input.requestId.includes(old.operationId)?{state:'uncertain',requestId:mediaId}:sender(...where).send(input),
+   check:async id=>{assert.match(id,/^whalenest-media-[a-f0-9]{64}$/);if(!confirmed)throw Error('Unknown media receipt');return {state:'confirmed',requestId:id,messageId:'late'};},
+  })});t.after(()=>adapter.close());adapter.module().setup(f.api);
+  const old=await adapter.create(args,{sessionId:'cc-session'},actor('old','唱吧'));await adapter.advance(old.operationId);
+  const next=await adapter.create(args,{sessionId:'cc-session'},actor('new','好呀'));await adapter.advance(next.operationId);
+  const tool=adapter.managementTool(cc,'cc-session'),query={action,operationId:old.operationId};
+  const result=await tool.execute(query,actor('query','状态'));assert.equal(result.ok,true);
+  if(action==='list'){
+   assert.equal(result.items.length,2);assert.equal(result.items.find(r=>r.operationId===next.operationId).delivery.state,'confirmed');
+   assert.equal(result.items.find(r=>r.operationId===old.operationId).state,'saved');
+  }else {assert.equal(result.state,'saved');assert.equal(result.delivery.state,'uncertain');}
+  assert.equal(f.client.inspect(old.operationId).delivery.requestId,mediaId);assert.equal(f.counts.sends,1);
+  confirmed=true;await tool.execute(query,actor('later','状态'));await tool.execute(query,actor('again','状态'));
+  assert.equal(f.client.inspect(old.operationId).delivery.state,'confirmed');assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,2);
+  assert.equal(notices.filter(n=>n.replyNotice.kind==='song:playback').length,2);
+ }
+});

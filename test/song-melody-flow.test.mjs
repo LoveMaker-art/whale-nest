@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {createSongAdapter} from '../src/song-adapter.mjs';
 import {createSongClient} from '../src/song-client.mjs';
+import {songRequestMaterial} from '../src/song-studio.mjs';
 import {startSongPlayback} from '../src/song-playback.mjs';
 const route={channel:'clawchat',account:'dsh',sender:'usr_owner',conversation:'dm',kind:'private'};
 const abc='X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=87\nV: Vocal clef=treble name="Vocal Melody" snm="Vocal"\nV: Ins clef=treble name="Ins Melody" snm="Inst."\nK:Eb\n% verse\nV: Vocal\ne4B2f2z2c2A2B2|c2f2z2b2e8|\nV: Ins\nZ2|\n% chorus\nV: Vocal\ne4B2f2z2c2A2B2|c2f2z2b2e8|\nV: Ins\nZ2|\n';
@@ -174,4 +175,67 @@ test('draft references carry explicit cross-turn material and reject conflicting
  const r=f.client.inspect(created.operationId);r.state='saved';f.client.save(r);
  const next=actor('唱吧');next.agent.session.eventAt(0).data.message.id='new-turn';
  await f.adapter.create(words,{sessionId:'session'},next);assert.equal(f.posts[1].abc,undefined,'No old melody is implicitly mounted');
+});
+
+// Unique valid tempos per case keep analyzeSongMelody's cache cold. The version
+// fixture has score metadata already on disk so score() does not prewarm it.
+let coldScoreTempo=100;
+async function coldMaterial(t,kind,marker){
+ const f=await fixture(t),score=abc.replace('Q:1/4=87','Q:1/4='+ ++coldScoreTempo);
+ let references;
+ if(kind==='melody'){
+  const melodyId='hum-'+createHash('sha256').update(score).digest('hex').slice(0,32);
+  await mkdir(join(f.root,'media/song-melodies'),{recursive:true});
+  await writeFile(join(f.root,'media/song-melodies',melodyId+'.json'),JSON.stringify({id:melodyId,abc:score}));
+  references={melodyId,melodyMode:'whole'};
+ }else{
+  const sourceOperationId='whalenest-song-'+createHash('sha256').update(marker).digest('hex');
+  const seed=await f.client.create(words,{requestId:sourceOperationId,route,sessionId:'session'});
+  seed.state='saved';seed.composition={melodyMode:'whole'};f.client.save(seed);
+  await writeFile(join(f.root,'media/song-requests',sourceOperationId+'.abc'),score);
+  await mkdir(join(f.root,'media/song-score-data'),{recursive:true});
+  await writeFile(join(f.root,'media/song-score-data',sourceOperationId+'.json'),'{}');
+  references={sourceOperationId,preserveMelody:true};
+ }
+ let sing;
+ f.adapter.module().setup({tool:factory=>{sing=factory({chat:{kind:'private',userId:'1'},level:'full',sessionId:'session'});},rule(){},onDispose(){},log:{warn(){}}});
+ const invoke=async(entry,extra={},signal=new AbortController().signal)=>{
+  const ctx={...actor('好呀'),signal},payload={...words,...references,...extra};let result;
+  if(entry==='create')return f.adapter.create(payload,{sessionId:'session'},ctx);
+  if(entry==='sing')result=await sing.execute(payload,ctx);
+  else result=await f.adapter.managementTool(route,'session').execute({...payload,action:'draft',operationId:references.sourceOperationId},ctx);
+  if(result.ok===false)throw Error(result.message);return result;
+ };
+ return {...f,references,invoke};
+}
+
+test('song tools ignore extra python signal and meta fields on cold saved material',async t=>{
+ for(const entry of ['sing','create','draft'])for(const kind of ['melody','version']){
+  const f=await coldMaterial(t,kind,'untrusted-'+entry+'-'+kind);f.options.singing.python='python3';
+  const result=await f.invoke(entry,{python:join(f.root,'untrusted-executable-does-not-exist'),signal:{},meta:{bpm:-1,sections:[]}});
+  assert.equal(entry==='draft'?result.generated:result.state,entry==='draft'?false:'queued');
+ }
+});
+
+test('material resolution does not treat business metadata as trusted melody analysis metadata',async t=>{
+ for(const kind of ['melody','version']){
+  const f=await coldMaterial(t,kind,'material-meta-'+kind);
+  const material=await songRequestMaterial(f.root,f.client,'',{...f.references,python:'python3',signal:new AbortController().signal,meta:{bpm:-1,sections:[]}});
+  assert.equal(material.melody.notes,20);
+ }
+});
+
+test('cold analysis honors configured Python and real cancellation despite extra tool fields',async t=>{
+ for(const entry of ['sing','create','draft'])for(const kind of ['melody','version'])for(const failure of ['python','signal']){
+  const f=await coldMaterial(t,kind,'trusted-'+entry+'-'+kind+'-'+failure),before=f.posts.length;
+  const controller=new AbortController();
+  if(failure==='python')f.options.singing.python=join(f.root,'configured-python-does-not-exist');
+  else controller.abort();
+  // Extra fields attempt to bypass the bad trusted configuration or cancellation.
+  await assert.rejects(f.invoke(entry,{python:'python3',signal:new AbortController().signal,meta:{bpm:-1}},controller.signal),failure==='python'?/Python/:/abort/i);
+  assert.equal(f.posts.length,before,'Cold inspection must stop before a new fixture submission');
+  f.options.singing.python='python3';
+  const recovered=await f.invoke(entry);
+  assert.equal(entry==='draft'?recovered.generated:recovered.state,entry==='draft'?false:'queued');
+ }
 });

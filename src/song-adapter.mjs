@@ -158,7 +158,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   else{
    creating=true;
    try{
-    const material=await songRequestMaterial(options.dataDir,client,call.turn.text,{python:options.singing?.python,signal:exec.signal,...args});
+    const material=await songRequestMaterial(options.dataDir,client,call.turn.text,{melodyId:args.melodyId,melodyMode:args.melodyMode,sourceOperationId:args.sourceOperationId,preserveMelody:args.preserveMelody,python:options.singing?.python,signal:exec.signal});
     if(args.scoreEdit){
      const edit=args.scoreEdit;
      assert.ok(typeof edit.abc==='string'&&Buffer.byteLength(edit.abc)<=128*1024,'需要完整且有界的修改后乐谱');
@@ -207,7 +207,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   async execute(args,exec){
    const call=actor({sessionId},exec,route),action=args.action??'list';
    if(action==='draft'){
-    const material=await songRequestMaterial(options.dataDir,client,call.turn.text,{python:options.singing?.python,signal:exec.signal,...args,sourceOperationId:args.operationId});
+    const material=await songRequestMaterial(options.dataDir,client,call.turn.text,{melodyId:args.melodyId,melodyMode:args.melodyMode,sourceOperationId:args.operationId,preserveMelody:args.preserveMelody,python:options.singing?.python,signal:exec.signal});
     const prior=material.parentId&&client.inspect(material.parentId);
     return {ok:true,readOnly:true,references:{...(material.melodyId?{melodyId:material.melodyId,melodyMode:material.melodyMode}:{}),...(material.parentId?{sourceOperationId:material.parentId,preserveMelody:!!material.abc}:{})},melody:material.abc?{...songMelodyFacts(material),attached:false}:undefined,score:material.abc??null,
      lyricPlan:material.lyricTemplate?revisionLyricPlan(material.lyricTemplate).sections:material.melody?.sections,

@@ -60,7 +60,7 @@ export async function songRequestMaterial(dataDir, client, text, inspection={}) 
   if (melodyId) {
     const stored = readState(join(dataDir,'media/song-melodies',melodyId+'.json'),null);
     assert.ok(stored?.id === melodyId && validMelody(stored.abc),'找不到该旋律，请从创作页重新保存');
-    const details=await analyzeSongMelody(stored.abc,inspection);
+    const details=await analyzeSongMelody(stored.abc,{python:inspection.python,signal:inspection.signal});
     return {abc:stored.abc, melodyId, melodyKind:melodyId.split('-')[0], melodyMode:melody[2] ?? 'graft',melody:details};
   }
   if (!revision) return {};
@@ -72,7 +72,7 @@ export async function songRequestMaterial(dataDir, client, text, inspection={}) 
   if (revision[2] === 'change') return {projectId, parentId:previous.requestId, version};
   const abc = await client.score(previous.requestId);
   assert.ok(validMelody(abc),'这一版的原乐谱暂不可读取');
-  return {projectId, parentId:previous.requestId, version, abc,melody:await analyzeSongMelody(abc,inspection),
+  return {projectId, parentId:previous.requestId, version, abc,melody:await analyzeSongMelody(abc,{python:inspection.python,signal:inspection.signal}),
     ...(previous.composition?.melodyMode==='whole'?{}:{lyricTemplate:previous.parameters.lyrics})};
 }
 

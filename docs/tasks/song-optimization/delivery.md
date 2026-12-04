@@ -35,3 +35,19 @@
 本轮仓库检查通过；指定六个歌曲测试文件47/47通过（0失败、0跳过），报告 `.whale-nest/verification/selected-0e4e4de30bfd.json`。完整 `npm test` 串行执行完成：671项，667通过、4个既有Linux专用安装场景跳过、0失败，耗时542.617秒；报告 `.whale-nest/verification/core-latest.json`。定向与完整报告源码指纹一致，Node v24.22.2/macOS平台。所有要求的本地校验均有实际成功报告，仍需工作流重新审查；未运行发行打包测试。红绿及完整日志沿用 `.whale-nest/song-optimization/round2-*.log`，基线为71424fe，记录于 round2-baseline.txt。
 
 交付仍限定本地源码和检查点，等待工作流重新审查；没有连接41180、调用真实付费生歌、修改UI/生图/通话入口、打包、推送或发行。不存在规格矛盾，也未触发三次失败止损。
+
+## 第三轮整改：工具引用参数与分析配置隔离
+
+审查发现第二轮源码仍将工具原始 args 展开到受信任 python/signal 之后，并将整个 inspection 传给分析器。第二轮报告只证明当时测试通过，不覆盖这条注入路径，不代表审查批准。
+
+本轮最小修复：sing_song/create 和 companion_songs draft 只选择 melodyId、melodyMode、sourceOperationId、preserveMelody；draft 继续用 operationId 映射 sourceOperationId。python 只取 options.singing.python，signal 只取 exec.signal。songRequestMaterial 保存旋律和保留原版本两处分析只传 `{python:inspection.python,signal:inspection.signal}`。合法旋律上传的 meta 验证入口没有改动。
+
+隔离回归在真实工具 execute、create 及素材解析边界验证：
+
+- 三个入口乘保存旋律/保留版本两条路径，共六种组合，携带无效额外 python、signal、meta；原实现红灯，白名单修复后通过。
+- 直接素材解析携带伪造 meta，原实现因其被误作验证元数据而红灯；两处参数隔离后通过。
+- 三个入口、两种素材分别用无效可信 Python 配置或已取消的真实执行信号，共十二种组合；额外字段不能绕过失败/取消，失败前不提交新的平台替身请求。随后以可信有效配置和新信号成功读取/提交。
+
+每个测试使用不同的合法Q谱速确保分析缓存未命中；原版本夹具预置磁盘score metadata，避免 score() 的可选分析提前预热缓存。无效可信配置和取消信号确实阻止分析，也构成缓存未命中的运行证据。最初夹具使用尾部注释、非空T头不符合固定解析器格式，已改为合法谱速变化，并在基线重新确认红灯后固定当前测试，未修改解析器。
+
+本轮仓库检查及指定六文件50/50通过；完整 npm test共674项，670通过、4个既有Linux专用安装场景跳过、0失败，耗时542.029秒。本轮全部必跑校验已实际执行；定向与完整报告均为新源码生成、指纹一致，Node v24.22.2/macOS，未复用旧报告。报告快照为 `.whale-nest/song-optimization/round3-selected-report.json` 和 `round3-core-report.json`，源码报告原入口仍为 verification 下的 selected-0e4e4de30bfd.json 与 core-latest.json。没有运行发行打包测试，等待工作流重新审查。原始证据保存于 `.whale-nest/song-optimization/round3-*.log`，回退基线4dd420d记于 round3-baseline.txt。仍只交付本地源码和检查点，不连接41180，不进行真实付费生歌、打包、推送或发行；无规格矛盾。

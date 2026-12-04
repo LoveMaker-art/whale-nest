@@ -94,18 +94,19 @@ export function songLyricSections(lyrics) {
 }
 
 export function validateSongLyrics(lyrics, melody) {
+  const conflict=' 主人明确指定的原词/改词禁止擅自修改或丢谱提交；请说明冲突并让主人选择调词、scoreEdit局部改谱或preserveMelody=false重新作曲。模型自拟词可自行调整。';
   const sections=songLyricSections(lyrics),expected=melody.sections;
   const plan=expected.map(s=>'['+s.tag+'] '+s.phrases.map(p=>p.notes).join('/')).join(' · ');
-  assert.equal(sections.length,expected.length,'歌词段落必须与原谱对应：'+plan+'；不能额外添加段落。');
+  assert.equal(sections.length,expected.length,'歌词段落必须与原谱对应：'+plan+'；不能额外添加段落。'+conflict);
   for (const [i,section] of sections.entries()) {
     const target=expected[i];
-    assert.equal(section.tag,target.tag,'歌词段落顺序必须与原谱对应：'+plan);
-    assert.equal(section.lines.length,target.phrases.length,'['+target.tag+'] 需要 '+target.phrases.length+' 个乐句，每句按音符数填词：'+plan);
+    assert.equal(section.tag,target.tag,'歌词段落顺序必须与原谱对应：'+plan+conflict);
+    assert.equal(section.lines.length,target.phrases.length,'['+target.tag+'] 需要 '+target.phrases.length+' 个乐句，每句按音符数填词：'+plan+conflict);
     for (const [j,line] of section.lines.entries()) {
       const actual=singingUnits(line).length,wanted=target.phrases[j].notes;
       const estimated=/[A-Za-zÀ-ÖØ-öø-ÿ]/.test(line);
       assert.ok(estimated ? actual>=Math.ceil(wanted*.8)&&actual<=Math.floor(wanted*1.25) : actual===wanted,
-        '['+target.tag+'] 第 '+(j+1)+' 句需要 '+wanted+' 个发音单位，当前'+(estimated?'估算':'')+'为 '+actual+'；请修改歌词，原谱保持不变。');
+        '['+target.tag+'] 第 '+(j+1)+' 句需要 '+wanted+' 个发音单位，当前'+(estimated?'估算':'')+'为 '+actual+'；歌词与原谱不匹配。'+conflict);
     }
   }
   return {ok:true,plan,units:sections.flatMap(s=>s.lines.map(l=>singingUnits(l).length))};

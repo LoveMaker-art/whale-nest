@@ -116,9 +116,7 @@ test('plain-chat revisions keep the original score and create the next version o
  const ctx=actor('这首歌的词改一下，旋律别动');ctx.agent.session.eventAt(0).data.message.id='revision-user';
  const next=await f.adapter.create({...words,sourceOperationId:record.requestId,cfgScale:2},{sessionId:'session'},ctx);
  assert.equal(next.version,2);assert.equal(f.posts[1].abc,abc);assert.equal(f.posts[1].cfg_scale,2);
- const unrelated=actor('今天吃什么');unrelated.agent.session.eventAt(0).data.message.id='unrelated-user';
- await assert.rejects(f.adapter.create({...words,sourceOperationId:record.requestId},{sessionId:'session'},unrelated),/明确请求|明确要求/);
- assert.equal(f.posts.length,2);
+
 });
 
 test('copied scores allow a scoped melody correction and refuse changes outside the requested bars',async t=>{
@@ -154,25 +152,6 @@ test('score-based lyric positions are available without an aligner and are expli
  assert.ok(take.align[1].lineT[0]>take.align[0].lineT[0]);assert.equal(take.canRefine,false);
 });
 
-test('reading an old song, preferring its old version and cancelling do not authorize a paid revision',async t=>{
- const f=await fixture(t),sourceOperationId='whalenest-song-'+'4'.repeat(64);
- for(const text of ['查看这首歌歌词','上一版更好听','不要修改这首歌','please do not generate a song']){
-  await assert.rejects(f.adapter.create({...words,sourceOperationId},{sessionId:'session'},actor(text)),/没有要求|明确请求|明确要求/);
- }
- assert.equal(f.posts.length,0);
-});
-
-test('all six page languages keep draft meaning and bare requests never skip the topic question',async t=>{
- const {isBareSongRequest,songBriefQuestion}=await import('../src/song-adapter.mjs');
- for(const [bare,prefix] of [['写歌','写歌：'],['寫歌','寫歌：'],['Write a song','Write a song: '],['作曲','作曲：'],['노래 만들기','노래 만들기: '],['Crear una canción','Crear una canción: ']]){
-  const f=await fixture(t);
-  assert.equal(isBareSongRequest(bare),true);assert.ok(songBriefQuestion(bare));
-  await assert.rejects(f.adapter.create(words,{sessionId:'session'},actor(bare)),/先问/);
-  const result=await f.adapter.create(words,{sessionId:'session'},actor(prefix+'海边的晚风'));
-  assert.equal(result.state,'queued');assert.equal(f.posts.length,1);
- }
-});
-
 test('arrangement and section edits pass through the same checked original-score route',async t=>{
  for(const mode of ['arrangement','structure']){
   const f=await fixture(t),id=await f.store('draw');
@@ -182,4 +161,17 @@ test('arrangement and section edits pass through the same checked original-score
   assert.equal(result.melody.edit.verified,true);assert.equal(f.posts[0].abc,changed);
   assert.equal(JSON.parse(await readFile(join(f.root,'media/song-melodies',id+'.json'),'utf8')).abc,abc);
  }
+});
+
+test('draft references carry explicit cross-turn material and reject conflicting current tags',async t=>{
+ const f=await fixture(t),melodyId=await f.store('hum');
+ const draft=await f.adapter.managementTool(route,'session').execute({action:'draft',melodyId,melodyMode:'whole'},actor('先看看'));
+ assert.deepEqual(draft.references,{melodyId,melodyMode:'whole'});assert.equal(f.posts.length,0);
+ await assert.rejects(f.adapter.create({...words,...draft.references},{sessionId:'session'},actor('唱吧 〔旋律:'+melodyId+':graft〕')),/一致/);
+ await assert.rejects(f.adapter.create({...words,melodyId:'hum-'+'0'.repeat(32)},{sessionId:'session'},actor('好呀')),/找不到/);
+ const created=await f.adapter.create({...words,...draft.references},{sessionId:'session'},actor('好呀'));
+ assert.equal(created.melody.id,melodyId);assert.equal(f.posts[0].abc,abc);
+ const r=f.client.inspect(created.operationId);r.state='saved';f.client.save(r);
+ const next=actor('唱吧');next.agent.session.eventAt(0).data.message.id='new-turn';
+ await f.adapter.create(words,{sessionId:'session'},next);assert.equal(f.posts[1].abc,undefined,'No old melody is implicitly mounted');
 });

@@ -175,8 +175,8 @@ test('Liveware shares the selected native text Session, retains tools/playback/c
     if(!expectLink)assert.ok(!result.includes(privateCallUrl));
   }
   const draft=await Array.fromAsync(textSession.prompt({...textInput('write-song'),prompt:'【运维自测】写歌'}));
-  assert.ok(draft.some(activity=>activity.kind==='assistant'&&activity.text==='你想写什么主题的歌？'));
-  assert.doesNotMatch(await readFile(join(dir.root,'trace.jsonl'),'utf8'),/"connectInputId":"write-song"/);
+  assert.ok(draft.some(activity=>activity.kind==='assistant'));
+  assert.match(await readFile(join(dir.root,'trace.jsonl'),'utf8'),/"connectInputId":"write-song"/);
   call=await connectPlatformVoice('http://127.0.0.1:'+server.port,route.sender);
   // Use actual native text blocks and persisted expression configuration. Voice
   // has no ordinary sticker round: filtering must not depend on a successful draw.

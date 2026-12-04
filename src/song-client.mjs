@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {isDeepStrictEqual} from 'node:util';
 import {readdirSync,existsSync} from 'node:fs';
 import {open,mkdir,rename,rm,stat,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -13,13 +14,35 @@ import {analyzeSongMelody,validateSongLyrics,revisionLyricPlan} from './song-mel
 
 export const recoverableSongJob = record => record.jobId || (record.phase === 'plan' ? record.planJobId : null);
 
+// Shared by clients in this process. Each request has one queued async writer;
+// synchronous saves commit only fields changed since their inspected snapshot.
+const requestWriters=new Map();
+const snapshots=new WeakMap();
+function mergeChanges(current,before,after){
+ const out={...current};
+ for(const key of new Set([...Object.keys(before??{}),...Object.keys(after)])){
+  if(isDeepStrictEqual(before?.[key],after[key]))continue;
+  if(!(key in after)){delete out[key];continue;}
+  const value=after[key],old=before?.[key];
+  out[key]=value&&old&&typeof value==='object'&&typeof old==='object'&&!Array.isArray(value)&&!Array.isArray(old)
+   ?mergeChanges(current?.[key],old,value):structuredClone(value);
+ }
+ return out;
+}
 /** MusicHub only. Creating a song happens once; recovery never POSTs again. */
 export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000,downloadTimeoutMs=120000}={}){
- const settings=options.singing??{},directory=join(options.dataDir,'media/song-requests'),scope=ownerScope(options),flights=new Map();
+ const settings=options.singing??{},directory=join(options.dataDir,'media/song-requests'),scope=ownerScope(options);
  const file=id=>{assert.match(id,/^whalenest-song-[a-f0-9]{64}$/);return join(directory,id+'.json');};
  const scoreDetails=id=>{assert.match(id,/^whalenest-song-[a-f0-9]{64}$/);return join(options.dataDir,'media/song-score-data',id+'.json');};
- function inspect(id){const r=readState(file(id),null);if(r)assert.equal(r.scope,scope,'歌曲归属不符');return r;}
- const save=r=>{writeState(file(r.requestId),r);return r;};
+ function inspect(id){const r=readState(file(id),null);if(r){assert.equal(r.scope,scope,'歌曲归属不符');snapshots.set(r,structuredClone(r));}return r;}
+ const save=r=>{
+  const path=file(r.requestId),latest=readState(path,null);
+  if(latest)assert.equal(latest.scope,scope,'歌曲归属不符');
+  const merged=mergeChanges(latest,snapshots.get(r)??{},r);
+  writeState(path,merged);
+  for(const key of Object.keys(r))delete r[key];Object.assign(r,merged);
+  snapshots.set(r,structuredClone(r));return r;
+ };
  function audioPath(r,job){
   const legacy='/api/jobs/'+encodeURIComponent(r.jobId)+'/audio.flac';let path=legacy;
   if(typeof job.audio_url==='string'){
@@ -41,7 +64,11 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
   }
   return {response,origin:url.origin};
  }
- async function exclusive(id,fn){if(flights.has(id))return flights.get(id);const p=fn();flights.set(id,p);try{return await p;}finally{flights.delete(id);}}
+ async function exclusive(id,fn){
+  const key=directory+':'+id,previous=requestWriters.get(key)??Promise.resolve();
+  const task=previous.catch(()=>{}).then(fn);requestWriters.set(key,task);
+  try{return await task;}finally{if(requestWriters.get(key)===task)requestWriters.delete(key);}
+ }
  function parameters(args){
   for(const [name,max]of [['title',160],['lyrics',8000],['style',2000]])assert.ok(typeof args[name]==='string'&&args[name].trim()&&args[name].length<=max,'歌曲'+name+'为空或过长');
   const voice=args.voicePreset??'none';assert.ok(['none','hope'].includes(voice),'只支持平台现有none/hope声音选项');
@@ -176,7 +203,7 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
   try{writeState(scoreDetails(id),await analyzeSongMelody(contents,{python:settings.python}));}catch{ /* Timing is optional; do not invent note positions. */ }
   return contents;
  });}
- return {enabled:settings.enabled===true,create,poll,download,score,inspect,save,scoreDetails:id=>readState(scoreDetails(id),null),
+ return {enabled:settings.enabled===true,create,poll,download,score,inspect,save,withRequest:exclusive,scoreDetails:id=>readState(scoreDetails(id),null),
   list:()=>existsSync(directory)?readdirSync(directory).filter(n=>/^whalenest-song-[a-f0-9]{64}\.json$/.test(n))
    .map(n=>inspect(n.slice(0,-5))).filter(Boolean).sort((a,b)=>(b.createdAt??'').localeCompare(a.createdAt??'')):[],
  };

@@ -9,7 +9,7 @@ import {createSongClient} from './song-client.mjs';
 import {readBoundClawChatAgentId} from './clawchat-state.mjs';
 import {resolveDeliveryTarget} from './routing.mjs';
 import {readState} from './state.mjs';
-import {createSongStudio,isArchivedSong,shareId,songAudience,songIdPattern,songProject,songVersion} from './song-studio.mjs';
+import {archivedSong,createSongStudio,isArchivedSong,shareId,songAudience,songIdPattern,songProject,songVersion} from './song-studio.mjs';
 import {createSongAlignment} from './song-alignment.mjs';
 import nativeTags from '../vendor/platform-liveware/songsmith/tags.json' with {type:'json'};
 
@@ -73,7 +73,7 @@ function songsmithData(records, dataDir, mode, {agentId, studio, viewer, owner, 
   const cover = id => state.covers[id] ? '/cover/'+id+'?v='+state.covers[id] : undefined;
   const projects = new Map(), shared = [];
   const songs = records.filter(song=>song && songIdPattern.test(song.requestId) &&
-    (mode === 'demo' || !state.archived[song.requestId]));
+    (mode === 'demo' || !archivedSong(state,song)));
   const roots = new Map(records.filter(Boolean).map(song=>[song.requestId,song]));
   const busy = [];
   for (const song of songs) {
@@ -177,7 +177,7 @@ export async function startSongPlayback(options, {client = createSongClient(opti
   const {dataDir} = options;
   const audience = songAudience(options);
   audience.delete(owner.sender);
-  const studio = createSongStudio(dataDir,()=>client.list().filter(song=>savedSong(song,dataDir)),{python:options.singing?.python});
+  const studio = createSongStudio(dataDir,()=>client.list(),{python:options.singing?.python});
   const token = randomBytes(24).toString('hex');
 
   async function libraryData(demo, mode, viewer) {
@@ -206,7 +206,7 @@ export async function startSongPlayback(options, {client = createSongClient(opti
 
   function administration() {
     const state = studio.read();
-    const records = client.list().filter(record=>savedSong(record,dataDir) && !state.archived[record.requestId]);
+    const records = client.list().filter(record=>savedSong(record,dataDir) && !archivedSong(state,record));
     const now = Date.now(), dayMs = 24 * 60 * 60 * 1000;
     const recent = new Map();
     for (const record of records) {
@@ -263,7 +263,7 @@ export async function startSongPlayback(options, {client = createSongClient(opti
       if (mode==='owner' && path==='/api/refine') {
         const match = /^\/song\/(whalenest-song-[a-f0-9]{64})\/stream$/.exec(query.get('audio')??'');
         const song = match && client.inspect(match[1]);
-        if (savedSong(song,dataDir) && !studio.read().archived[song.requestId]
+        if (savedSong(song,dataDir) && !archivedSong(studio.read(),song)
             && alignment.start(song,lyricsData(song.parameters?.lyrics)?.sections)) result = {data:true};
       } else result = await studio.mutate(path,query,viewer,mode==='owner');
       if (!result) { res.writeHead(400,{'Content-Type':'application/json'}).end('{"ok":false}'); return; }
@@ -308,10 +308,10 @@ export async function startSongPlayback(options, {client = createSongClient(opti
     if (demo && match?.[1] !== demo) { res.writeHead(404).end(); return; }
     const record = match && client.inspect(match[1]);
     const state = demo ? null : studio.read();
-    if (mode==='owner' && record && !match[2] && !state?.archived[record.requestId] && busySong(record)) {
+    if (mode==='owner' && record && !match[2] && (!state||!archivedSong(state,record)) && busySong(record)) {
       renderPage(await libraryData(demo,mode,viewer),'#/p/'+songProject(record)+'/v'+songVersion(record),res,respond); return;
     }
-    if (!savedSong(record,dataDir) || demo && !record.selftest || state?.archived[record.requestId] ||
+    if (!savedSong(record,dataDir) || demo && !record.selftest || state&&archivedSong(state,record) ||
         mode === 'guest' && !state.shares[record.requestId]) {
       res.writeHead(404).end(); return;
     }

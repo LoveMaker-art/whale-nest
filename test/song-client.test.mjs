@@ -94,12 +94,12 @@ test('independent readers cache one score without racing temporary files or rewr
  const record=f.client.inspect(id);record.state='saved';record.delivery={state:'confirmed',messageId:'original-ack'};f.client.save(record);
  const before=await readFile(join(f.options.dataDir,'media/song-requests',id+'.json'),'utf8');
  const score='X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=96\nV: Vocal clef=treble name="Vocal Melody" snm="Vocal"\nV: Ins clef=treble name="Ins Melody" snm="Inst."\nK:C\n% verse\nV: Vocal\nC4E4G4c4|\nV: Ins\nZ|\n';
- let reads=0,release;const together=new Promise(resolve=>release=resolve);
- const fetchImpl=async(url,request)=>{assert.equal(request.method,'GET');assert.ok(url.endsWith('/score.abc'));if(++reads===2)release();await together;return new Response(score);};
+ let reads=0;
+ const fetchImpl=async(url,request)=>{assert.equal(request.method,'GET');assert.ok(url.endsWith('/score.abc'));reads++;return new Response(score);};
  const one=createSongClient(f.options,{fetchImpl}),two=createSongClient(f.options,{fetchImpl});
  assert.deepEqual(await Promise.all([one.score(id),two.score(id)]),[score,score]);
  assert.equal(await readFile(join(f.options.dataDir,'media/song-requests',id+'.json'),'utf8'),before);
- assert.equal(one.scoreDetails(id).notes,4);
+ assert.equal(one.scoreDetails(id).notes,4);assert.equal(reads,1);
 });
 
 test('legacy accepted parameters remain recoverable without applying new draft rules or creating a second job',async t=>{
@@ -113,4 +113,26 @@ test('legacy accepted parameters remain recoverable without applying new draft r
  const same=await reopened.create(old.parameters,{requestId:id,route,material:old.composition});
  assert.equal(same.jobId,old.jobId);assert.equal(f.requests.length,1);
  assert.equal(await readFile(join(f.options.dataDir,'media/song-requests',id+'.json'),'utf8'),before);
+});
+
+test('a delayed poll preserves tags and confirmed delivery written from another snapshot',async t=>{
+ const f=await fixture(t);await f.client.create(parameters,{requestId:id,route});
+ let release,entered;const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ const polling=createSongClient(f.options,{fetchImpl:async()=>{entered();await gate;return Response.json({status:'running'});}});
+ const pending=polling.poll(id);await started;
+ const latest=f.client.inspect(id);latest.tags=['主人确认'];latest.delivery={state:'confirmed',messageId:'ack'};f.client.save(latest);
+ release();await pending;
+ assert.deepEqual(f.client.inspect(id).tags,['主人确认']);assert.equal(f.client.inspect(id).delivery.messageId,'ack');
+});
+
+test('download completion preserves independently confirmed exports and tags',async t=>{
+ const f=await fixture(t);await f.client.create(parameters,{requestId:id,route});await f.client.poll(id);
+ let release,entered;const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ const downloading=createSongClient(f.options,{fetchImpl:async url=>{
+  if(url.endsWith('/audio.flac')){entered();await gate;return new Response(audio);}
+  return Response.json({status:'succeeded'});
+ }});
+ const pending=downloading.download(id);await started;
+ const latest=f.client.inspect(id);latest.tags=['保留'];latest.exports={lyrics:{state:'confirmed',messageId:'export-ack'}};f.client.save(latest);
+ release();const saved=await pending;assert.equal(saved.state,'saved');assert.deepEqual(saved.tags,['保留']);assert.equal(saved.exports.lyrics.messageId,'export-ack');
 });

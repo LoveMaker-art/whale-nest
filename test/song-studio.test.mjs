@@ -198,3 +198,17 @@ test('Optional alignment stores real timing anchors only after the owner starts 
   const reopen = createSongAlignment(f.options);
   assert.deepEqual(reopen.view(score,sections).align[0].lineT,[1.2,6.8]);
 });
+
+test('deleting a project hides its running version after completion and keeps disk assets',async t=>{
+ const f=await fixture(t);const root=await savedRecord(f,id('a'));
+ const pending={...root,requestId:id('b'),projectId:root.requestId,version:2,state:'running'};f.client.save(pending);
+ const server=await startSongPlayback(f.options,{client:f.client});t.after(()=>server.close());
+ const base='http://127.0.0.1:'+server.port,headers={'x-clawchat-user-id':owner};
+ let data=await (await fetch(base+'/api/data',{headers})).json();
+ const query=new URLSearchParams({token:data.actionToken,op:'project',project:root.requestId});
+ const deleted=await fetch(base+'/api/delete?'+query,{headers,method:'POST'});assert.equal(deleted.status,200);
+ await savedRecord(f,pending.requestId,{projectId:root.requestId,version:2});
+ data=await (await fetch(base+'/api/data',{headers})).json();assert.equal(data.projects.length,0);assert.equal(data.busy.length,0);
+ assert.equal((await fetch(base+'/song/'+pending.requestId,{headers})).status,404);
+ assert.ok(await readFile(f.client.inspect(pending.requestId).artifact.path));
+});

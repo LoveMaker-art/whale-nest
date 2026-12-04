@@ -32,6 +32,24 @@ export function validMelody(abc) {
 
 /** Resolve only references in the authenticated user's own chat turn. */
 export async function songRequestMaterial(dataDir, client, text, inspection={}) {
+  const taggedMelody=/〔旋律:((?:hum|draw)-[a-f0-9]{32})(?::(whole|graft))?〕/.exec(text);
+  const taggedVersion=/〔版本:(whalenest-song-[a-f0-9]{64}):(keep|change)〕/.exec(text);
+  if(inspection.melodyMode!==undefined)assert.ok(['graft','whole'].includes(inspection.melodyMode),'无效旋律模式');
+  assert.ok(!inspection.melodyMode||inspection.melodyId||taggedMelody,'melodyMode需要旋律编号');
+  assert.ok(inspection.preserveMelody===undefined||inspection.sourceOperationId||taggedVersion,'preserveMelody需要原版本编号');
+  assert.ok(!(inspection.melodyId&&inspection.sourceOperationId),'一次只能引用一份素材');
+  if(inspection.melodyId!==undefined){
+    assert.match(inspection.melodyId,melodyPattern);
+    assert.ok(!taggedVersion,'不能用旋律覆盖原版本');
+    if(taggedMelody)assert.ok(taggedMelody[1]===inspection.melodyId&&(!inspection.melodyMode||(taggedMelody[2]??'graft')===inspection.melodyMode),'旋律引用与参数不一致');
+    else text+='\n〔旋律:'+inspection.melodyId+':'+(inspection.melodyMode??'graft')+'〕';
+  }else if(taggedMelody&&inspection.melodyMode)assert.equal(taggedMelody[2]??'graft',inspection.melodyMode,'旋律模式不一致');
+  if(inspection.sourceOperationId!==undefined){
+    assert.match(inspection.sourceOperationId,songIdPattern);
+    assert.ok(!taggedMelody,'不能用原版本覆盖旋律');
+    if(taggedVersion)assert.ok(taggedVersion[1]===inspection.sourceOperationId&&(inspection.preserveMelody===undefined||taggedVersion[2]===(inspection.preserveMelody===false?'change':'keep')),'版本引用与参数不一致');
+    else text+='\n〔版本:'+inspection.sourceOperationId+':'+(inspection.preserveMelody===false?'change':'keep')+'〕';
+  }else if(taggedVersion&&inspection.preserveMelody!==undefined)assert.equal(taggedVersion[2],inspection.preserveMelody===false?'change':'keep','版本模式不一致');
   const melody = /〔旋律:((?:hum|draw)-[a-f0-9]{32})(?::(whole|graft))?〕/.exec(text);
   const melodyId = melody?.[1];
   const revision = /〔版本:(whalenest-song-[a-f0-9]{64}):(keep|change)〕/.exec(text);
@@ -61,7 +79,8 @@ export async function songRequestMaterial(dataDir, client, text, inspection={}) 
 const studioPath = dataDir => join(dataDir,'media/song-studio.json');
 const studioState = dataDir => readState(studioPath(dataDir),
   {archived:{},covers:{},shares:{},likes:{},comments:{}});
-const archived = (state, record) => !!state.archived[record.requestId];
+export const archivedSong = (state, record) => !!(state.archived[record.requestId] || state.archivedProjects?.[songProject(record)]);
+const archived=archivedSong;
 
 export function isArchivedSong(dataDir, record) {
   return archived(studioState(dataDir),record);
@@ -71,11 +90,11 @@ function coverRecord(dataDir, id, key) {
   return readState(join(dataDir,'media/song-covers',id+'-'+key+'.json'),null);
 }
 
-export function createSongStudio(dataDir, listSaved, inspection={}) {
+export function createSongStudio(dataDir, listRecords, inspection={}) {
   const staged = new Map();
   const read = () => studioState(dataDir);
   const lookup = (state, id) => songIdPattern.test(id ?? '') ?
-    listSaved().find(record=>record.requestId === id && !archived(state,record)) : undefined;
+    listRecords().find(record=>record.requestId === id && record.state==='saved' && !archived(state,record)) : undefined;
   const audioId = value => audioPattern.exec(value ?? '')?.[1];
 
   async function upload(path, key, query, commit) {
@@ -152,7 +171,7 @@ export function createSongStudio(dataDir, listSaved, inspection={}) {
       return {ok:true,id,kind,notes:details.notes,sections:details.sections,seconds:details.seconds};
     });
     if (path === '/api/cover' && owner && songIdPattern.test(project ?? '') &&
-        listSaved().some(record=>songProject(record) === project && !archived(state,record))) {
+        listRecords().some(record=>songProject(record) === project && !archived(state,record))) {
       return upload(path,project,query,bytes=>{
         const mime = sniffMedia(bytes);
         if (!['image/jpeg','image/png','image/webp'].includes(mime)) return null;
@@ -189,8 +208,9 @@ export function createSongStudio(dataDir, listSaved, inspection={}) {
       state.comments[entry[0]] = entry[1].filter(row=>row.id !== key);
     } else if (path === '/api/delete' && owner && ['take','project'].includes(op)) {
       const affected = op === 'take' ? (song ? [song] : []) :
-        listSaved().filter(record=>songProject(record) === project && !archived(state,record));
+        listRecords().filter(record=>songProject(record) === project && !archived(state,record));
       if (!affected.length) return null;
+      if(op==='project'){state.archivedProjects??={};state.archivedProjects[project]=Date.now();}
       for (const record of affected) {
         state.archived[record.requestId] = Date.now();
         delete state.shares[record.requestId];

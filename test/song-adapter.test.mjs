@@ -4,6 +4,7 @@ import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createSongAdapter} from '../src/song-adapter.mjs';
+import {createSongStudio} from '../src/song-studio.mjs';
 import {createSongClient} from '../src/song-client.mjs';
 import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 
@@ -42,9 +43,9 @@ test('one song is submitted per real user turn, saved before original-route deli
  const record=f.client.inspect(first.operationId);record.error='old download timeout';f.client.save(record);
  const status=await restarted.managementTool(cc,'cc-session').execute({action:'status',operationId:first.operationId},actor('status','查询歌曲状态'));assert.equal(status.message,undefined,'An old download error must not hide a confirmed song');
 });
-test('ordinary chat, design discussion, negative requests, scheduled tasks and unlinked owners cannot generate songs',async t=>{
+test('scheduled tasks and unlinked owners cannot generate songs',async t=>{
  const f=await fixture(t);
- for(const [i,text,source]of [['chat','今天聊聊天'],['design','先按照这个逻辑开发唱歌'],['no','不要现在唱歌'],['schedule','请唱一首歌',{kind:'schedule'}],['qq-task','请唱一首歌',{kind:'aurabot',taskId:'automatic',speaker:{role:'owner',chat:'private'}}]])
+ for(const [i,text,source]of [['schedule','请唱一首歌',{kind:'schedule'}],['qq-task','请唱一首歌',{kind:'aurabot',taskId:'automatic',speaker:{role:'owner',chat:'private'}}]])
   assert.equal((await f.tool().execute(args,actor(i,text,{source}))).ok,false,i);
  assert.equal((await f.adapter.managementTool({...cc,sender:'stranger'},'cc-session').execute({action:'list'},actor('stranger','查看歌曲'))).ok,false);
  assert.equal(f.counts.posts,0);
@@ -52,25 +53,6 @@ test('ordinary chat, design discussion, negative requests, scheduled tasks and u
 test('parallel different requests are serialized before any paid call',async t=>{
  const f=await fixture(t),results=await Promise.all([f.tool().execute(args,actor('one','请唱一首歌')),f.tool().execute(args,actor('two','请唱一首歌'))]);
  assert.equal(results.filter(r=>r.ok).length,1);assert.equal(f.counts.posts,1);
-});
-test('a write-song command with a brief creates one song and a bare command only asks for a brief',async t=>{
- const f=await fixture(t);
- assert.equal((await f.tool().execute(args,actor('brief-missing','写歌'))).ok,false);
- assert.equal((await f.tool().execute(args,actor('lyrics-only','写歌：只写歌词，主题是晚安'))).ok,false);
- const request=actor('brief','写歌：海边的夏夜，轻一点');
- assert.ok((await f.tool().execute(args,request)).ok);
- assert.ok((await f.tool().execute(args,request)).ok);
- assert.equal(f.counts.posts,1);
-});
-test('a topic answer continues only the previous explicit write-song request',async t=>{
- const f=await fixture(t),previous=[
-  {type:'user/message',data:{message:{id:'previous-user',source:{kind:'user'},content:[{type:'text',text:'我想写歌'}]}}},
-  {type:'assistant/message',data:{message:{content:[{type:'text',text:'想写什么主题？'}]}}},
- ];
- assert.equal((await f.tool().execute(args,actor('unprompted','海边的夏夜'))).ok,false);
- assert.equal((await f.tool().execute(args,actor('cancel','算了，换个话题',{previous}))).ok,false);
- assert.ok((await f.tool().execute(args,actor('answer','海边的夏夜',{previous}))).ok);
- assert.equal(f.counts.posts,1);
 });
 test('manual recovery saves without auto-sending, then an explicit resend uses the existing song',async t=>{
  const f=await fixture(t),first=await f.tool().execute(args,actor('song','请写一首晚安歌'));
@@ -118,4 +100,46 @@ test('async failures queue one stable original-route notice and hold repeated do
  await restarted.advance(first.operationId);assert.equal(notices.size,1);assert.equal([...notices.values()][0].route.conversation,'dm');assert.equal(f.client.inspect(first.operationId).pollingHeld,true);
  await restarted.tick();assert.equal(notices.size,1);f.client.poll=poll;
  await restarted.managementTool(cc,'cc-session').execute({action:'recover',operationId:first.operationId},actor('recover','恢复已有歌曲'));assert.equal(f.client.inspect(first.operationId).state,'saved');assert.equal(f.counts.posts,1);assert.equal(f.counts.sends,0);
+});
+
+test('model-selected singing accepts a confirmation after lyrics without sentence keyword gates',async t=>{
+ for(const text of ['唱吧','好呀']){
+  const f=await fixture(t);
+  const result=await f.tool().execute(args,actor('confirmation',text));
+  assert.equal(result.state,'queued');assert.equal(f.counts.posts,1);
+ }
+});
+
+test('concurrent QQ sends in one turn retain one confirmed receipt',async t=>{
+ const f=await fixture(t),first=await f.tool().execute(args,actor('song','唱吧'));await f.adapter.advance(first.operationId);
+ const tool=f.adapter.managementTool(qq,'qq-session'),input={action:'send',operationId:first.operationId};
+ const results=await Promise.all([tool.execute(input,actor('same','好呀',{channel:'qq'})),tool.execute(input,actor('same','好呀',{channel:'qq'}))]);
+ assert.equal(f.counts.qqSends,1);assert.ok(results.every(r=>r.state==='confirmed'));assert.equal(f.client.inspect(first.operationId).delivery.messageId,'qq-ack');
+});
+
+test('tick and status/list reconcile saved uncertain ClawChat receipts without resending',async t=>{
+ for(const action of ['tick','status','list']){
+  const f=await fixture(t,{uncertain:true}),notices=[];await f.adapter.close();
+  f.options.singing.playback={enabled:true};await writeFile(join(f.root,'song-liveware.json'),JSON.stringify({binding:cc.account,owner:cc.sender,url:'https://app-test.apps.clawling.io/'}));
+  const adapter=createSongAdapter(f.options,{...f.deps,queueNotice:n=>notices.push(n)});t.after(()=>adapter.close());adapter.module().setup(f.api);
+  const first=await adapter.create(args,{sessionId:'cc-session'},actor('song','唱吧'));await adapter.advance(first.operationId);
+  const held=f.client.inspect(first.operationId);held.pollingHeld=true;held.delivery.operationRequestId='song-resend:previous';f.client.save(held);
+  f.deps.senderFor=()=>({check:async()=>({state:'confirmed',messageId:'late-ack'})});
+  // The injected transport changes its remote receipt after the initial send.
+  await adapter.close();const resumed=createSongAdapter(f.options,{...f.deps,queueNotice:n=>notices.push(n)});t.after(()=>resumed.close());resumed.module().setup(f.api);
+  if(action==='tick')await resumed.tick();else await Promise.all([1,2].map(()=>resumed.managementTool(cc,'cc-session').execute({action,operationId:first.operationId},actor('query','状态'))));
+  assert.equal(f.client.inspect(first.operationId).delivery.state,'confirmed');assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,1);
+  assert.equal(notices.filter(n=>n.replyNotice.kind==='song:playback').length,1);
+ }
+});
+
+test('an archived running project finishes on disk without automatic delivery',async t=>{
+ const f=await fixture(t),first=await f.tool().execute(args,actor('song','唱吧'));
+ const studio=createSongStudio(f.root,()=>f.client.list());
+ assert.ok(await studio.mutate('/api/delete',new URLSearchParams({op:'project',project:first.operationId}),'owner',true));
+ await f.adapter.advance(first.operationId);
+ const saved=f.client.inspect(first.operationId);assert.equal(saved.state,'saved');assert.ok(await readFile(saved.artifact.path));
+ assert.equal(f.counts.sends,0);assert.equal(f.counts.notes,0);
+ const result=await f.adapter.managementTool(cc,'cc-session').execute({action:'list'},actor('list','查看'));
+ assert.deepEqual(result.items,[]);
 });

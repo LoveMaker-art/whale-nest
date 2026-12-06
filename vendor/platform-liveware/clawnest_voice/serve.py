@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import errno
 import base64
+import gzip
 import hashlib
 import json
 import logging
@@ -298,8 +299,25 @@ class Server:
         if self.default_avatar is not None:
             digest.update(b'default-avatar.png\0' + self.default_avatar)
         self.build_id = digest.hexdigest()[:12]
+        self.assets['app.js'] = b'\n;\n'.join(self.assets[name] for name in
+            ('i18n.js', 'voice.js', 'diagnostic.js', 'recorder.js', 'page.js'))
+        legacy_scripts = (
+            b'<script src="i18n.js?v=__VOICE_BUILD_ID__" defer></script>'
+            b'<script src="voice.js?v=__VOICE_BUILD_ID__" defer></script>'
+            b'<script src="diagnostic.js?v=__VOICE_BUILD_ID__" defer></script>'
+            b'<script src="recorder.js?v=__VOICE_BUILD_ID__" defer></script>'
+            b'<script src="page.js?v=__VOICE_BUILD_ID__" defer></script>'
+        )
+        self.assets['page.html'] = self.assets['page.html'].replace(
+            legacy_scripts, b'<script src="app.js?v=__VOICE_BUILD_ID__" defer></script>')
         for name in ('page.html', 'classic.html'):
             self.assets[name] = self.assets[name].replace(b'__VOICE_BUILD_ID__', self.build_id.encode())
+        self.etags = {name: '"' + hashlib.sha256(body).hexdigest() + '"'
+            for name, body in self.assets.items() if name.endswith(('.js', '.css'))}
+        self.gzip_assets = {name: gzip.compress(body, compresslevel=6)
+            for name, body in self.assets.items() if name.endswith(('.js', '.css'))}
+        self.default_avatar_etag = ('"' + hashlib.sha256(self.default_avatar).hexdigest() + '"'
+            if self.default_avatar is not None else None)
 
     async def start(self, port=None):
         preferred = self.config.port if port is None else port
@@ -331,10 +349,12 @@ class Server:
         for writer in list(self.clients):
             writer.close()
 
-    async def response(self, writer, status, body, content_type='application/json', cache_control='no-store', etag=None):
+    async def response(self, writer, status, body, content_type='application/json', cache_control='no-store', etag=None, content_encoding=None, vary=None):
         reasons = {200: 'OK', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 429: 'Too Many Requests', 500: 'Internal Server Error', 503: 'Service Unavailable'}
         writer.write((f'HTTP/1.1 {status} {reasons.get(status, "Error")}\r\n'
             f'Content-Type: {content_type}\r\n'
+            + (f'Content-Encoding: {content_encoding}\r\n' if content_encoding and status != 304 else '')
+            + (f'Vary: {vary}\r\n' if vary else '')
             + (f'Content-Length: {len(body)}\r\n' if status != 304 else '')
             + f'Cache-Control: {cache_control}\r\n'
             + (f'ETag: {etag}\r\n' if etag else '') + 'X-Content-Type-Options: nosniff\r\n'
@@ -495,9 +515,11 @@ class Server:
                 return
             if headers.get('x-clawchat-user-id') != self.manager.owner:
                 raise VoiceError('forbidden', 403)
-            if method == 'GET' and path in ('/', '/page.html', '/app.html', '/voice.js', '/i18n.js', '/page.js', '/diagnostic.js', '/recorder.js', '/page.css', '/classic', '/classic.html', '/classic-page.js'):
+            if method == 'GET' and path in ('/', '/page.html', '/app.html', '/app.js', '/voice.js', '/i18n.js', '/page.js', '/diagnostic.js', '/recorder.js', '/page.css', '/classic', '/classic.html', '/classic-page.js'):
                 filename = 'classic.html' if path in ('/classic', '/classic.html') else path[1:] if path.endswith(('.js', '.css')) else 'page.html'
                 kind = 'application/javascript; charset=utf-8' if filename.endswith('.js') else 'text/css; charset=utf-8' if filename.endswith('.css') else 'text/html; charset=utf-8'
+                query = parse_qs(urlsplit(target).query)
+                accepts_gzip = 'gzip' in headers.get('accept-encoding', '').lower()
                 body = self.assets[filename]
                 if filename == 'page.html':
                     visit_id = str(uuid.uuid4())
@@ -506,11 +528,22 @@ class Server:
                         self.telemetry.server('page_requested', visit_id=visit_id)
                     if hasattr(self.manager, 'prewarm'):
                         self.manager.prewarm()
-                etag = '"' + hashlib.sha256(body).hexdigest() + '"' if filename.endswith(('.js', '.css')) else None
+                etag = self.etags.get(filename)
                 cached = etag and any(tag.strip() in (etag, 'W/' + etag, '*')
                     for tag in headers.get('if-none-match', '').split(','))
-                await self.response(writer, 304 if cached else 200, b'' if cached else body, kind,
-                    cache_control='no-cache' if etag else 'no-store', etag=etag)
+                versioned = etag is not None and query.get('v', [''])[0] == self.build_id
+                cache_control = 'private, max-age=31536000, immutable' if versioned else ('no-cache' if etag else 'no-store')
+                if cached:
+                    await self.response(writer, 304, b'', kind, cache_control=cache_control, etag=etag, vary='Accept-Encoding')
+                    return
+                if accepts_gzip:
+                    gz_body = self.gzip_assets.get(filename)
+                    if gz_body is None:
+                        gz_body = gzip.compress(body, compresslevel=6)
+                    await self.response(writer, 200, gz_body, kind, cache_control=cache_control, etag=etag,
+                        content_encoding='gzip', vary='Accept-Encoding')
+                    return
+                await self.response(writer, 200, body, kind, cache_control=cache_control, etag=etag, vary='Accept-Encoding')
                 return
             user = headers.get('x-clawchat-user-id', '').strip() or self.fake_user
             if not user or len(user) > 128 or not all(c.isalnum() or c in '_-' for c in user):
@@ -526,7 +559,13 @@ class Server:
                 await self.response(writer, 200, json.dumps(await self.manager.profile()).encode())
                 return
             if method == 'GET' and path == '/default-avatar.png' and self.default_avatar is not None:
-                await self.response(writer, 200, self.default_avatar, 'image/png')
+                query = parse_qs(urlsplit(target).query)
+                etag = self.default_avatar_etag
+                cached = etag and any(tag.strip() in (etag, 'W/' + etag, '*')
+                    for tag in headers.get('if-none-match', '').split(','))
+                cache_control = 'private, max-age=31536000, immutable' if query.get('v', [''])[0] == self.build_id else 'no-cache'
+                await self.response(writer, 304 if cached else 200, b'' if cached else self.default_avatar, 'image/png',
+                    cache_control=cache_control, etag=etag)
                 return
             if method == 'GET' and path == '/startup-status':
                 query = parse_qs(urlsplit(target).query)

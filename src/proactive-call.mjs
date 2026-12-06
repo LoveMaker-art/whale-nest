@@ -70,20 +70,9 @@ export function parseCallInviteReply(text) {
 
 export function formatCallInviteMessage(cleanText, callUrl) {
   const body = String(cleanText ?? '').trim();
-  const hasCallCue = /^📞/.test(body);
-  const decorated = hasCallCue ? body : `📞 想和你通个电话\n${body}`;
-  if (!callUrl) return decorated;
-  if (decorated.includes(callUrl)) return decorated;
-  return `${decorated}\n${callUrl}`;
-}
-
-export function voiceClipTextForInvite(cleanText) {
-  return String(cleanText ?? '')
-    .replace(/^📞\s*想和你通个电话\s*/,'')
-    .replace(urlPattern,'')
-    .replace(/\s+/g,' ')
-    .trim()
-    .slice(0,120);
+  if (!callUrl) return body;
+  if (body.includes(callUrl)) return body;
+  return `${body}\n${callUrl}`;
 }
 
 export function canInviteCall(options, {now = Date.now(), route = options.clawchat?.route} = {}) {

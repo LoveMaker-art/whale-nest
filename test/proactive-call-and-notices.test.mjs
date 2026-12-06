@@ -22,7 +22,6 @@ import {
   recordNormalContact,
   registerCallInvite,
   supersedeCallInviteByText,
-  voiceClipTextForInvite,
 } from '../src/proactive-call.mjs';
 import {listLivewareNotices,recordLivewareNotice} from '../src/liveware-notices.mjs';
 import {connectPlatformVoice} from './platform-voice-client.mjs';
@@ -58,9 +57,8 @@ test('proactive call store: natural marker parsing without keyword filtering, da
   assert.equal(bare.memo,'');
 
   const dm = formatCallInviteMessage(warm.cleanText,'https://app-calltest.apps.clawling.io/');
-  assert.ok(dm.startsWith('📞 想和你通个电话\n'));
-  assert.ok(dm.endsWith('\nhttps://app-calltest.apps.clawling.io/'));
-  assert.equal(voiceClipTextForInvite(dm),warm.cleanText);
+  assert.equal(dm,`${warm.cleanText}\nhttps://app-calltest.apps.clawling.io/`);
+  assert.equal(dm.includes('📞'),false,'Call invite message must stay natural prose without robotic prefix');
 
   const t0 = Date.parse('2026-12-06T08:00:00Z'); // 16:00 Asia/Shanghai
   assert.equal(canInviteCall(options,{now:t0,route}),true);

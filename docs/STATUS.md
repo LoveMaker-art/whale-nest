@@ -32,10 +32,10 @@ WebSocket代理兼容修复先按用户授权在41180启用源码`ba77547`（当
 
 | 渠道／对象 | 版本及实际确认层级 | 来源与时间 |
 | --- | --- | --- |
-| 本地源码 | package版本1.2.4；本地main已包含规划及Stage 1–5未发布修复，合并提交`f28a9ed`；版本号不证明镜像已包含修复 | [package.json](../package.json)、Git祖先链，12月3日 |
+| 本地源码 | package版本1.2.4；本地main已包含12月3日陪伴体验修复（`f28a9ed`）、12月4日唱歌后端优化（`4f2f78b`）及12月6日一期通话优化（`e75c53b`）；版本号不证明镜像已包含这些未发布修复 | [package.json](../package.json)、Git祖先链，12月6日 |
 | GitHub发行 | 最新正式版1.2.3；本轮仅查询，未创建发行 | [官方最新发行页](https://github.com/LoveMaker-art/whale-nest/releases/latest)指向[v1.2.3](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.2.3)，12月3日重新核对 |
 | ClawNest镜像／商品 | 最近确认镜像1.2.4已published，原商品审核submitted；兼容字段null，无share_url。本轮未重新查询，不能断言当前审核结果 | [12月2日平台检查](tasks/clawnest-1.2.4.md#新实例39269首次自动开场验收)；本轮CLI版本检查及历史响应归档在任务私有证据 |
-| 源实例 | 用户指定 SSH 44982（原 41180 源实例）；当前启用 1.2.4 一期通话优化源码候选 `e75c53b`（`manifestSha256: ea64354b95ea…`，含拨打重试/阶段5修复/桥RPC瘦身/「记录」合一），安装登记仍 1.2.3／代际 113；原配对、人格、模型、音色及 first-binding 记录保持，两个 Liveware 健康 | 本节 12 月 6 日实测；与[12 月 3 日源码实测](tasks/companion-experience-fixes.md#41180源码部署与机器实测2026-12-03)及[12 月 2 日安装包记录](tasks/default-voice-41180.md)分开 |
+| 源实例 | 用户指定 SSH 44982（原 41180 源实例）；当前启用 1.2.4 源码候选 `call-phase1-20261206T030827Z-ea64354b95ea`（`manifestSha256: ea64354b95ea…`，同时包含 `4f2f78b` 唱歌后端优化与 `e75c53b` 一期通话优化），安装登记仍 1.2.3／代际 113；原配对、人格、模型、音色及 first-binding 记录保持，两个 Liveware 健康 | 本节 12 月 6 日实测（通话优化与唱歌无付费验收均已通过）；与[12 月 3 日源码实测](tasks/companion-experience-fixes.md#41180源码部署与机器实测2026-12-03)及[12 月 2 日安装包记录](tasks/default-voice-41180.md)分开 |
 | 用户克隆 | 最近核验15028为1.2.3／代际1、39269为1.2.4／代际2；后者自动首条已送达，但称呼及邀约仍是本轮R5修复前行为 | [1.2.3克隆检查](tasks/clawnest-1.2.3.md#首个克隆实例只读检查)、[1.2.4首启检查](tasks/clawnest-1.2.4.md#新实例39269首次自动开场验收)，12月2日；本轮未连接 |
 | 固定库／运行底座 | 随包Runtime库固定0.2.26，仓库DSH依赖0.2.2-rc.1；最近实例运行记录为原版官方Core 0.2.27／DSH 0.2.2-rc.5 | [固定来源](../integration/clawchat/SOURCE.json)、[依赖](../package.json)与上述实机历史分开，不改写来源版本 |
 

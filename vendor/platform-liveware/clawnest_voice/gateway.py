@@ -286,10 +286,11 @@ class Session:
         self.last_status = now
         unused_today = max(0, min(self.paid_until, (int(now // 86400) + 1) * 86400) - now)
         remaining = None if self.owner else self.manager.quota.remaining(self.user, now) + unused_today
+        effective_idle = self.config.muted_idle_seconds if self.user_muted else self.config.idle_seconds
         await self.emit({'type': 'session', 'state': state, 'session_id': self.id,
             'role': 'owner' if self.owner else 'friend_candidate',
             'elapsed_seconds': max(0, now - self.started), 'session_limit_seconds': self.limit,
-            'daily_remaining_seconds': remaining, 'idle_remaining_seconds': max(0, self.config.idle_seconds - self.idle_elapsed(now)),
+            'daily_remaining_seconds': remaining, 'idle_remaining_seconds': max(0, effective_idle - self.idle_elapsed(now)),
             'vad': self.config.vad, 'max_utterance_seconds': self.config.max_utterance_seconds,
             'input_sample_rate': self.config.input_sample_rate,
             'playback_prebuffer_ms': self.config.playback_prebuffer_ms,
@@ -300,8 +301,12 @@ class Session:
             'background_pause_seconds': self.config.background_pause_seconds})
 
     async def error(self, error, turn=None):
-        await self.emit({'type': 'error', 'code': error.code, 'status': error.status,
-            'message': error.message, 'client_turn_id': turn.client_id if turn else None})
+        payload = {'type': 'error', 'code': error.code, 'status': error.status,
+            'message': error.message, 'client_turn_id': turn.client_id if turn else None}
+        if turn and getattr(turn, 'proactive', False):
+            payload['proactive'] = True
+            payload['kind'] = getattr(turn, 'kind', 'proactive')
+        await self.emit(payload)
         audit(error.code, self.id, turn.id if turn else '')
 
     def active(self, turn):
@@ -349,8 +354,13 @@ class Session:
         if kind == 'mic_mute':
             was_muted = self.user_muted
             self.user_muted = bool(data.get('muted'))
-            if was_muted and not self.user_muted:
-                now = self.manager.clock()
+            now = self.manager.clock()
+            if self.user_muted:
+                self.last_speech = now
+                if self.turn and getattr(self.turn, 'auto_hangup', False) and not self.turn.finalized:
+                    self.turn.interrupted_by_user = True
+            elif was_muted:
+                self.silence_nudges = 0
                 self.silence_anchor = now
                 self.last_speech = now
             return
@@ -367,10 +377,14 @@ class Session:
             encoding, rate = data.get('encoding', 'pcm_s16le'), data.get('sample_rate', self.config.input_sample_rate)
             if encoding not in ('pcm_s16le', 'webm_opus') or type(rate) is not int or rate != self.config.input_sample_rate:
                 raise VoiceError('unsupported_audio', 400)
-            if self.turn and not self.turn.finalized and not self.turn.stopped and client_id != self.turn.client_id and data.get('candidate') is not True:
-                raise VoiceError('turn_busy', 409)
+            candidate = data.get('candidate') is True
+            if self.turn and not self.turn.finalized and not self.turn.stopped and client_id != self.turn.client_id and not candidate:
+                if getattr(self.turn, 'proactive', False):
+                    candidate = True
+                else:
+                    raise VoiceError('turn_busy', 409)
             self.upload = dict(id=client_id, encoding=encoding, rate=rate, audio=bytearray(), frames=0,
-                started=self.manager.clock(), candidate=data.get('candidate') is True,
+                started=self.manager.clock(), candidate=candidate,
                 mode=data.get('upload_mode', 'batch'))
             upload = self.upload
             if (self.config.stt_mode == 'stream' and not self.stt_stream_disabled
@@ -669,12 +683,26 @@ class Session:
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            await self.fail(turn, VoiceError('turn_timeout', 504))
+            if turn.auto_hangup:
+                turn.stopped = True
+                turn.credit.set()
+                audit('turn_timeout', self.id, turn.id, proactive=True, kind=turn.kind)
+            else:
+                await self.fail(turn, VoiceError('turn_timeout', 504))
         except VoiceError as exc:
-            await self.fail(turn, exc)
+            if turn.auto_hangup:
+                turn.stopped = True
+                turn.credit.set()
+                audit(exc.code, self.id, turn.id, proactive=True, kind=turn.kind)
+            else:
+                await self.fail(turn, exc)
         except Exception as exc:
             audit('turn_exception', self.id, turn.id, exception=type(exc).__name__)
-            await self.fail(turn, VoiceError('gateway_error', 502))
+            if turn.auto_hangup:
+                turn.stopped = True
+                turn.credit.set()
+            else:
+                await self.fail(turn, VoiceError('gateway_error', 502))
         finally:
             if turn.stt_stream:
                 await turn.stt_stream.close()
@@ -749,12 +777,26 @@ class Session:
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            await self.fail(turn, VoiceError('turn_timeout', 504))
+            if turn.auto_hangup:
+                turn.stopped = True
+                turn.credit.set()
+                audit('turn_timeout', self.id, turn.id, proactive=True, kind=turn.kind)
+            else:
+                await self.fail(turn, VoiceError('turn_timeout', 504))
         except VoiceError as exc:
-            await self.fail(turn, exc)
+            if turn.auto_hangup:
+                turn.stopped = True
+                turn.credit.set()
+                audit(exc.code, self.id, turn.id, proactive=True, kind=turn.kind)
+            else:
+                await self.fail(turn, exc)
         except Exception as exc:
             audit('turn_exception', self.id, turn.id, exception=type(exc).__name__)
-            await self.fail(turn, VoiceError('gateway_error', 502))
+            if turn.auto_hangup:
+                turn.stopped = True
+                turn.credit.set()
+            else:
+                await self.fail(turn, VoiceError('gateway_error', 502))
         finally:
             for task in (producer, consumer):
                 if task and not task.done() and not task.cancelling():

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {callStateFile} from '../src/call-state.mjs';
+import {writeState} from '../src/state.mjs';
 import {createCompanionPolicy,budgetedStream,localClock} from '../src/companion-policy.mjs';
 
 async function fixture(t,limit=2){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-policy-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));let at=Date.parse('2026-11-14T01:00:00Z');
@@ -95,4 +97,36 @@ test('gateway pressure defers optional jobs while foreground and committed deliv
  assert.equal(calls,1);
  setTime('2026-11-14T01:01:00Z');
  assert.equal(f.backgroundPressure(),false,'Stale data cannot defer background work permanently');
+});
+
+test('active call and staleness suppress contact jobs cleanly and callInviteEnabled toggles independently',async t=>{
+ const f=await fixture(t,10);
+ f.policy.configure({contactEnabled:true,callInviteEnabled:false,idleMinutes:0,cooldownMinutes:0});
+ assert.equal(f.policy.status().settings.contactEnabled,true);
+ assert.equal(f.policy.status().settings.callInviteEnabled,false);
+ f.policy.configure({callInviteEnabled:true});
+ assert.equal(f.policy.status().settings.callInviteEnabled,true);
+
+ // Active call blocks new contact admission cleanly.
+ writeState(callStateFile(f.options),{active:true,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:f.now()});
+ assert.equal(f.policy.contactReason(),'active-call');
+ writeState(callStateFile(f.options),{active:false,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:f.now()});
+ assert.equal(f.policy.contactReason(),null);
+
+ // Contact queued before call starts is suppressed on delivery if a call begins.
+ const job1=f.policy.queueContact('要不要通个电话');
+ await f.policy.dispatchJob(job1.id,j=>{f.policy.accept(j.id,'native','in-1');return true;});
+ f.policy.finish(['in-1'],{text:'方便聊聊吗',completed:true});
+ writeState(callStateFile(f.options),{active:true,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:f.now()});
+ assert.equal(f.policy.delivery(job1.id,{begin:true}),'suppressed');
+ assert.equal(f.policy.getJob(job1.id).state,'suppressed');
+ writeState(callStateFile(f.options),{active:false,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:f.now()});
+
+ // Contact queued > 15m ago (stale across quiet hours or delay) is suppressed instead of sent late.
+ const job2=f.policy.queueContact('晚安前聊聊');
+ await f.policy.dispatchJob(job2.id,j=>{f.policy.accept(j.id,'native','in-2');return true;});
+ f.policy.finish(['in-2'],{text:'睡前聊聊呀',completed:true});
+ f.setTime('2026-11-14T01:20:00Z');
+ assert.equal(f.policy.delivery(job2.id,{begin:true}),'suppressed');
+ assert.equal(f.policy.getJob(job2.id).state,'suppressed');
 });

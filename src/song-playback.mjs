@@ -301,10 +301,14 @@ export async function startSongPlayback(options, {client = createSongClient(opti
     }
     if (path === '/api/notices' && mode === 'owner') {
       const after = Number(query.get('after') ?? 0);
-      const feed = listLivewareNotices(options, {after: Number.isFinite(after) ? after : 0});
+      const pendingInvite = activePendingInvite(options);
+      const feed = listLivewareNotices(options, {
+        after: Number.isFinite(after) ? after : 0,
+        activeInviteId: pendingInvite?.id ?? null,
+        excludeSources: ['song-notice'],
+      });
       const callUrl = realtimeCallUrl(options, owner);
-      const pendingInvite = feed.activeCall ? null : activePendingInvite(options);
-      json({...feed, callUrl, pendingInvite}); return;
+      json({...feed, callUrl, pendingInvite: feed.activeCall ? null : pendingInvite}); return;
     }
     const coverId = path.startsWith('/cover/') && path.slice(7);
     if (mode !== 'demo' && songIdPattern.test(coverId || '')) {

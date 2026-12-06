@@ -14,6 +14,7 @@ import {startupStatus} from './startup-state.mjs';
 import {observeBindingRuntime,requestBindingReload} from './binding-reload.mjs';
 import {recordLivewareNotice} from './liveware-notices.mjs';
 import {recordNormalContact,registerCallInvite} from './proactive-call.mjs';
+import {activeCall} from './call-state.mjs';
 
 export async function installAurabotBridge(ctx, { handles, activate, ready, configPath, transport, qqRequestReload }) {
   configPath = configPath instanceof URL ? fileURLToPath(configPath) : resolve(configPath);
@@ -75,8 +76,8 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
           core.backgroundDelivery(current,{confirmed:true});
           if (!qqOwner) {
             const now = Date.now();
-            if (current.callInvite) {
-              registerCallInvite(options, {
+            if (current.callInvite && !activeCall(options)) {
+              const invite = registerCallInvite(options, {
                 jobId:current.callInvite.jobId,
                 memo:current.callInvite.memo,
                 message:current.callInvite.message,
@@ -87,6 +88,7 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
                 source:'contact',
                 text:current.callInvite.message,
                 callInvite:true,
+                inviteId:invite?.id ?? null,
                 now,
               });
             } else {

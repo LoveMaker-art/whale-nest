@@ -12,8 +12,8 @@ function operationId(ctx){
  }throw Error('Persisted native call required');
 }
 export function companionSettingsTool(policy){
- return defineTool({name:'companion_settings',description:'主人查询或调整自动联系与活动。contactEnabled只控制普通主动搭话，automatic控制既有兴趣活动和日记；proactivePlatform为QQ/ClawChat共用的主动消息首选（qq/clawchat），不改变开关。手动请求仍回复当前会话。后台硬额度不可提高。',
-   properties:{action:str('status/update/pause/resume/cancel_job'),jobId:str('cancel_job 的任务编号'),contactEnabled:bool('普通主动搭话开关'),proactivePlatform:{type:'string',enum:['qq','clawchat'],description:'全局主动消息首选，QQ需已关联且连接可用'},automatic:bool('是否启用既有自动活动'),interests:{type:'array',items:{type:'string'},description:'最多10个兴趣关键词'},awakeFrom:int('联系开始小时'),awakeTo:int('联系结束小时'),idleMinutes:int('私聊空闲分钟'),cooldownMinutes:int('主动联系间隔分钟'),maxProactivePerDay:int('每天主动消息总上限'),maxBrowsePerDay:int('每天兴趣活动上限'),diaryHour:int('每日归档小时')},
+ return defineTool({name:'companion_settings',description:'主人查询或调整自动联系与活动。contactEnabled控制普通主动搭话，callInviteEnabled控制是否允许主动约电话（关闭后仍可主动发文字），automatic控制既有兴趣活动和日记；proactivePlatform为QQ/ClawChat共用的主动消息首选（qq/clawchat），不改变开关。手动请求仍回复当前会话。后台硬额度不可提高。',
+   properties:{action:str('status/update/pause/resume/cancel_job'),jobId:str('cancel_job 的任务编号'),contactEnabled:bool('普通主动搭话开关'),callInviteEnabled:bool('是否允许主动约电话（关闭后仍可主动发文字）'),proactivePlatform:{type:'string',enum:['qq','clawchat'],description:'全局主动消息首选，QQ需已关联且连接可用'},automatic:bool('是否启用既有自动活动'),interests:{type:'array',items:{type:'string'},description:'最多10个兴趣关键词'},awakeFrom:int('联系开始小时'),awakeTo:int('联系结束小时'),idleMinutes:int('私聊空闲分钟'),cooldownMinutes:int('主动联系间隔分钟'),maxProactivePerDay:int('每天主动消息总上限'),maxBrowsePerDay:int('每天兴趣活动上限'),diaryHour:int('每日归档小时')},
    execute:(args,ctx)=>{const action=args.action??'status';if(action==='status')return {ok:true,...policy.status(),message:JSON.stringify(policy.status())};
     requireManualOwnerTurn(ctx);assert.ok(!policy.nativeJob(ctx.agent.session),'后台任务不能改变主人的设置');let result;
     if(action==='pause')result=policy.configure({paused:true});else if(action==='resume')result=policy.configure({paused:false});

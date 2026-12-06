@@ -7,7 +7,7 @@ import {callStateFile} from './call-state.mjs';
 import {defaultPlatformVoice} from './speech.mjs';
 import {createStickerFrameFilter} from './sticker-selection.mjs';
 import {listLivewareNotices} from './liveware-notices.mjs';
-import {activePendingInvite,buildVoiceProactivePrompt,claimCallInvite} from './proactive-call.mjs';
+import {activePendingInvite,buildVoiceProactivePrompt,claimCallInvite,dismissCallInvite,recordVoiceCallActivity} from './proactive-call.mjs';
 
 const callIdPattern = /^vs_[a-f0-9]{32}$/;
 const clientIdPattern = /^[a-zA-Z0-9_-]{1,100}$/;
@@ -273,9 +273,16 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
       if (req.method === 'GET' && path === '/voice/v1/profile') return json(200,currentProfile());
       if (req.method === 'GET' && path === '/voice/v1/notices') {
         const after = Number(parsedUrl.searchParams.get('after') ?? 0);
-        const feed = listLivewareNotices(options, {after: Number.isFinite(after) ? after : 0});
-        const pendingInvite = feed.activeCall ? null : activePendingInvite(options);
-        return json(200,{...feed,pendingInvite});
+        const pendingInvite = activePendingInvite(options);
+        const feed = listLivewareNotices(options, {
+          after: Number.isFinite(after) ? after : 0,
+          activeInviteId: pendingInvite?.id ?? null,
+        });
+        return json(200,{...feed,pendingInvite: feed.activeCall ? null : pendingInvite});
+      }
+      if (req.method === 'POST' && path === '/voice/v1/invite/dismiss') {
+        await readBody(req);
+        return json(200,dismissCallInvite(options));
       }
       if (req.method === 'POST' && path === '/voice/v1/prewarm') {
         await readBody(req);
@@ -297,6 +304,7 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
         if (!current.openingInviteChecked) {
           current.openingInviteChecked = true;
           openingInvite = claimCallInvite(options, preparing[1]);
+          if (!openingInvite) recordVoiceCallActivity(options);
         }
         return json(200,{ready:true,opening_invite:openingInvite});
       }

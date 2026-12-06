@@ -16,10 +16,13 @@ import {
   activePendingInvite,
   canInviteCall,
   claimCallInvite,
+  dismissCallInvite,
   formatCallInviteMessage,
   parseCallInviteReply,
   peekCallInvite,
+  proactiveCallContextHint,
   recordNormalContact,
+  recordVoiceCallActivity,
   registerCallInvite,
   supersedeCallInviteByText,
 } from '../src/proactive-call.mjs';
@@ -62,6 +65,7 @@ test('proactive call store: natural marker parsing without keyword filtering, da
 
   const t0 = Date.parse('2026-12-06T08:00:00Z'); // 16:00 Asia/Shanghai
   assert.equal(canInviteCall(options,{now:t0,route}),true);
+  assert.equal(canInviteCall(options,{now:t0,route,enabled:false}),false,'Independent callInviteEnabled switch blocks inviting');
   assert.equal(canInviteCall(options,{now:t0,route:{...route,channel:'qq'}}),false);
 
   // Active call blocks inviting.
@@ -77,32 +81,54 @@ test('proactive call store: natural marker parsing without keyword filtering, da
   // Same day cap (1/day) blocks a second invite.
   assert.equal(canInviteCall(options,{now:t0 + 60_000,route}),false);
 
-  // Atomic one-shot claim: succeeds once, redial returns null.
+  // Atomic one-shot claim: succeeds once, redial returns null, clears missed backoff & lock.
   const claimed = claimCallInvite(options,'vs_' + 'a'.repeat(32),{now:t0 + 10 * 60_000});
   assert.equal(claimed?.id,inv.id);
   assert.equal(claimed?.memo,'聊聊晚饭');
   assert.equal(claimCallInvite(options,'vs_' + 'b'.repeat(32),{now:t0 + 11 * 60_000}),null);
   assert.equal(activePendingInvite(options,{now:t0 + 11 * 60_000}),null);
 
-  // Next day still blocked by anti-consecutive until a normal text contact occurs.
+  // Next day unlocks automatically after prior engagement or day rollover (daily cap still enforced per day).
   const nextDay = t0 + 24 * 60 * 60_000;
-  assert.equal(canInviteCall(options,{now:nextDay,route}),false);
-  recordNormalContact(options,{now:nextDay});
-  assert.equal(canInviteCall(options,{now:nextDay + 1000,route}),true);
+  assert.equal(canInviteCall(options,{now:nextDay,route}),true);
 
-  // 30-min TTL expiry check.
+  // 30-min TTL expiry check (#1 missed -> quiet context hint within 12h, no cooldown yet).
   const inv2 = registerCallInvite(options,{jobId:'job-2',memo:'新话题',message:'来聊聊新话题',now:nextDay + 1000});
   assert.equal(claimCallInvite(options,'vs_' + 'c'.repeat(32),{now:nextDay + 1000 + 31 * 60_000}),null);
   assert.equal(peekCallInvite(options,{now:nextDay + 1000 + 31 * 60_000})?.status,'expired');
+  assert.match(proactiveCallContextHint(options,{now:nextDay + 1000 + 60 * 60_000}),/未接听/);
+  assert.equal(proactiveCallContextHint(options,{now:nextDay + 1000 + 13 * 60 * 60_000}),'','Outcome hint expires quietly after 12h');
 
-  // Text reply supersedes pending invite so later unrelated call stays silent.
+  // Day 3: #2 missed via explicit "暂不接听" dismiss -> triggers 3-day polite backoff!
   const day3 = nextDay + 24 * 60 * 60_000;
-  recordNormalContact(options,{now:day3});
-  const inv3 = registerCallInvite(options,{jobId:'job-3',memo:'话题3',message:'想和你聊聊',now:day3 + 1000});
+  assert.equal(canInviteCall(options,{now:day3,route}),true);
+  const invDismiss = registerCallInvite(options,{jobId:'job-dismiss',memo:'闲聊',message:'方便聊聊吗',now:day3});
+  const dismissed = dismissCallInvite(options,{now:day3 + 5000});
+  assert.equal(dismissed.dismissed,true);
+  assert.equal(dismissed.id,invDismiss.id);
+  assert.equal(activePendingInvite(options,{now:day3 + 6000}),null);
+  assert.equal(canInviteCall(options,{now:day3 + 24 * 60 * 60_000,route}),false,'2 consecutive missed/dismissed triggers 3-day cooldown');
+  assert.equal(canInviteCall(options,{now:day3 + 2 * 24 * 60 * 60_000,route}),false,'Still within 3-day cooldown');
+  assert.equal(canInviteCall(options,{now:day3 + 3 * 24 * 60 * 60_000 + 10_000,route}),true,'Cooldown lifts after 3 days');
+
+  // #3 consecutive missed -> 7-day backoff; voluntary owner call immediately clears backoff!
+  const day6 = day3 + 3 * 24 * 60 * 60_000 + 10_000;
+  registerCallInvite(options,{jobId:'job-miss3',memo:'话题3',message:'聊聊吗3',now:day6});
+  assert.equal(dismissCallInvite(options,{now:day6 + 5000}).dismissed,true);
+  assert.equal(canInviteCall(options,{now:day6 + 5 * 24 * 60 * 60_000,route}),false,'3rd consecutive miss triggers 7-day cooldown');
+  recordVoiceCallActivity(options,{now:day6 + 5 * 24 * 60 * 60_000 + 1000});
+  assert.equal(canInviteCall(options,{now:day6 + 5 * 24 * 60 * 60_000 + 2000,route}),true,'Voluntary voice call resets backoff immediately');
+  assert.equal(proactiveCallContextHint(options,{now:day6 + 5 * 24 * 60 * 60_000 + 2000}),'','Voluntary call clears stale missed hint');
+  recordNormalContact(options,{now:day6 + 5 * 24 * 60 * 60_000 + 3000});
+
+  // Text reply supersedes pending invite so later unrelated call stays silent and unlocks consecutive lock.
+  const day12 = day6 + 6 * 24 * 60 * 60_000;
+  const inv3 = registerCallInvite(options,{jobId:'job-3',memo:'话题3',message:'想和你聊聊',now:day12 + 1000});
   assert.equal(inv3.status,'pending');
-  assert.equal(supersedeCallInviteByText(options,{now:day3 + 5000}),true);
-  assert.equal(claimCallInvite(options,'vs_' + 'd'.repeat(32),{now:day3 + 6000}),null);
-  assert.equal(peekCallInvite(options,{now:day3 + 6000})?.status,'superseded_by_text');
+  assert.equal(supersedeCallInviteByText(options,{now:day12 + 5000}),true);
+  assert.equal(claimCallInvite(options,'vs_' + 'd'.repeat(32),{now:day12 + 6000}),null);
+  assert.equal(peekCallInvite(options,{now:day12 + 6000})?.status,'superseded_by_text');
+  assert.equal(peekCallInvite(options,{now:day12 + 6000})?.lastContactWasInvite,false);
 
   // Verify proactive call input IDs pass real connect-bridge voiceInputSource & visibleChatEvents checks.
   const proId = 'whalenest-call-proactive-9477de8c-5e98-4436-a677-90b7acd864f5';
@@ -507,6 +533,20 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   assert.equal(afterNudge.saidHidden,true,'Proactive nudge must never render a fake user bubble');
   assert.match(afterNudge.replyText,/还在听吗/);
 
+  // Simulate opening_invite non-fatal error -> calm listening fallback, NO red error card!
+  await wsPage.evaluate(() => {
+    const ws = window.__wsInstances[0];
+    ws.emit({type:'turn_complete',client_turn_id:'pro_nudge_1'});
+    ws.emit({type:'proactive_turn',client_turn_id:'pro_open_fail',kind:'opening_invite'});
+    ws.emit({type:'error',code:'plugin_error',status:502,client_turn_id:'pro_open_fail',proactive:true,kind:'opening_invite'});
+  });
+  const afterOpeningFail = await wsPage.evaluate(() => ({
+    uiState: document.body.dataset.uiState,
+    errorText: document.getElementById('error').textContent,
+  }));
+  assert.equal(afterOpeningFail.uiState,'listening');
+  assert.equal(afterOpeningFail.errorText,'','Failed opening_invite must calmly fall back to listening without showing a red error card');
+
   // Simulate calm silence_ended hangup -> NO error card ('#error' must stay empty)!
   await wsPage.evaluate(() => {
     const ws = window.__wsInstances[0];
@@ -523,6 +563,49 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   assert.equal(afterSilenceEnd.stageHintVisible,'true');
   assert.match(afterSilenceEnd.stageHint,/暂时没有回应/);
   assert.deepEqual(wsErrors,[]);
+
+  // 3b. Real browser "暂不接听" dismiss flow: zero layout shift, persists dismissal via POST /dismiss-invite.
+  const dismissInvite = registerCallInvite(stack.options,{
+    jobId:'job-browser-dismiss',
+    memo:'晚点聊也行',
+    message:'现在方便聊两句吗',
+    now:Date.now() + 2000,
+  });
+  const dismissPage = await context.newPage();
+  const dismissErrors = [];
+  dismissPage.on('pageerror',e => dismissErrors.push(e.message));
+  await dismissPage.goto(stack.origin,{waitUntil:'domcontentloaded'});
+  await dismissPage.waitForFunction(() => document.body.dataset.incomingInvite === 'true');
+  const beforeDismiss = await dismissPage.evaluate(() => ({
+    dismissHidden: document.getElementById('dismiss-invite').hidden,
+    startTop: document.getElementById('start').getBoundingClientRect().top,
+  }));
+  assert.equal(beforeDismiss.dismissHidden,false,'Incoming invite must show lightweight 「暂不接听」 button');
+  await dismissPage.click('#dismiss-invite');
+  await delay(150);
+  const afterDismiss = await dismissPage.evaluate(() => ({
+    incoming: document.body.dataset.incomingInvite,
+    dismissHidden: document.getElementById('dismiss-invite').hidden,
+    startTop: document.getElementById('start').getBoundingClientRect().top,
+    actionText: document.getElementById('call-action').textContent,
+  }));
+  assert.equal(afterDismiss.incoming,'false');
+  assert.equal(afterDismiss.dismissHidden,true);
+  assert.equal(afterDismiss.actionText,'拨打');
+  assert.ok(Math.abs(afterDismiss.startTop - beforeDismiss.startTop) <= 0.5,'Dismissing invite must not shift start button');
+  assert.equal(activePendingInvite(stack.options,{now:Date.now() + 3000}),null,'Server invite must be dismissed persistently');
+  await dismissPage.reload({waitUntil:'domcontentloaded'});
+  await delay(150);
+  assert.equal(await dismissPage.evaluate(() => document.body.dataset.incomingInvite),'false','Reload after dismiss must stay normal idle');
+  assert.deepEqual(dismissErrors,[]);
+
+  // Re-register a fresh active invite so Song page CTA test verifies active-invite filtering & song-notice self-suppression!
+  const songActiveInvite = registerCallInvite(stack.options,{
+    jobId:'job-song-live-call',
+    memo:'聊两句',
+    message:'刚忙完想跟你聊两句',
+    now:Date.now() + 3500,
+  });
 
   // 4. Song Liveware page: silent baseline on entry -> live arrival pops toast with same-webview 「去接听」 CTA.
   const songPage = await context.newPage();
@@ -542,12 +625,27 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   });
   assert.equal(songInitialHidden,true,'Song page must NOT pop pre-existing notices on initial load');
 
+  // Song-completion self-notice must NOT pop on Song page itself.
+  recordLivewareNotice(stack.options,{
+    id:'notice-song-self',
+    source:'song-notice',
+    text:'你的新歌写好啦',
+    callInvite:false,
+    now:Date.now() + 3800,
+  });
+  await delay(260);
+  assert.equal(await songPage.evaluate(() => {
+    const el = document.getElementById('wn-liveware-toast');
+    return !el || el.hidden;
+  }),true,'Song page must suppress redundant song-notice self-toasts');
+
   // New call-invite notice arrives while user is listening on Song page -> pops toast with same-tab CTA!
   recordLivewareNotice(stack.options,{
     id:'notice-song-live-call',
     source:'contact',
     text:'刚忙完想跟你聊两句',
     callInvite:true,
+    inviteId:songActiveInvite.id,
     now:Date.now() + 4000,
   });
   await songPage.waitForFunction(() => {
@@ -581,4 +679,49 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
     return !el || el.hidden;
   }),true);
   assert.deepEqual(songErrors,[]);
+});
+
+test('in-call edge cases: mute during farewell cancels auto-hangup, unmute resets nudge count, and non-candidate utterance_start during proactive turn never 409s', {timeout:30000}, async t => {
+  const stack = await startMockVoiceStack(t,{
+    silenceNudgeSeconds:0.45,
+    mutedIdleSeconds:30,
+    idleSeconds:15,
+    replyFor: async input => {
+      await delay(120);
+      return input.prompt.includes('告别') ? '那你先忙吧，有空再打给我。' : '还在听吗？刚才说到那儿我还在想呢。';
+    },
+  });
+
+  // 1. Mute during silence_farewell cancels auto-hangup; unmute resets silence_nudges cleanly.
+  const c1 = await connectPlatformVoice(stack.origin,stack.owner);
+  try {
+    await c1.waitFor(f => f.type === 'call_ready',5000);
+    // Wait for nudge #1 to complete.
+    const n1 = await c1.waitFor(f => f.type === 'proactive_turn' && f.kind === 'silence_nudge',8000);
+    await c1.waitFor(f => f.type === 'turn_complete' && f.client_turn_id === n1.client_turn_id,8000);
+
+    // Wait for farewell #2 to start -> immediately tap mute! Auto-hangup must be cancelled!
+    const bye = await c1.waitFor(f => f.type === 'proactive_turn' && f.kind === 'silence_farewell',8000);
+    c1.send({type:'mic_mute',muted:true});
+    await c1.waitFor(f => f.type === 'turn_complete' && f.client_turn_id === bye.client_turn_id,8000);
+    await delay(600);
+    assert.equal(c1.frames.some(f => f.type === 'session_end'),false,'Muting during farewell must cancel auto-hangup');
+
+    // Unmute -> silence_nudges must have reset to 0, so next silence triggers silence_nudge (NOT silence_farewell)!
+    const seenIds = new Set(c1.frames.filter(f => f.type === 'proactive_turn').map(f => f.client_turn_id));
+    c1.send({type:'mic_mute',muted:false});
+    const afterUnmute = await c1.waitFor(f => f.type === 'proactive_turn' && !seenIds.has(f.client_turn_id),8000);
+    assert.equal(afterUnmute.kind,'silence_nudge','Unmuting must reset silence_nudges back to 0');
+
+    // 2. Non-candidate utterance_start arriving in the 20ms flight while a proactive turn is active upgrades cleanly (no 409 turn_busy!).
+    const errCountBefore = c1.frames.filter(f => f.type === 'error' && f.code === 'turn_busy').length;
+    c1.send({type:'utterance_start',client_turn_id:'race_user_1',candidate:false,encoding:'pcm_s16le',sample_rate:16000,upload_mode:'batch'});
+    await delay(100);
+    c1.send({type:'utterance_abort',client_turn_id:'race_user_1'});
+    await delay(100);
+    const errCountAfter = c1.frames.filter(f => f.type === 'error' && f.code === 'turn_busy').length;
+    assert.equal(errCountAfter,errCountBefore,'User speaking during proactive turn flight must never raise 409 turn_busy');
+  } finally {
+    await c1.close();
+  }
 });

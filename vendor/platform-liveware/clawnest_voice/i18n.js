@@ -311,6 +311,8 @@ SSE 尚未连接，请稍后重试。|SSE is not connected. Try again shortly.|S
 说完后再听你|Listening resumes after reply|說完後再聽你|話し終えてから聞きます|Escucha al terminar|답변 후 다시 듣습니다
 通话记录会留在这里|Your call transcript appears here|通話記錄會留在這裡|通話の記録がここに残ります|El registro de la llamada aparecerá aquí|통화 기록이 여기에 남습니다
 接通后，对话文字会实时显示在这里。|Once connected, your conversation appears here live.|接通後，對話文字會即時顯示在這裡。|接続すると、会話の文字がリアルタイムで表示されます。|Al conectar, la conversación aparecerá aquí en vivo.|연결되면 대화 내용이 실시간으로 여기에 표시됩니다.
+暂不接听|Not now|暫不接聽|今は出ない|Ahora no|나중에 받기
+已接通，直接说话吧|Connected — go ahead and speak|已接通，直接說話吧|接続しました。そのまま話してください|Conectado, puedes hablar|연결되었습니다. 편하게 말씀하세요
 `.trim().split('\n'));
   const catalog = Object.create(null);
   for (const row of rows) {

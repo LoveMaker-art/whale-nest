@@ -1,4 +1,5 @@
 import {startupStatus} from './startup-state.mjs';
+import {activeCall} from './call-state.mjs';
 import assert from 'node:assert/strict';
 import {dirname,join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -13,10 +14,11 @@ export function localClock(at,zone='Asia/Shanghai') {
  return {date:`${p.year}-${p.month}-${p.day}`,minutes:Number(p.hour)*60+Number(p.minute)};
 }
 const terminal=new Set(['confirmed','failed','cancelled','suppressed']);
+const CONTACT_STALE_MS=15*60*1000;
 export function createCompanionPolicy(options,route,{now=Date.now,available=()=>true,memoryPressure=instanceMemoryPressure}={}) {
  options=withCompanionDefaults(options);
  const scope=ownerScope(options),legacyScope=hash([options.instanceId,routeKey(route),senderKey(route)]),file=join(resolve(options.dataDir),'companion-policy.json');
- const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:22,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
+ const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,callInviteEnabled:true,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:22,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
  const state=readState(file,initial);
  assert.ok(state.scope===scope||state.schema===1&&state.scope===legacyScope,'Companion policy belongs to another owner');
  state.schema=2;state.scope=scope;state.settings={...initial.settings,...state.settings};
@@ -65,10 +67,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return null;
  }
  function configure(patch){
-  const keys=new Set(['automatic','contactEnabled','proactivePlatform','paused','awakeFrom','awakeTo','idleMinutes','cooldownMinutes','maxProactivePerDay','maxBrowsePerDay','diaryHour','interests']);
+  const keys=new Set(['automatic','contactEnabled','callInviteEnabled','proactivePlatform','paused','awakeFrom','awakeTo','idleMinutes','cooldownMinutes','maxProactivePerDay','maxBrowsePerDay','diaryHour','interests']);
   for(const key of Object.keys(patch))assert.ok(keys.has(key),'Unsupported setting: '+key);
   const next={...state.settings,...patch};
-  for(const key of ['automatic','contactEnabled','paused'])assert.equal(typeof next[key],'boolean',key+' must be boolean');
+  for(const key of ['automatic','contactEnabled','callInviteEnabled','paused'])assert.equal(typeof next[key],'boolean',key+' must be boolean');
   assert.ok(['clawchat','qq'].includes(next.proactivePlatform),'Unsupported proactive platform');
   if(next.proactivePlatform!==state.settings.proactivePlatform){
    const resolved=resolveDeliveryTarget(options,{automatic:true,preferred:next.proactivePlatform,available});
@@ -151,6 +153,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();save();return null;}
   if(job.cancelRequested||['cancelled','suppressed','failed'].includes(job.state))return 'suppressed';
   if(job.state==='confirmed'||job.deliveryHeld&&!continuing)return 'held';
+  if(job.kind==='contact'&&!job.deliveryHeld){
+   const stale=Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt);
+   if(stale||activeCall(options)){job.state='suppressed';save();return 'suppressed';}
+  }
   const blocked=reason({message:true,kind:job.kind,continuing:continuing&&job.deliveryHeld});if(blocked)return blocked;
   if(job.route&&!available(job.route))return 'channel-unavailable';
   if(begin){job.deliveryHeld=true;job.deliveryDate=clock().date;day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
@@ -195,6 +201,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   job.inputIds??=[job.inputId];if(!job.inputIds.includes(String(inputId)))job.inputIds.push(String(inputId));save();
  }
  function contactReason(){
+  if(activeCall(options))return 'active-call';
   if(backgroundPressure())return 'memory-pressure';
   const blocked=reason({kind:'contact',message:true})??reason({kind:'contact'});if(blocked)return blocked;
   if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
@@ -207,6 +214,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const job=state.jobs[id]={id,date,kind:'contact',state:'queued',startedAt:now(),prompt,route:resolved.route,targetBasis:resolved.basis};save();return structuredClone(job);
  }
  async function dispatchJob(id,dispatch){const job=state.jobs[id];assert.ok(job&&['queued','deferred'].includes(job.state),'Job cannot dispatch');
+  if(job.kind==='contact'){
+   const stale=Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt);
+   if(stale||activeCall(options)){job.state='suppressed';save();return {state:'suppressed',reason:activeCall(options)?'active-call':'stale-contact'};}
+  }
   if(backgroundPressure())return {state:'blocked',reason:'memory-pressure'};
   const blocked=reason({kind:job.kind})??(job.kind==='contact'?reason({kind:'contact',message:true}):null);if(blocked||job.cancelRequested)return {state:'blocked',reason:blocked??'cancelled'};
   if(job.route&&!available(job.route))return {state:'blocked',reason:'channel-unavailable'};

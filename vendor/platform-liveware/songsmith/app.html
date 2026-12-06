@@ -3802,13 +3802,14 @@ watchIdle();
     document.body.appendChild(toastEl);
     return toastEl;
   };
-  const show = (item, callUrl) => {
+  const show = (item, callUrl, hasPendingInvite) => {
     const el = ensureToast();
-    el.dataset.callInvite = String(Boolean(item.callInvite));
-    el.querySelector(".wn-toast-title").textContent = item.callInvite ? "想和你通个电话" : "刚发来消息";
+    const isInvite = Boolean(item.callInvite && hasPendingInvite);
+    el.dataset.callInvite = String(isInvite);
+    el.querySelector(".wn-toast-title").textContent = isInvite ? "想和你通个电话" : "刚发来消息";
     el.querySelector(".wn-toast-text").textContent = item.preview || "";
     const cta = el.querySelector(".wn-toast-cta");
-    if (item.callInvite && typeof callUrl === "string" && callUrl.startsWith("https://")) {
+    if (isInvite && typeof callUrl === "string" && callUrl.startsWith("https://")) {
       cta.href = callUrl;
       cta.hidden = false;
     } else {
@@ -3827,6 +3828,10 @@ watchIdle();
       if (!res.ok) return;
       const data = await res.json();
       if (!data || data.activeCall) { hide(); return; }
+      const hasPendingInvite = Boolean(data.pendingInvite && data.pendingInvite.id);
+      if (toastEl && !toastEl.hidden && toastEl.dataset.callInvite === "true" && !hasPendingInvite) {
+        hide();
+      }
       const list = Array.isArray(data.notices) ? data.notices : [];
       const baselineOnly = initial || !baselined;
       baselined = true;
@@ -3835,11 +3840,15 @@ watchIdle();
         if (!item || typeof item.id !== "string" || seen.has(item.id)) continue;
         remember(item.id);
         if (baselineOnly) continue;
+        if (item.callInvite && !hasPendingInvite) continue;
         newest = item;
       }
-      if (newest) show(newest, data.callUrl);
+      if (newest) show(newest, data.callUrl, hasPendingInvite);
     } catch {}
   };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && baselined) void poll(false);
+  });
   setTimeout(() => {
     void poll(true);
     setInterval(() => { void poll(false); }, 10000);

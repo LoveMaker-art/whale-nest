@@ -65,6 +65,17 @@ class DshVoiceManager(Manager):
             pass
         return {'activeCall': bool(self.sessions), 'notices': [], 'pendingInvite': None if self.sessions else self.cached_pending_invite()}
 
+    async def dismiss_invite(self):
+        try:
+            async with self.plugin.http.request('POST', '/voice/v1/invite/dismiss', self.plugin.headers(), b'{}') as response:
+                if response.status == 200:
+                    data = await response.json()
+                    if isinstance(data, dict):
+                        return data
+        except (VoiceError, OSError, TimeoutError, ValueError):
+            pass
+        return {'dismissed': False}
+
     async def _run_prewarm(self):
         try:
             await self.plugin.prewarm()

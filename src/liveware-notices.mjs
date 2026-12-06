@@ -40,7 +40,7 @@ function loadStore(options) {
  * State 3 invariant: never record while a voice call is active (DM-only, quiet).
  * Deduplication: same notice id is recorded at most once.
  */
-export function recordLivewareNotice(options, {id, source, text, callInvite = false, now = Date.now()} = {}) {
+export function recordLivewareNotice(options, {id, source, text, callInvite = false, inviteId = null, now = Date.now()} = {}) {
   if (!options?.dataDir || !options.clawchat?.route?.sender) return {recorded:false,reason:'unconfigured'};
   if (typeof id !== 'string' || !id.trim()) return {recorded:false,reason:'invalid-id'};
   if (!isProactiveNoticeSource(source)) return {recorded:false,reason:'ignored-source'};
@@ -55,6 +55,7 @@ export function recordLivewareNotice(options, {id, source, text, callInvite = fa
     preview:clean.slice(0,120),
     text:clean.slice(0,400),
     callInvite:Boolean(callInvite),
+    ...(inviteId ? {inviteId:String(inviteId)} : {}),
     createdAt:now,
   };
   store.items.push(entry);
@@ -69,18 +70,28 @@ export function recordLivewareNotice(options, {id, source, text, callInvite = fa
  * List recent proactive notices for owner-authenticated Liveware pages.
  * State 3 invariant: returns empty list while an active call is in progress.
  */
-export function listLivewareNotices(options, {after = 0, now = Date.now(), maxAgeMs = LIVEWARE_NOTICE_TTL_MS} = {}) {
+export function listLivewareNotices(options, {after = 0, now = Date.now(), maxAgeMs = LIVEWARE_NOTICE_TTL_MS, activeInviteId, excludeSources} = {}) {
   if (!options?.dataDir || !options.clawchat?.route?.sender) return {activeCall:false,notices:[]};
   if (activeCall(options)) return {activeCall:true,notices:[]};
   const since = Number.isFinite(after) && after > 0 ? after : 0;
+  const excluded = Array.isArray(excludeSources) && excludeSources.length ? new Set(excludeSources) : null;
   const store = loadStore(options);
   const notices = store.items
-    .filter(item => item.createdAt > since && now - item.createdAt <= maxAgeMs)
+    .filter(item => {
+      if (!(item.createdAt > since && now - item.createdAt <= maxAgeMs)) return false;
+      if (excluded && excluded.has(item.source)) return false;
+      if (item.callInvite && activeInviteId !== undefined) {
+        if (!activeInviteId) return false;
+        if (item.inviteId && item.inviteId !== activeInviteId) return false;
+      }
+      return true;
+    })
     .map(item => ({
       id:item.id,
       source:item.source,
       preview:item.preview,
       callInvite:Boolean(item.callInvite),
+      ...(item.inviteId ? {inviteId:item.inviteId} : {}),
       createdAt:item.createdAt,
     }));
   return {activeCall:false,notices};

@@ -1086,6 +1086,7 @@ function renderView() {
     : copy[0];
   const hasIncomingInvite = Boolean(pendingInvite && !running && !micPrepare && Date.now() < pendingInvite.expiresAt && ['idle','ended'].includes(name));
   document.body.dataset.incomingInvite = String(hasIncomingInvite);
+  if ($('dismiss-invite')) $('dismiss-invite').hidden = !hasIncomingInvite;
   const statusText = userMicMuted && !fatal && ['listening','user_speaking'].includes(name) ? t('麦克风已静音')
     : name === 'preparing' ? preparingLabel
     : name === 'thinking' && proactiveTurnKind ? (proactiveTurnKind === 'opening_invite' ? t('正在开口…') : t('正在说话'))
@@ -1210,6 +1211,15 @@ function setupView() {
     renderView();
   };
   if ($('liveware-toast-close')) $('liveware-toast-close').onclick = hideLivewareToast;
+  if ($('dismiss-invite')) {
+    $('dismiss-invite').onclick = () => {
+      if (!pendingInvite || running || micPrepare) return;
+      clearPendingInvite();
+      hideLivewareToast();
+      renderView();
+      fetch(basePath() + 'dismiss-invite', {method: 'POST', credentials: 'same-origin'}).catch(() => {});
+    };
+  }
   $('captions-toggle').onclick = e => {
     showCaptionHistory(!captionsEnabled, {focus: e.detail === 0});
     renderView();
@@ -1665,6 +1675,14 @@ function showError(frame) {
     session_limit: t('本次语音已到时长上限，可以再开一段。'),
     cancel_unconfirmed: t('播放已停止，服务暂未确认取消；请稍等再说。')};
   const fatal = ['capacity','quota_exceeded','preempted','session_busy','chat_session_not_started','chat_session_not_observed','session_changed','chat_session_unavailable'].includes(frame.code) || (frame.status === 403 && frame.code === 'forbidden');
+  if (!fatal && (frame.proactive || proactiveTurnKind)) {
+    const failedKind = frame.kind || proactiveTurnKind;
+    busy = false; activeTurn = null; answeringInvite = false; clearTimeout(answeringInviteTimer); answeringInviteTimer = 0; proactiveTurnKind = ''; clearAudio();
+    if (failedKind !== 'silence_farewell') {
+      state('listening', failedKind === 'opening_invite' ? t('已接通，直接说话吧') : t('继续说，或点结束对话'));
+    }
+    return;
+  }
   const text = sttServiceError(frame) ? t('语音识别暂时不可用，这句话未能识别，请稍后重新说一次。') : common[frame.code] || t('语音服务暂时不可用，请稍后重试。');
   if (fatal) finish(false);
   else { busy = false; activeTurn = null; proactiveTurnKind = ''; clearAudio(); state('listening', t('请再说一次')); }
@@ -2255,6 +2273,8 @@ document.addEventListener('visibilitychange', () => {
     }, 1800);
   } else if (paused) {
     resumePage();
+  } else if (!running && !micPrepare && livewareNoticeBaselined) {
+    void pollLivewareNotices(false);
   }
 });
 document.addEventListener('freeze', () => pausePage('freeze'));

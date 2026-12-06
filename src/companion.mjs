@@ -29,7 +29,7 @@ import {createImageAdapter} from './image-adapter.mjs';
 import {createSongAdapter} from './song-adapter.mjs';
 import {songGuide} from './song-guidance.mjs';
 import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
-import {canInviteCall,formatCallInviteMessage,parseCallInviteReply,stripCallInviteMarkers,supersedeCallInviteByText} from './proactive-call.mjs';
+import {canInviteCall,formatCallInviteMessage,parseCallInviteReply,proactiveCallContextHint,stripCallInviteMarkers,supersedeCallInviteByText} from './proactive-call.mjs';
 import {enableQQNativeModules,createQQNative} from './qq-native.mjs';
 import {createBiliAccount} from './bili-account.mjs';
 import {createBiliFeatures} from './bili-tools.mjs';
@@ -203,7 +203,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       ownerInputs:async()=>{await memoryAdapter.refresh();return memoryAdapter.recentOwnerInputs();},
       canInviteCall:()=>{
         const target=policy.target();
-        return target.ok&&canInviteCall(options,{now:nowFn(),route:target.route});
+        return target.ok&&canInviteCall(options,{now:nowFn(),route:target.route,enabled:policy.status().settings.callInviteEnabled!==false});
       }});
     speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
       contactPrompt:discovery.contactPrompt,contactText:discovery.contactText});
@@ -370,7 +370,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           `当前平台：${input.route.channel}。当前对象：${owner ? '已验证主人私聊' : '其他参与者'}。运行于云端 DSH；只有实际挂载的工具可用。图片可在最终回复中用 Markdown 图片引用返回，路径须指向工作区内真实存在的图片，由 Core 上传。其他附件可以接收和交给工具处理；音频理解仅在已启用转写时可用。${owner&&input.route.channel==='clawchat'&&options.clawchat?.delivery?.mediaEnabled?'用户要求或同意发送附件时，使用 send_media 发送工作区现成的音频、文件和视频；结果为confirmed且有messageId才表示平台确认，uncertain时用media_status查询，禁止另起请求重发。现成音频发送不代表TTS已可用，不虚构朗读或生成结果。':'原生音频、文件、视频发送尚未接通，不能把本地路径或生成文件说成已发送。'}QQ账号动作以实际连接与权限为准；${options.realtime?.sessionEnabled===false?'实时通话暂时维护中':options.realtime?.enabled?'Liveware私有通话入口已启用':'实时通话尚未启用'}。不将人格中的能力描述当作已执行的动作。` });
         scope.systemPrompt.context({ name: 'aurabot-context', order: 905,
           // Mood is shared, but its explanation may quote a private message.
-          text: () => owner ? modules.contextFor({ chat, sessionId })
+          text: () => owner ? [modules.contextFor({ chat, sessionId }), proactiveCallContextHint(options, { now: nowFn() })].filter(Boolean).join('\n')
             : [memory.contextFor(chat, sessionId), `当前心情：${modules.use('mood').label()}`].filter(Boolean).join('\n') });
       mounted.add(agent);
       save();
@@ -625,7 +625,7 @@ export async function createCompanion(ctx, options, ports = {}) {
             const parsed = parseCallInviteReply(text);
             if (deduped === '[沉默]') {
               finalText = '[沉默]';
-            } else if (parsed.invited && route.channel === 'clawchat' && canInviteCall(options, { now: nowFn(), route })) {
+            } else if (parsed.invited && route.channel === 'clawchat' && canInviteCall(options, { now: nowFn(), route, enabled: policy.status().settings.callInviteEnabled !== false })) {
               finalText = formatCallInviteMessage(parsed.cleanText, realtimeCallUrl(options, route));
               callInvite = { jobId: job.id, memo: parsed.memo, message: parsed.cleanText };
             } else {

@@ -628,6 +628,17 @@ class Server:
                 await self.response(writer, 200, b'{"ok":true}')
                 return
             if method == 'POST':
+                if path == '/dismiss-invite':
+                    if user != self.manager.owner:
+                        raise VoiceError('forbidden', 403)
+                    length = int(headers.get('content-length', '0'))
+                    if length < 0 or length > 1024 or 'transfer-encoding' in headers:
+                        raise VoiceError('summary_too_large', 400)
+                    if length > 0:
+                        await asyncio.wait_for(reader.readexactly(length), 3)
+                    payload = await self.manager.dismiss_invite() if hasattr(self.manager, 'dismiss_invite') else {'dismissed': False}
+                    await self.response(writer, 200, json.dumps(payload, ensure_ascii=False).encode())
+                    return
                 if path not in ('/diagnostic-summary', '/phone-events'):
                     raise VoiceError('not_found', 404)
                 if user != self.manager.owner or (path == '/diagnostic-summary' and not self.config.diagnostic_enabled):

@@ -33,7 +33,7 @@ DSH执行模型、工具及会话；原Aurabot宿主、QQ Hub及模块管理器�
 | QQ专属模块 | 原qq-tools、qq-api、profile、contacts、qzone-social | 当前SDK装配和权限兼容、QQ主人对话入口；原自动run/定时器接共同预算 |
 | QQ接入与账号关联 | 原OneBot客户端、登录核号及QQ Hub | 网关管理HTTP、ClawChat登录入口、双端主人验证、受管重载及停止写入后的身份迁移/恢复；实际网关独立预置 |
 | ClawChat媒体 | 原版官方Core账号、认证、连接及公开上传发送工具 | Runtime输入Adapter、稳定交接副本、目标/请求及本地业务回执；未知不自动重发，不读取官方私库。旧Core media.3扩展已退役 |
-| 实时通话 | ClawNest Voice固定页面、网关和平台ASR/TTS | 公开会话查询及自有Runtime登记复用原主人私聊和唯一SDK；统一过滤内部标签与「记录」面板合一；拨打重试、短时断连补发与桥RPC瘦身；按实际播放保存前缀，沿用普通语音音色。[架构](ARCHITECTURE.md#clawchat-独有实时通话扩展) |
+| 实时通话 | ClawNest Voice固定页面、网关和平台ASR/TTS | 公开会话查询及自有Runtime登记复用原主人私聊和唯一SDK；低负载 `dsh` 同进程直连语音桥接（`dsh-voice-runtime.mjs`）与后台会话刷新；流式ASR（带1.5秒超时回退与2次熔断）及进页只读预热；统一过滤内部标签与「记录」面板合一；拨打重试、短时断连补发与按实际播放保存前缀，沿用普通语音音色。[架构](ARCHITECTURE.md#clawchat-独有实时通话扩展) |
 | 首次问候 | 官方唯一生成/发送与ACK | syncGreeting同步完整当前人格和受管模板，沿用已设称呼、默认称主人且只问候；精确接续旧模板，保留自定义、头像门禁和旧回执 |
 | 安装与恢复 | 平台插件安装器及原会话/数据 | 构建、版本/摘要校验、原机更新、迁移及保留前向数据的回退 |
 

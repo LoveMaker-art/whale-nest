@@ -127,6 +127,7 @@ $('text-sync').value = textSyncEnabled ? 'audio' : 'text';
 $('text-sync').onchange = () => {
   textSyncEnabled = $('text-sync').value === 'audio';
   try { localStorage.setItem('clawchat.voice.text_immediate', textSyncEnabled ? '0' : '1'); } catch (_) {}
+  if (typeof syncSegmented === 'function') syncSegmented('text-sync');
   // Capture at turn acceptance. Never hide already visible text or change the
   // current turn's reveal policy when the setting is changed during playback.
 };
@@ -593,22 +594,51 @@ function configureVAD(preserveFloor = false) {
   clientStats.sensitivity = micSensitivity;
 }
 let agentDisplayName = '';
+let settingsToastTimer = null;
+function showSettingsToast(text) {
+  const el = $('settings-toast');
+  if (!el) return;
+  el.textContent = text;
+  el.dataset.visible = 'true';
+  clearTimeout(settingsToastTimer);
+  settingsToastTimer = setTimeout(() => { el.dataset.visible = 'false'; }, 1800);
+}
+function syncSegmented(selectId) {
+  const select = $(selectId);
+  const group = document.querySelector?.('.segmented[data-for="' + selectId + '"]');
+  if (!select || !group) return;
+  for (const btn of group.querySelectorAll('button[role="radio"]')) {
+    btn.setAttribute('aria-checked', String(btn.dataset.value === select.value));
+  }
+}
+function assistantSpeakerLabel() { return agentDisplayName || t('对方'); }
+function updateHistorySpeakerNames() {
+  const label = assistantSpeakerLabel();
+  if ($('reply-speaker')) viewText('reply-speaker', label);
+  const host = $('history');
+  if (!host?.querySelectorAll) return;
+  for (const el of host.querySelectorAll('.message:not(.user) .speaker')) {
+    if (el.textContent !== label) el.textContent = label;
+  }
+}
 function updateMicSettings() {
   $('sensitivity').value = String(micSensitivity);
   $('sensitivity-label').textContent = MIC_LABELS[micSensitivity];
   $('sensitivity').setAttribute?.('aria-valuetext', MIC_LABELS[micSensitivity]);
   $('barge-in').checked = bargeInEnabled;
   $('barge-sensitivity').value = bargeSensitivity;
+  syncSegmented('barge-sensitivity');
   $('barge-sensitivity-row').hidden = !bargeInEnabled;
   $('barge-in-hint').textContent = (bargeInEnabled
     ? t('{agent}在说话时，你一开口，它就先停下来听你。')
     : t('{agent}会先把这句话说完，再听你说。')).replace('{agent}', () => agentDisplayName || t('对方'));
 }
-function saveMicSetting(key, value) {
+function saveMicSetting(key, value, toastText = t('已保存 · 下一句生效')) {
   try { localStorage.setItem('clawchat.voice.' + key, String(value)); } catch (_) {}
   vadSettingsPending = true;
   if (vad && !vad.recording && !vad.attack) configureVAD(true);
   updateMicSettings(); sensitivityMetrics();
+  if (toastText) showSettingsToast(toastText);
 }
 $('sensitivity').oninput = $('sensitivity').onchange = () => {
   micSensitivity = Math.max(0, Math.min(4, Number($('sensitivity').value) || 0));
@@ -617,13 +647,14 @@ $('sensitivity').oninput = $('sensitivity').onchange = () => {
 $('barge-in').onchange = () => {
   bargeInEnabled = $('barge-in').checked;
   if (!bargeInEnabled && vad?.interruptCandidate && !vad.confirmed) { abortUpload(); vad.reset(); restoreReply(); }
-  saveMicSetting('barge_in', Number(bargeInEnabled));
+  saveMicSetting('barge_in', Number(bargeInEnabled), t('已保存'));
 };
 $('barge-sensitivity').onchange = () => {
   bargeSensitivity = ['low','standard','high'].includes($('barge-sensitivity').value) ? $('barge-sensitivity').value : 'standard';
   saveMicSetting('barge_in_sensitivity', bargeSensitivity);
 };
 updateMicSettings();
+syncSegmented('text-sync');
 const labels = {paused: t('对话已暂停'), ready: t('准备好就开始'), connecting: t('正在连接'), calibrating: t('正在准备麦克风'), listening: t('正在听你说'),
   recording: t('听到了，继续说'), thinking: t('正在想'), speaking: t('正在说'), ended: t('对话已结束'), error: t('连接已暂停')};
 // Presentation only. Control state, receipt epochs and TextSync remain authoritative.
@@ -635,6 +666,21 @@ let controlStartedAt = -Infinity;
 let uiTurn = null, uiCandidateSaid = null, uiHistory = [], uiNoticeAction = 'dismiss';
 let uiLayoutKey = '', captionsEnabled = false;
 let uiPrefix = '', uiReplyKey = '', uiFollow = true, uiHint = '', uiEndedHint = '';
+let callClockAnchor = null, lastCallDurationText = '', whisperHideAt = 0;
+function currentCallElapsedSeconds() {
+  if (!callClockAnchor) return 0;
+  const delta = running && connected && !paused ? Math.floor(Math.max(0, performance.now() - callClockAnchor.at) / 1000) : 0;
+  return callClockAnchor.elapsed + delta;
+}
+function whisperSnippet(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const parts = clean.split(/(?<=[。！？!?…\n])\s*/).filter(Boolean);
+  let tail = parts.at(-1) || clean;
+  if (tail.length < 10 && parts.length > 1) tail = parts.slice(-2).join(' ');
+  const chars = [...tail];
+  return chars.length > 56 ? '…' + chars.slice(-55).join('') : tail;
+}
 const uiPlayback = new Map();
 let uiDisplayTurn = null, uiDisplaySequence = 0, uiDisplayAt = 0;
 function viewText(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
@@ -796,7 +842,7 @@ function renderHistory() {
     for (const [role, text] of [['user', group.said], ['assistant', group.reply]]) {
       if (!Voice.hasBody(text)) continue;
       const article = document.createElement('article'); article.className = 'message' + (role === 'user' ? ' user' : '');
-      const speaker = document.createElement('p'); speaker.className = 'speaker'; speaker.textContent = role === 'user' ? t('你') : t('回复');
+      const speaker = document.createElement('p'); speaker.className = 'speaker'; speaker.textContent = role === 'user' ? t('你') : assistantSpeakerLabel();
       const bubble = document.createElement('p'); bubble.className = 'bubble'; bubble.textContent = text;
       article.append(speaker, bubble); item.append(article);
     }
@@ -809,10 +855,12 @@ function resetView() {
   if (!viewEnabled) return;
   clearTimeout(noticeTimer); noticeSeverity = 0; noticeShown = '';
   uiTerminal = ''; uiInterrupted = false; uiStopped = false; uiPartial = false; uiSubmitWait = false;
+  callClockAnchor = null; lastCallDurationText = ''; whisperHideAt = 0;
   archiveGroup(); // A new call keeps this page's previous conversations in memory.
   $('said').textContent = ''; $('reply').textContent = '';
   $('reply-note').textContent = ''; $('subtitle-live').replaceChildren(); $('error-action').hidden = true;
-  $('time').textContent = '00:00'; $('time').removeAttribute?.('title'); $('quota').textContent = '';
+  $('time').textContent = ''; $('time').removeAttribute?.('title'); $('quota').textContent = '';
+  if ($('live-whisper')) { $('live-whisper').dataset.visible = 'false'; $('live-whisper-text').textContent = ''; }
 }
 // Presentation only: derive from existing session/transport state, never drive it.
 function renderConnectionLamp(name, fatal) {
@@ -830,7 +878,11 @@ function renderConnectionLamp(name, fatal) {
 async function loadAgentProfile() {
   const avatar = $('agent-avatar');
   const fallback = new URL(basePath() + avatar.dataset.fallback, location.href).href;
-  avatar.addEventListener('load', () => { avatar.hidden = false; callTrace.once('avatar_ready'); }, {once:true});
+  avatar.addEventListener('load', () => {
+    avatar.hidden = false;
+    $('call-portrait')?.removeAttribute?.('data-loading');
+    callTrace.once('avatar_ready');
+  }, {once:true});
   avatar.addEventListener('error', () => {
     if (avatar.src !== fallback) avatar.src = fallback;
   });
@@ -843,6 +895,8 @@ async function loadAgentProfile() {
       if (profile.name && profile.name !== agentDisplayName) {
         agentDisplayName = profile.name;
         viewText('agent-name', agentDisplayName);
+        $('agent-name')?.removeAttribute?.('data-loading');
+        if (typeof updateHistorySpeakerNames === 'function') updateHistorySpeakerNames();
         viewText('mic-sensitivity-title', t('让{agent}更容易听到你').replace('{agent}', () => agentDisplayName));
         updateMicSettings();
       }
@@ -851,18 +905,29 @@ async function loadAgentProfile() {
     } catch (_) { break; }
     if (attempt < 11) await new Promise(resolve => setTimeout(resolve,750));
   }
+  if (typeof agentDisplayName !== 'undefined' && !agentDisplayName && typeof viewText === 'function') {
+    viewText('agent-name', t('语音通话'));
+    $('agent-name')?.removeAttribute?.('data-loading');
+  }
   avatar.src = fallback;
 }
 function showCaptionHistory(show, {focus = false} = {}) {
   captionsEnabled = Boolean(show);
-  $('call-history').hidden = !captionsEnabled;
+  const panel = $('call-history'), backdrop = $('history-backdrop');
+  panel.hidden = !captionsEnabled;
+  panel.classList.remove('is-dragging');
+  panel.style.transform = '';
+  if (backdrop) backdrop.hidden = !captionsEnabled;
   $('captions-toggle').setAttribute('aria-pressed', String(captionsEnabled));
   $('captions-toggle').setAttribute('aria-expanded', String(captionsEnabled));
   if (captionsEnabled) {
     const transcript = $('transcript');
     uiFollow = true;
     transcript.scrollTop = transcript.scrollHeight;
+    if ($('scroll-latest')) $('scroll-latest').hidden = true;
     if (focus) $('captions-close').focus({preventScroll:true});
+  } else if ($('scroll-latest')) {
+    $('scroll-latest').hidden = true;
   }
 }
 function renderView() {
@@ -879,13 +944,76 @@ function renderView() {
   }
   document.body.dataset.animation = motionState(name);
   document.body.dataset.uiState = name; document.body.dataset.connected = String(connected);
+  document.body.dataset.muted = String(Boolean(userMicMuted && running));
   const fatal = !['idle','preparing','listening','user_speaking','interrupted','thinking','speaking','buffering','reconnecting','paused','ended'].includes(name);
   renderConnectionLamp(name, fatal);
   document.body.dataset.tone = fatal ? 'error' : ['paused','reconnecting','buffering'].includes(name) ? 'warning' : '';
   document.body.dataset.notice = String(!!$('error').textContent);
-  viewText('status', userMicMuted && !fatal && ['listening','user_speaking'].includes(name) ? t('麦克风已静音') : micPrepare && micTeardown ? t('正在释放麦克风，请稍候') : fatal ? (running ? t('通话已暂停') : t('点击拨打')) : micPrepare?.promptPending ? t('请在弹窗里允许麦克风') : copy[0]);
+  if (running && connected && !paused && callClockAnchor) viewText('time', formatTime(currentCallElapsedSeconds()));
+  const preparingLabel = micPrepare?.promptPending ? t('请在弹窗里允许麦克风')
+    : micPrepare && micTeardown ? t('正在释放麦克风，请稍候')
+    : micPrepare && micPrepare.stage >= 6 ? t('即将接通…')
+    : micPrepare && micPrepare.stage >= 4 ? (dialRetries > 0 ? t(dialRetries === 1 ? '连接稍慢，正在重试（1/2）' : '连接稍慢，正在重试（2/2）') : t('正在接通…'))
+    : copy[0];
+  const statusText = userMicMuted && !fatal && ['listening','user_speaking'].includes(name) ? t('麦克风已静音')
+    : name === 'preparing' ? preparingLabel
+    : fatal ? (running ? t('通话已暂停') : t('点击拨打'))
+    : name === 'ended' && lastCallDurationText ? t('通话已结束 · ') + lastCallDurationText
+    : copy[0];
+  viewText('status', statusText);
   viewText('hint', micPrepare?.promptPending ? t('请在弹窗里允许麦克风') : name === 'paused' ? uiHint : name === 'ended' && uiEndedHint ? uiEndedHint : name === 'thinking' && uiSubmitWait ? uiHint : copy[1]);
-  viewText('stage-note', name === 'speaking' && !bargeInEnabled ? t('已关闭打断：回复说完才会听你说') : name === 'speaking' ? (downstreamTransport === 'sse' && !streamReady ? t('连接正在恢复 · 随时开口打断') : t('随时开口打断')) : '');
+  const stageHintText = name === 'speaking' && !bargeInEnabled ? t('说完后再听你')
+    : name === 'speaking' ? (downstreamTransport === 'sse' && !streamReady ? t('连接正在恢复 · 随时开口打断') : t('随时开口打断')) : '';
+  viewText('stage-note', name === 'speaking' && !bargeInEnabled ? t('已关闭打断：回复说完才会听你说') : stageHintText);
+  const stageHintEl = $('call-stage-hint');
+  if (stageHintEl) {
+    const showStageHint = Boolean(stageHintText && !captionsEnabled);
+    if (showStageHint) viewText('call-stage-hint', stageHintText);
+    stageHintEl.dataset.visible = String(showStageHint);
+  }
+  const whisperEl = $('live-whisper'), whisperTextEl = $('live-whisper-text');
+  if (whisperEl && whisperTextEl) {
+    const now = performance.now();
+    let wText = '', wRole = '', wPartial = false, wVisible = false;
+    if (running && !captionsEnabled && !userMicMuted && !fatal) {
+      const saidText = $('said').textContent.trim();
+      const replyText = $('reply').textContent.trim();
+      if (['user_speaking','interrupted','thinking','buffering'].includes(name) && saidText) {
+        wText = whisperSnippet(saidText); wRole = 'user'; wPartial = uiPartial && ['user_speaking','interrupted'].includes(name);
+        wVisible = true; whisperHideAt = now + 2600;
+      } else if (name === 'speaking' && replyText) {
+        wText = whisperSnippet(replyText); wRole = 'assistant'; wPartial = false;
+        wVisible = true; whisperHideAt = now + 2600;
+      } else if (name === 'listening' && now < whisperHideAt && whisperTextEl.textContent) {
+        wVisible = true;
+      }
+    }
+    if (wText) {
+      if (whisperTextEl.textContent !== wText) whisperTextEl.textContent = wText;
+      whisperEl.dataset.role = wRole;
+      whisperEl.dataset.partial = String(wPartial);
+    } else if (!wVisible) {
+      whisperEl.dataset.partial = 'false';
+    }
+    whisperEl.dataset.visible = String(wVisible);
+  }
+  const pill = $('history-status-pill');
+  if (pill) {
+    const showPill = Boolean(running && captionsEnabled);
+    pill.hidden = !showPill;
+    if (showPill) {
+      const pillTone = userMicMuted ? 'muted' : ['user_speaking','interrupted'].includes(name) ? 'user'
+        : ['thinking','buffering','preparing','reconnecting'].includes(name) ? 'thinking' : 'speaking';
+      pill.dataset.tone = pillTone;
+      viewText('history-status-text', (agentDisplayName ? agentDisplayName + ' · ' : '') + statusText);
+    }
+  }
+  const scrollBtn = $('scroll-latest');
+  if (scrollBtn) {
+    const tr = $('transcript');
+    const canJump = captionsEnabled && !uiFollow && (tr.scrollHeight - tr.scrollTop - tr.clientHeight > 40);
+    scrollBtn.hidden = !canJump;
+  }
   viewText('said-note', uiPartial ? t('正在听，文字可能调整') : '');
   viewText('reply-note', uiStopped && uiPrefix ? t('已停止 · 已收到的文字已补齐') : (textSync?.forced || textSync?.reveals.some(r => r.fallback)) && uiPrefix ? t('仅文字') : '');
   $('empty-state').hidden = !!($('said').textContent || $('reply').textContent || uiHistory.length);
@@ -955,6 +1083,68 @@ function setupView() {
     if (e.detail === 0) $('captions-toggle').focus({preventScroll:true});
     renderView();
   };
+  if ($('history-backdrop')) {
+    $('history-backdrop').onclick = () => { showCaptionHistory(false); renderView(); };
+  }
+  if ($('scroll-latest')) {
+    $('scroll-latest').onclick = () => {
+      uiFollow = true;
+      const tr = $('transcript');
+      tr.scrollTop = tr.scrollHeight;
+      $('scroll-latest').hidden = true;
+    };
+  }
+  function bindSwipeClose(handles, target, onClose, centered = false) {
+    let startY = 0, dy = 0, activeId = null;
+    for (const handle of handles) {
+      if (!handle) continue;
+      handle.addEventListener('pointerdown', e => {
+        if (e.button && e.button !== 0) return;
+        if (e.target.closest?.('button,a,input,select')) return;
+        activeId = e.pointerId; startY = e.clientY; dy = 0;
+        target.classList.add('is-dragging');
+        try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      handle.addEventListener('pointermove', e => {
+        if (activeId !== e.pointerId) return;
+        dy = Math.max(0, e.clientY - startY);
+        target.style.transform = centered ? `translate(-50%, ${dy}px)` : `translateY(${dy}px)`;
+      });
+      const release = e => {
+        if (activeId !== e.pointerId) return;
+        activeId = null;
+        target.classList.remove('is-dragging');
+        target.style.transform = '';
+        if (dy > 56) onClose();
+        dy = 0;
+      };
+      handle.addEventListener('pointerup', release);
+      handle.addEventListener('pointercancel', release);
+    }
+  }
+  bindSwipeClose(
+    [$('history-handle'), document.querySelector?.('.call-history .conversation-heading')],
+    $('call-history'),
+    () => { showCaptionHistory(false); renderView(); },
+    true
+  );
+  for (const group of document.querySelectorAll?.('.segmented[data-for]') || []) {
+    const selectId = group.dataset.for;
+    group.addEventListener('click', e => {
+      const btn = e.target.closest?.('button[role="radio"]');
+      const select = $(selectId);
+      if (!btn || !select || select.value === btn.dataset.value) return;
+      select.value = btn.dataset.value;
+      syncSegmented(selectId);
+      select.onchange?.();
+      if (selectId === 'text-sync') showSettingsToast(t('已保存 · 下一句生效'));
+    });
+  }
+  const prevPrebufferChange = $('prebuffer').onchange;
+  $('prebuffer').onchange = () => {
+    prevPrebufferChange?.();
+    showSettingsToast(t('已保存 · 下一句生效'));
+  };
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && captionsEnabled && !$('settings-sheet').open) {
       showCaptionHistory(false);
@@ -1010,6 +1200,7 @@ function setupView() {
     if (keyboard) $('settings-close').focus({preventScroll:true});
   };
   $('settings-close').onclick = closeSheet;
+  bindSwipeClose([$('settings-handle')], sheet, () => closeSheet(), false);
   document.addEventListener('click', e => {
     if (!sheet.open) return;
     const r = sheet.getBoundingClientRect();
@@ -1024,7 +1215,8 @@ function setupView() {
     if (e.key === 'Escape') {closeSheet(e); return;}
     if (e.key !== 'Tab') return;
     const nodes = [...sheet.querySelectorAll('button,select,input,summary,a[href]')].filter(e => {
-      if (e.disabled || !e.getClientRects().length) return false;
+      if (e.disabled || e.tabIndex < 0 || !e.getClientRects().length) return false;
+      if (e.tagName === 'SUMMARY' && e.parentElement?.classList.contains('settings-card')) return false;
       // Closed details can still expose descendant rectangles in WebKit/Chromium.
       // Only their direct summary participates in sequential keyboard focus.
       for (let p = e.parentElement; p && p !== sheet; p = p.parentElement) {
@@ -1379,6 +1571,8 @@ function message(event) {
       admittedSession = f.session_id;
       callTrace.admitted(f.session_id);
       connected = true; $('connection').textContent = t('已连接');
+      callClockAnchor = {elapsed: f.elapsed_seconds, at: performance.now()};
+      lastCallDurationText = '';
       $('time').textContent = formatTime(f.elapsed_seconds);
       $('time').title = t('通话时长') + ' / ' + formatTime(f.session_limit_seconds);
       $('quota').textContent = f.daily_remaining_seconds === null ? t('主人会话') : t('今日剩余 ') + formatTime(f.daily_remaining_seconds);
@@ -1762,6 +1956,10 @@ function finish(notify = true, controlSource = 'user_end') {
   stopMicPrepare(3); micVisualLevel = 0; micRecovery = null; recoveringMic = false; resumingContext = null;
   dialRetries = 0; clearTimeout(dialRetryTimer); clearUnacked();
   abortUpload(); phoneTurns.clear(); clearInterval(uploadTimer);
+  const finalDuration = callClockAnchor !== null ? formatTime(currentCallElapsedSeconds()) : '';
+  callClockAnchor = null;
+  if (finalDuration) { lastCallDurationText = finalDuration; if (viewEnabled) $('time').textContent = finalDuration; }
+  else if (viewEnabled && !lastCallDurationText) $('time').textContent = '';
   running = false; userMicMuted = false; mediaEpoch++; paused = false; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketOpeningTimer); clearInterval(heartbeat);
   if (notify) send({type: 'end_session', source: controlSource});
   diagStop = true; finishDiagnostic(null, 1000, controlSource); closeStream();
@@ -1870,6 +2068,7 @@ function pausePage(kind) {
   recorder.add(kind, {hidden: Number(!!document.hidden)});
   if (micPrepare) { finish(true, 'background'); return; }
   if (!running || paused) return;
+  if (callClockAnchor) callClockAnchor = {elapsed: currentCallElapsedSeconds(), at: performance.now()};
   paused = true; pausedAt = Date.now();
   clearTimeout(dialRetryTimer); clearUnacked();
   abortUpload();
@@ -1884,6 +2083,7 @@ async function resumePage() {
   if (!running) return;
   if (paused && Date.now() - pausedAt >= pauseSeconds * 1000) { finish(true, 'background'); return; }
   paused = false; clearTimeout(pauseTimer); mic?.getTracks().forEach(t => { t.enabled = !userMicMuted; });
+  if (callClockAnchor) callClockAnchor.at = performance.now();
   const epoch = mediaEpoch;
   send({type: 'resume'}); await resumeAudio();
   if (!running || paused || epoch !== mediaEpoch) return;

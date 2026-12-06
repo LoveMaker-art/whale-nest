@@ -221,6 +221,10 @@ body[data-animation=thinking] .water-rings{display:none}
   --control-line: #bdeaff42;
   --text-accent: #aceff3;
   --call-mint: #a1efd1;
+  --call-user: #7ce6ff;
+  --call-mute-bg: #e45c7638;
+  --call-mute-border: #ff98ab85;
+  --call-mute-ink: #ffe1e7;
   background: radial-gradient(ellipse at 50% 10%, #183845 0, transparent 58%), var(--base);
 }
 .deep-ocean .app {
@@ -238,6 +242,7 @@ body[data-animation=thinking] .water-rings{display:none}
   border-radius: 35px;
   background: radial-gradient(ellipse at 50% 41%, #25596b 0, #153b4c 25%, #0c2635 53%, #091c28 76%);
   box-shadow: 0 32px 85px #0005;
+  overflow: hidden;
 }
 .deep-ocean .app::before {
   content: "";
@@ -250,10 +255,10 @@ body[data-animation=thinking] .water-rings{display:none}
   opacity: .4;
   pointer-events: none;
 }
-.deep-ocean .app-header {min-height: 68px; padding: 12px 25px; position: relative; z-index: 1}
+.deep-ocean .app-header {min-height: 68px; padding: 12px 25px; position: relative; z-index: 2}
 .deep-ocean .app-header h1 {margin: 0; color: #c6dfe8; font-size: 14px; font-weight: 600; white-space: nowrap}
 .call-header-actions {display: flex; align-items: center; gap: 14px}
-.call-clock {color: #a6c5d1; font-size: 14px; font-variant-numeric: tabular-nums; letter-spacing: .065em}
+.call-clock {color: #a6c5d1; font-size: 14px; font-variant-numeric: tabular-nums; letter-spacing: .065em; transition: opacity .2s ease}
 .deep-ocean .settings-entry {
   display: grid; place-items: center; width: 44px; min-width: 44px; padding: 0;
   border: 1px solid var(--line); border-radius: 50%; background: #aee9fe13; color: #d3edf6;
@@ -263,40 +268,96 @@ body[data-animation=thinking] .water-rings{display:none}
 .deep-ocean .settings-entry:focus-visible {outline: 2px solid #a5f1fa; outline-offset: 2px}
 .deep-ocean .settings-entry svg {width: 20px; height: 20px}
 .call-focus {display: grid; justify-items: center; align-content: center; overflow: hidden; padding: 9px 20px; text-align: center}
-.call-portrait {position: relative; isolation: isolate; width: clamp(80px, 24dvh, 146px); aspect-ratio: 1}
-.call-portrait img {display: block; width: 100%; height: 100%; border: 2px solid #b8eff736; border-radius: 50%; object-fit: cover; box-shadow: 0 8px 44px #04182561}
+.call-portrait {position: relative; isolation: isolate; width: clamp(80px, 21dvh, 146px); aspect-ratio: 1; border-radius: 50%}
+.call-portrait[data-loading=true]::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: radial-gradient(circle at 38% 32%, #47899f44, #143647aa);
+  border: 1px solid #b8eff728; animation: call-breathe 1.8s ease-in-out infinite;
+}
+.call-portrait img {display: block; width: 100%; height: 100%; border: 2px solid #b8eff736; border-radius: 50%; object-fit: cover; box-shadow: 0 8px 44px #04182561; transition: border-color .28s ease, box-shadow .28s ease, opacity .25s ease}
 .call-portrait img[hidden] {display: none}
-.call-rings {position: absolute; z-index: -1; inset: -13px; border: 1px solid #b1eaff3b; border-radius: 50%; box-shadow: 0 0 38px #91deff22}
-.call-rings::before,.call-rings::after {content: ""; position: absolute; inset: -16px; border: 1px solid #b1eaff26; border-radius: inherit}
-.call-rings::after {inset: -31px; border-color: #b1eaff18}
-.deep-ocean:is([data-ui-state=speaking],[data-ui-state=user_speaking]) .call-rings {border-color: #a5f6dd88; box-shadow: 0 0 38px #89efd05c; animation: call-ripple 1.65s ease-in-out infinite}
-.deep-ocean:is([data-ui-state=thinking],[data-ui-state=preparing],[data-ui-state=reconnecting]) .call-rings {animation: call-breathe 2s ease-in-out infinite}
-@keyframes call-ripple {50% {transform: scale(1.08); opacity: .68}}
+.call-rings {position: absolute; z-index: -1; inset: -13px; border: 1px solid #b1eaff36; border-radius: 50%; box-shadow: 0 0 36px #91deff1e; transition: border-color .28s ease, box-shadow .28s ease, opacity .28s ease}
+.call-rings::before,.call-rings::after {content: ""; position: absolute; inset: -16px; border: 1px solid #b1eaff22; border-radius: inherit; transition: border-color .28s ease, opacity .28s ease}
+.call-rings::after {inset: -31px; border-color: #b1eaff14}
+.deep-ocean[data-ui-state=preparing] .call-rings,
+.deep-ocean[data-ui-state=reconnecting] .call-rings {border-color: #8ee5f56e; box-shadow: 0 0 38px #7edbf03b; animation: call-dial-pulse 1.9s ease-out infinite}
+.deep-ocean[data-ui-state=listening]:not([data-muted=true]) .call-rings {border-color: #9be7f858; box-shadow: 0 0 36px #7cdcf22e; animation: call-listen-breathe 3.4s ease-in-out infinite}
+.deep-ocean:is([data-ui-state=user_speaking],[data-ui-state=interrupted]):not([data-muted=true]) .call-rings {border-color: #7ce6ff8c; box-shadow: 0 0 42px #66d9fa52; animation: call-user-ripple 1.4s ease-in-out infinite}
+.deep-ocean:is([data-ui-state=user_speaking],[data-ui-state=interrupted]):not([data-muted=true]) .call-portrait img {border-color: #7ce6ff70}
+.deep-ocean[data-ui-state=speaking] .call-rings {border-color: #a1efd199; box-shadow: 0 0 46px #89efd062; animation: call-ripple 1.55s ease-in-out infinite}
+.deep-ocean[data-ui-state=speaking] .call-rings::before {border-color: #a1efd14d}
+.deep-ocean[data-ui-state=speaking] .call-portrait img {border-color: #a1efd175}
+.deep-ocean:is([data-ui-state=thinking],[data-ui-state=buffering]) .call-rings {border-color: #95d9ec5c; box-shadow: 0 0 32px #82d3ea2c; animation: call-breathe 1.9s ease-in-out infinite}
+.deep-ocean[data-muted=true] .call-rings {animation: none; border-color: #ff9fb030; box-shadow: none; opacity: .52}
+@keyframes call-ripple {0%,100% {transform: scale(1); opacity: .92} 50% {transform: scale(1.09); opacity: .64}}
+@keyframes call-user-ripple {0%,100% {transform: scale(1); opacity: .95} 50% {transform: scale(1.06); opacity: .72}}
+@keyframes call-dial-pulse {0% {transform: scale(.97); opacity: .45} 65% {transform: scale(1.1); opacity: .88} 100% {transform: scale(1.14); opacity: .28}}
+@keyframes call-listen-breathe {0%,100% {transform: scale(1); opacity: .72} 50% {transform: scale(1.035); opacity: 1}}
 @keyframes call-breathe {50% {opacity: .44}}
-.call-focus h2 {margin: clamp(13px, 4dvh, 30px) 0 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(25px, 5vw, 34px); line-height: 1.2; font-weight: 650}
-.deep-ocean #status {min-height: 23px; color: #c5e0e9; font-size: 14px}
-.call-wave {display: flex; align-items: center; justify-content: center; gap: 4px; height: 24px; margin-top: 9px}
-.call-wave i {width: 3px; height: 3px; border-radius: 4px; background: #9bcad9; opacity: .75}
+@keyframes call-think-wave {0%,100% {height: 5px; opacity: .45} 50% {height: 15px; opacity: .95}}
+@keyframes drawer-up {from {opacity: 0; transform: translate(-50%, 16px)} to {opacity: 1; transform: translate(-50%, 0)}}
+.call-focus h2 {margin: clamp(12px, 3dvh, 26px) 0 6px; max-width: 100%; min-height: 1.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(24px, 5vw, 33px); line-height: 1.2; font-weight: 650; transition: opacity .22s ease}
+.call-focus h2[data-loading=true] {opacity: .35}
+.deep-ocean #status {min-height: 23px; color: #c5e0e9; font-size: 14px; transition: color .2s ease}
+.deep-ocean[data-muted=true] #status {color: #ffb8c5}
+.call-wave {display: flex; align-items: center; justify-content: center; gap: 5px; height: 24px; margin-top: 8px}
+.call-wave i {width: 3.5px; height: 3.5px; border-radius: 4px; background: #9bcad9; opacity: .38; transition: height .09s ease-out, background-color .22s ease, opacity .22s ease}
 .call-wave i:is(:nth-child(2),:nth-child(4)) {--wave-height: 17px}
 .call-wave i:nth-child(3) {--wave-height: 23px}
-.deep-ocean:is([data-ui-state=speaking],[data-ui-state=user_speaking]) .call-wave i {
-  height: max(3px, calc(var(--wave-height, 11px) * var(--call-volume,.3)));
+.deep-ocean[data-ui-state=preparing] .call-wave i,
+.deep-ocean[data-ui-state=reconnecting] .call-wave i {background: #8ee5f5; animation: call-think-wave 1.3s ease-in-out infinite}
+.deep-ocean[data-ui-state=listening]:not([data-muted=true]) .call-wave i {
+  height: max(4px, calc(var(--wave-height, 11px) * var(--call-volume, .24) * .72));
+  background: #8fd6e8; opacity: .82;
+}
+.deep-ocean:is([data-ui-state=user_speaking],[data-ui-state=interrupted]):not([data-muted=true]) .call-wave i {
+  height: max(4px, calc(var(--wave-height, 12px) * var(--call-volume, .45)));
+  background: var(--call-user); opacity: 1;
+}
+.deep-ocean[data-ui-state=speaking] .call-wave i {
+  height: max(4px, calc(var(--wave-height, 12px) * var(--call-volume, .45)));
   background: var(--call-mint); opacity: 1;
 }
-.deep-ocean[data-ui-state=thinking] .call-wave i {animation: call-breathe 1s ease-in-out infinite alternate}
-.deep-ocean[data-ui-state=thinking] .call-wave i:nth-child(even) {animation-delay: .18s}
-.call-history .conversation-heading button {background: #c6f3ff13; color: #c7e9ed; border: 1px solid transparent; padding: 0 10px; white-space: nowrap}
-.call-history .conversation-heading button:active {background: #c6f3ff2a}
+.deep-ocean:is([data-ui-state=thinking],[data-ui-state=buffering]) .call-wave i {background: #a4e3f0; animation: call-think-wave 1.15s ease-in-out infinite}
+.deep-ocean:is([data-ui-state=thinking],[data-ui-state=buffering],[data-ui-state=preparing],[data-ui-state=reconnecting]) .call-wave i:nth-child(2) {animation-delay: .12s}
+.deep-ocean:is([data-ui-state=thinking],[data-ui-state=buffering],[data-ui-state=preparing],[data-ui-state=reconnecting]) .call-wave i:nth-child(3) {animation-delay: .24s}
+.deep-ocean:is([data-ui-state=thinking],[data-ui-state=buffering],[data-ui-state=preparing],[data-ui-state=reconnecting]) .call-wave i:nth-child(4) {animation-delay: .36s}
+.deep-ocean:is([data-ui-state=thinking],[data-ui-state=buffering],[data-ui-state=preparing],[data-ui-state=reconnecting]) .call-wave i:nth-child(5) {animation-delay: .48s}
+.deep-ocean[data-muted=true] .call-wave i {animation: none; height: 3.5px; background: #9cb4c7; opacity: .28}
+.call-stage-hint {height: 20px; line-height: 20px; margin: 6px 0 0; font-size: 12px; color: #9de8db; opacity: 0; transition: opacity .22s ease; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%}
+.call-stage-hint[data-visible=true] {opacity: .9}
+.live-whisper {height: 44px; width: min(100%, 420px); margin: 8px 0 0; padding: 0 8px; display: grid; place-items: center; opacity: 0; transform: translateY(3px); transition: opacity .24s ease, transform .24s ease; pointer-events: none; overflow: hidden}
+.live-whisper[data-visible=true] {opacity: 1; transform: translateY(0)}
+.live-whisper p {margin: 0; font-size: 13px; line-height: 1.55; color: #d8eef5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; max-width: 100%; overflow-wrap: anywhere}
+.live-whisper[data-role=user] p {color: #a8ebff}
+.live-whisper[data-role=assistant] p {color: #dcf7f0}
+.live-whisper[data-partial=true] p::after {content: " ·"; opacity: .75}
+.history-backdrop {position: absolute; inset: 0; z-index: 3; background: rgba(4, 14, 22, 0.48); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); animation: settings-shade-in 160ms ease-out both}
+.drawer-handle {display: flex; justify-content: center; padding: 2px 0 6px; cursor: grab; touch-action: none; flex-shrink: 0}
+.drawer-handle span {width: 38px; height: 4px; border-radius: 99px; background: #bfe8f83d}
+.call-history .conversation-heading {gap: 10px}
+.conversation-heading-meta {display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap}
+.history-status-pill {display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px; font-size: 11px; line-height: 1.5; color: #cdeaf2; background: #bfefff18; border: 1px solid #bfefff28; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis}
+.history-status-dot {width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--call-mint)}
+.history-status-pill[data-tone=user] .history-status-dot {background: var(--call-user)}
+.history-status-pill[data-tone=thinking] .history-status-dot {background: #f5bc42}
+.history-status-pill[data-tone=muted] .history-status-dot {background: #ff7e96}
+.call-history .conversation-heading button {min-height: 36px; background: #c6f3ff16; color: #d3eef3; border: 1px solid #bdeaff20; border-radius: 10px; padding: 0 12px; font-size: 13px; white-space: nowrap; flex-shrink: 0}
+.call-history .conversation-heading button:active {background: #c6f3ff2c}
 .deep-ocean .call-history {
-  position: absolute; z-index: 4; top: 67px; bottom: calc(118px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
-  width: min(94%, 560px); padding: 13px 16px; border: 1px solid var(--line); border-radius: 20px;
-  background: #102531; box-shadow: 0 12px 44px #0007;
+  position: absolute; z-index: 4; top: 67px; bottom: calc(116px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
+  width: min(94%, 560px); padding: 8px 16px 12px; border: 1px solid #bdeaff36; border-radius: 22px;
+  background: rgba(13, 33, 44, 0.90); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 18px 50px #0008; animation: drawer-up 180ms cubic-bezier(.22,1,.36,1) both;
 }
+.deep-ocean .call-history.is-dragging {animation: none; transition: none}
 .deep-ocean .call-history .transcript {flex: 1; min-height: 0}
-.deep-ocean .call-history .conversation-heading h2 {margin: 0; font-size: 16px}
+.deep-ocean .call-history .conversation-heading h2 {margin: 0; font-size: 16px; font-weight: 600; color: #e6f4f9}
 .deep-ocean .call-history .stage-note {margin: 0}
+.scroll-latest {position: absolute; right: 16px; bottom: 16px; z-index: 2; min-height: 34px; padding: 5px 12px; border-radius: 99px; border: 1px solid #a1efd166; background: #143646eb; color: #d8faf0; font-size: 12px; box-shadow: 0 6px 20px #0006}
+.scroll-latest:active {background: #1c495e}
 .deep-ocean .call-dock {
-  position: relative; inset: auto; transform: none; height: auto; width: 100%; overflow: visible;
+  position: relative; z-index: 5; inset: auto; transform: none; height: auto; width: 100%; overflow: visible;
   flex-direction: row; align-items: center; justify-content: center; gap: clamp(12px, 5vw, 29px);
   background: transparent; border: 0;
   padding: 9px 16px calc(18px + var(--safe-bottom));
@@ -310,39 +371,70 @@ body[data-animation=thinking] .water-rings{display:none}
 .call-control:focus-visible .call-disc {outline: 2px solid #a5f1fa; outline-offset: 3px}
 .call-disc {
   display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%;
-  background: #d2f3ff12; border: 1px solid #c6f3ff28; transition: background .16s, transform .14s;
+  background: #d2f3ff12; border: 1px solid #c6f3ff28; transition: background .16s, border-color .16s, color .16s, transform .14s;
 }
 .call-disc svg {width: 22px; height: 22px}
 .call-control:not(:disabled):active .call-disc {background: #d2f3ff2a; transform: scale(.94)}
-.call-control[aria-pressed=true] .call-disc {background: #8ce9ce33; border-color: #9aeeda77; color: #e6fff7}
+#captions-toggle[aria-pressed=true] .call-disc {background: #8ce9ce33; border-color: #9aeeda77; color: #e6fff7}
+#mic-toggle[aria-pressed=true] {color: #ffc3ce}
+#mic-toggle[aria-pressed=true] .call-disc {background: var(--call-mute-bg); border-color: var(--call-mute-border); color: var(--call-mute-ink)}
 .call-control .mic-slash {visibility: hidden}
 .call-control[aria-pressed=true] .mic-slash {visibility: visible}
-.deep-ocean #start .call-disc {width: 63px; height: 63px; background: var(--call-mint); border-color: #bdf7e2; color: #13362d}
+.deep-ocean #start .call-disc {width: 63px; height: 63px; background: var(--call-mint); border-color: #bdf7e2; color: #13362d; box-shadow: 0 8px 24px #68e0b82e}
 .deep-ocean #start:not(:disabled):active .call-disc {background: #8be6c4; transform: scale(.94)}
 .deep-ocean #start .call-icon path {fill: currentColor}
-.deep-ocean #start:is([data-mode=end],[data-mode=cancel]) .call-disc {background: #db546c; border-color: #ffd5dd50; color: #fff}
+.deep-ocean #start:is([data-mode=end],[data-mode=cancel]) .call-disc {background: #db546c; border-color: #ffd5dd50; color: #fff; box-shadow: 0 8px 24px #db546c38}
 .deep-ocean #start:is([data-mode=end],[data-mode=cancel]):not(:disabled):active .call-disc {background: #c5445c; transform: scale(.94)}
 @media (hover: hover) and (pointer: fine) {
   .deep-ocean .settings-entry:hover {background: #bbefff2b}
   .call-history .conversation-heading button:hover {background: #c6f3ff26}
   .call-control:not(:disabled):hover .call-disc {background: #d2f3ff26; transform: translateY(-2px)}
+  #mic-toggle[aria-pressed=true]:not(:disabled):hover .call-disc {background: #e45c7650}
+  .scroll-latest:hover {background: #1c495e}
 }
 .deep-ocean #start:is([data-mode=end],[data-mode=cancel]) .call-icon {display: none}
 .deep-ocean #start:is([data-mode=end],[data-mode=cancel]) .hangup-icon {display: block}
 .deep-ocean[data-notice=true] .app {padding-top: 43px}
 .deep-ocean #notice {width: min(calc(var(--viewport-width) - 24px), 650px); top: calc(var(--viewport-top) + max(8px,var(--safe-top)))}
-.deep-ocean #settings-sheet {background: #112630; color: var(--text)}
+.deep-ocean #settings-sheet {background: #0f232e; color: var(--text)}
 .deep-ocean #settings-sheet[open] {animation: settings-shade-in 140ms ease-out both}
 .deep-ocean #settings-sheet[open].settings-closing {animation: settings-shade-out 120ms ease-in both}
-.deep-ocean .sheet-header h2 {font-size: 21px; margin: 0}
+.deep-ocean #settings-sheet.is-dragging {animation: none; transition: none}
+.sheet-handle {padding: 8px 0 2px}
+.sheet-header-title {display: flex; align-items: center; gap: 10px; min-width: 0}
+.settings-toast {font-size: 11px; color: var(--call-mint); opacity: 0; transition: opacity .2s ease; white-space: nowrap}
+.settings-toast[data-visible=true] {opacity: 1}
+.deep-ocean .sheet-header {background: #0f232e; border-bottom: 1px solid #bdeaff1c}
+.deep-ocean .sheet-header h2 {font-size: 19px; font-weight: 600; margin: 0}
 .deep-ocean .sheet-header button {width: 44px; min-width: 44px; display: grid; place-items: center; padding: 0}
+.deep-ocean .sheet-body {padding: 4px 16px max(16px, env(safe-area-inset-bottom))}
+.settings-card {background: #152e3d; border: 1px solid #bdeaff1f; border-radius: 16px; padding: 2px 14px 6px; margin-top: 12px}
+.settings-card > summary {list-style: none; pointer-events: none; min-height: 28px; padding: 8px 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: #8cb2c4; border-bottom: 1px solid #bdeaff16}
+.settings-card > summary::-webkit-details-marker {display: none}
+.settings-card .setting {border-bottom: 1px solid #bdeaff16; padding: 11px 0}
+.settings-card .setting:last-of-type {border-bottom: 0}
+.settings-card .setting-label {display: block; font-size: 14px; color: var(--text)}
+.settings-card .setting-label small {display: block; font-size: 12px; color: var(--muted); margin-top: 2px}
+.setting-row-top {display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%}
+.settings-card output {float: none; padding: 2px 9px; border-radius: 99px; background: #bfefff18; color: var(--text-accent); font-size: 12px; font-weight: 500}
+.segmented {display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; border-radius: 12px; background: #0c1f2a; border: 1px solid #bdeaff1f; margin-top: 4px}
+.segmented button {min-height: 36px; padding: 6px 8px; border: 0; border-radius: 9px; background: transparent; color: #9ec0d0; font-size: 13px; font-weight: 500; transition: background .16s, color .16s}
+.segmented button[aria-checked=true] {background: #244b5e; color: #eef9fc; box-shadow: 0 2px 8px #0003}
+.segmented button:focus-visible {outline: 2px solid #a5f1fa; outline-offset: 2px}
+.settings-advanced {background: #122733; border: 1px solid #bdeaff1a; border-radius: 16px; padding: 2px 14px; margin-top: 12px}
+.settings-advanced > summary {list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 46px; padding: 10px 0; font-size: 14px; font-weight: 500; color: #b9d5e2}
+.settings-advanced > summary::-webkit-details-marker {display: none}
+.settings-advanced > summary::after {content: ""; width: 8px; height: 8px; border-right: 1.8px solid currentColor; border-bottom: 1.8px solid currentColor; transform: rotate(45deg); margin-right: 4px; transition: transform .18s ease}
+.settings-advanced[open] > summary::after {transform: rotate(-135deg) translateY(-2px)}
+.settings-advanced .setting {border-bottom: 1px solid #bdeaff16; padding: 10px 0}
 .deep-ocean .setting select {background: #203b4b; color: var(--text)}
 .deep-ocean .setting small,.deep-ocean .mic-meter,.sensitivity-scale {color: var(--muted)}
-.sensitivity-scale {display: flex; justify-content: space-between; margin: 0 0 8px; font-size: 12px}
+.sensitivity-scale {display: flex; justify-content: space-between; margin: 0 0 6px; font-size: 12px}
 @media (min-width: 700px) {
+  .sheet-handle {display: none}
   .deep-ocean #settings-sheet {
     left: auto; right: max(20px, env(safe-area-inset-right)); top: calc(var(--viewport-top) + max(20px,var(--safe-top)));
-    width: 385px; transform: none;
+    width: 392px; transform: none;
   }
 }
 @media (max-width: 699px), (max-height: 550px) {
@@ -360,7 +452,9 @@ body[data-animation=thinking] .water-rings{display:none}
   .call-portrait {width: 68px}
   .call-rings::after {display: none}
   .call-focus h2 {margin-top: 8px}
-  .call-wave {margin-top: 1px; height: 11px}
+  .call-wave {margin-top: 1px; height: 12px}
+  .call-stage-hint {height: 16px; line-height: 16px; margin-top: 2px; font-size: 11px}
+  .live-whisper {display: none}
   .deep-ocean .call-dock {padding-top: 4px; padding-bottom: calc(6px + var(--safe-bottom))}
   .call-control {min-height: 58px; gap: 2px}
   .call-control .call-disc,.deep-ocean #start .call-disc {width: 44px; height: 44px}

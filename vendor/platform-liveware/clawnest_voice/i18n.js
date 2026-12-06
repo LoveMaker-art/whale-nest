@@ -287,6 +287,17 @@ SSE 尚未连接，请稍后重试。|SSE is not connected. Try again shortly.|S
 测试已停止。已保留结果；连接恢复后会补传摘要。|Test stopped. Results saved; the summary will upload after reconnecting.|測試已停止。已保留結果；連線恢復後會補傳摘要。|テスト停止。結果を保持し、再接続後に概要を送信します。|Prueba detenida. Resultados guardados; el resumen se subirá al reconectar.|테스트 중지. 결과가 저장되었으며 연결 복구 후 요약을 업로드합니다.
 ：测试中（10 秒）|: testing (10 seconds)|：測試中（10 秒）|：テスト中（10秒）|: probando (10 segundos)|: 테스트 중 (10초)
 / 缺|/ missing|/ 缺|/ 欠落|/ faltan|/ 누락
+声音与故障排查|Audio & troubleshooting|聲音與故障排查|音声とトラブル解決|Audio y solución de problemas|오디오 및 문제 해결
+回到最新|Latest|回到最新|最新へ|Ir al final|최신으로
+通话已结束|Call ended|通話已結束|通話終了|Llamada finalizada|통화 종료
+通话已结束 · |Call ended · |通話已結束 · |通話終了 · |Llamada finalizada · |통화 종료 · 
+已保存 · 下一句生效|Saved · next turn|已儲存 · 下一句生效|保存済み · 次の発話から反映|Guardado · siguiente frase|저장됨 · 다음 발화부터 적용
+已保存|Saved|已儲存|保存済み|Guardado|저장됨
+正在接通…|Connecting…|正在接通…|接続中…|Conectando…|연결 중…
+即将接通…|Almost ready…|即將接通…|まもなく接続…|Casi listo…|곧 연결됩니다…
+说完后再听你|Listening resumes after reply|說完後再聽你|話し終えてから聞きます|Escucha al terminar|답변 후 다시 듣습니다
+通话记录会留在这里|Your call transcript appears here|通話記錄會留在這裡|通話の記録がここに残ります|El registro de la llamada aparecerá aquí|통화 기록이 여기에 남습니다
+接通后，对话文字会实时显示在这里。|Once connected, your conversation appears here live.|接通後，對話文字會即時顯示在這裡。|接続すると、会話の文字がリアルタイムで表示されます。|Al conectar, la conversación aparecerá aquí en vivo.|연결되면 대화 내용이 실시간으로 여기에 표시됩니다.
 `.trim().split('\n'));
   const catalog = Object.create(null);
   for (const row of rows) {

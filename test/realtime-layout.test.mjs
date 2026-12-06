@@ -153,6 +153,7 @@ test('idle record button toggles empty transcript immediately and settings defau
   t.after(() => browser.close());
   const context = await browser.newContext({viewport:{width:390,height:844}, reducedMotion:'reduce', locale:'zh-CN'});
   const page = await context.newPage();
+  page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -278,6 +279,7 @@ test('brief mid-call disconnect replays an unaccepted utterance with the same cl
   t.after(() => browser.close());
   const context = await browser.newContext({viewport:{width:390,height:844}, reducedMotion:'reduce', locale:'zh-CN'});
   const page = await context.newPage();
+  page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -339,4 +341,116 @@ test('brief mid-call disconnect replays an unaccepted utterance with the same cl
   assert.equal(ends[0].connection, 1);
   assert.equal(ends[1].connection, 2);
   assert.equal(replayedId, ends[0].id, 'reconnect replay must preserve the exact client_turn_id for server idempotency');
+});
+
+test('interactive UX upgrades: idle clock, whisper preview, mute state, drawer backdrop/scroll-latest, segmented settings and hangup summary', {timeout:25000}, async t => {
+  const browser = await chromium.launch({headless:true});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:390,height:844}, reducedMotion:'reduce', locale:'zh-CN'});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('**/*', async route => {
+    const name = new URL(route.request().url()).pathname.slice(1) || 'page.html';
+    if (['page.html','page.css','i18n.js','voice.js','diagnostic.js','recorder.js','page.js'].includes(name)) {
+      const contentType = name.endsWith('.css') ? 'text/css' : name.endsWith('.js') ? 'text/javascript' : 'text/html';
+      const body = await readFile(new URL(name, assets));
+      await route.fulfill({contentType, body: name === 'page.html' ? body.toString().replaceAll('__VOICE_BUILD_ID__','abcdef012345') : body});
+    } else if (name === 'profile') await route.fulfill({json:{name:'鲸鱼娘', avatar:origin + '/default-avatar.png'}});
+    else if (name === 'default-avatar.png') await route.fulfill({contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="skyblue"/></svg>'});
+    else if (['phone-events','startup-status'].includes(name)) await route.fulfill({json:{}});
+    else throw Error('Unexpected: ' + name);
+  });
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext(), output = audio.createMediaStreamDestination();
+      const oscillator = audio.createOscillator(), gain = audio.createGain();
+      gain.gain.value = 0;
+      oscillator.connect(gain).connect(output); oscillator.start();
+      await audio.resume();
+      window.fixtureMicrophone = active => { gain.gain.value = active ? .2 : 0; };
+      output.stream.getAudioTracks()[0].addEventListener('ended', () => audio.close());
+      return output.stream;
+    };
+  });
+  let socket, turn;
+  let uploaded;
+  const utterance = new Promise(resolve => { uploaded = resolve; });
+  await page.routeWebSocket('**/ws', ws => {
+    socket = ws;
+    ws.onMessage(data => {
+      if (typeof data !== 'string') return;
+      const frame = JSON.parse(data);
+      if (frame.type === 'start') {
+        ws.send(JSON.stringify({type:'session', state:'started', session_id:'vs_22222222222222222222222222222222',
+          role:'owner', elapsed_seconds:75, session_limit_seconds:600, daily_remaining_seconds:null,
+          input_sample_rate:16000, downstream_transport:'ws', upload_mode:'batch',
+          vad:{calibration_ms:40, attack_ms:40, min_speech_ms:40, hangover_ms:80}, max_utterance_seconds:30}));
+        ws.send(JSON.stringify({type:'call_ready', session_id:'vs_22222222222222222222222222222222'}));
+      } else if (frame.type === 'utterance_end') { turn = frame.client_turn_id; uploaded(); }
+    });
+  });
+  await page.goto(origin + '/?text_sync=off');
+  await page.locator('#agent-avatar').waitFor({state:'visible'});
+  // 1. Idle hides fake 00:00 clock and resolves companion name cleanly.
+  assert.equal((await page.locator('#time').textContent()).trim(), '');
+  assert.equal((await page.locator('#agent-name').textContent()).trim(), '鲸鱼娘');
+  assert.equal(await page.locator('#agent-name').getAttribute('data-loading'), null);
+  // 2. Settings segmented controls + collapsed advanced section with mic meter.
+  await page.locator('#settings-open').click();
+  assert.equal(await page.locator('#section-debug').getAttribute('open'), null);
+  assert.equal(await page.locator('#section-debug #mic-level').count(), 1);
+  await page.locator('.segmented[data-for="barge-sensitivity"] button[data-value="high"]').click();
+  assert.equal(await page.locator('#barge-sensitivity').inputValue(), 'high');
+  assert.equal(await page.locator('.segmented[data-for="barge-sensitivity"] button[data-value="high"]').getAttribute('aria-checked'), 'true');
+  await page.locator('.segmented[data-for="text-sync"] button[data-value="audio"]').click();
+  assert.equal(await page.locator('#text-sync').inputValue(), 'audio');
+  await page.locator('.segmented[data-for="text-sync"] button[data-value="text"]').click();
+  assert.equal(await page.locator('#text-sync').inputValue(), 'text');
+  assert.equal(await page.locator('#settings-toast').getAttribute('data-visible'), 'true');
+  await page.locator('#settings-close').click();
+  await page.locator('#settings-sheet').waitFor({state:'hidden'});
+  // 3. Dial and speak -> whisper preview + companion speaker + status pill + backdrop close + scroll-latest.
+  await page.locator('#start').click();
+  await page.waitForFunction(() => document.body.dataset.uiState === 'listening');
+  assert.equal((await page.locator('#time').textContent()).trim(), '01:15');
+  await page.evaluate(() => window.fixtureMicrophone(true));
+  await page.waitForFunction(() => document.body.dataset.uiState === 'user_speaking');
+  await page.evaluate(() => window.fixtureMicrophone(false));
+  await utterance;
+  socket.send(JSON.stringify({type:'transcript_partial', client_turn_id:turn, text:'今天海风好舒服'}));
+  await page.waitForFunction(() => document.getElementById('live-whisper').dataset.visible === 'true');
+  assert.equal((await page.locator('#live-whisper-text').textContent()).trim(), '今天海风好舒服');
+  assert.equal(await page.locator('#live-whisper').getAttribute('data-role'), 'user');
+  socket.send(JSON.stringify({type:'transcript', client_turn_id:turn, text:'今天海风好舒服呀'}));
+  socket.send(JSON.stringify({type:'turn', client_turn_id:turn}));
+  const longReply = '海风确实很舒服，晚上一起看星星吧。\n'.repeat(35);
+  socket.send(JSON.stringify({type:'subtitle', client_turn_id:turn, text:longReply, text_seq:1}));
+  await page.waitForFunction(len => document.getElementById('reply').textContent.length >= len, longReply.length);
+  // Open drawer -> check companion nickname, live status pill, scroll-latest, backdrop close.
+  await page.locator('#captions-toggle').click();
+  await page.locator('#call-history').waitFor({state:'visible'});
+  assert.equal((await page.locator('#reply-speaker').textContent()).trim(), '鲸鱼娘');
+  assert.equal(await page.locator('#history-status-pill').isVisible(), true);
+  await page.locator('#transcript').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+  await page.locator('#scroll-latest').waitFor({state:'visible'});
+  await page.locator('#scroll-latest').click();
+  await page.locator('#scroll-latest').waitFor({state:'hidden'});
+  // Clicking backdrop closes drawer.
+  await page.locator('#history-backdrop').click({position:{x:10, y:10}});
+  await page.locator('#call-history').waitFor({state:'hidden'});
+  // 4. Mute state sets data-muted="true" and switches status.
+  socket.send(JSON.stringify({type:'turn_complete', client_turn_id:turn}));
+  await page.waitForFunction(() => document.body.dataset.uiState === 'listening');
+  await page.locator('#mic-toggle').click();
+  assert.equal(await page.evaluate(() => document.body.dataset.muted), 'true');
+  assert.equal((await page.locator('#status').textContent()).trim(), '麦克风已静音');
+  // 5. Hangup retains call duration summary and records (past the 600ms accidental-tap guard).
+  await page.waitForTimeout(650);
+  await page.locator('#start').click();
+  await page.waitForFunction(() => document.body.dataset.uiState === 'ended');
+  assert.match((await page.locator('#status').textContent()).trim(), /^通话已结束 · 01:1[5-9]$/);
+  assert.match((await page.locator('#time').textContent()).trim(), /^01:1[5-9]$/);
 });

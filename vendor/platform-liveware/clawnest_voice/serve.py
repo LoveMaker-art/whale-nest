@@ -504,6 +504,8 @@ class Server:
                     body = body.replace(b'__VOICE_VISIT_ID__', visit_id.encode())
                     if self.telemetry is not None:
                         self.telemetry.server('page_requested', visit_id=visit_id)
+                    if hasattr(self.manager, 'prewarm'):
+                        self.manager.prewarm()
                 etag = '"' + hashlib.sha256(body).hexdigest() + '"' if filename.endswith(('.js', '.css')) else None
                 cached = etag and any(tag.strip() in (etag, 'W/' + etag, '*')
                     for tag in headers.get('if-none-match', '').split(','))

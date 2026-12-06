@@ -2,6 +2,7 @@ import {installAurabotBridge} from './connect-bridge.mjs';
 import {createDshBridgeWire} from './dsh-bridge-wire.mjs';
 import {createDshBridgeInteractions} from './dsh-bridge-interactions.mjs';
 import {createDshBridgeSessions} from './dsh-bridge-sessions.mjs';
+import {startDshVoiceRuntime} from './dsh-voice-runtime.mjs';
 import {bridgeProtocol,requiredPositiveInteger,requiredString,optionalString} from './dsh-bridge-contract.mjs';
 
 const inject=['agents','agentLoop','sessions','sessionPersistence','llm','tools','systemPrompt','permissionPresets',
@@ -19,7 +20,7 @@ export function createWhaleDshBridgeEntry({encodeBridgeFrame,pageHistoryEvents,r
   async apply(ctx,config={}){
    const maxFrameBytes=requiredPositiveInteger(config.maxFrameBytes,'Bridge maxFrameBytes');
    const wire=createDshBridgeWire({maxFrameBytes,encodeBridgeFrame});
-   let business,disposed=false,markInstalled;
+   let business,voiceRuntime,disposed=false,markInstalled;
    const installed=new Promise(resolve=>{markInstalled=resolve;});
    const native=createDshBridgeSessions(ctx,{companion:()=>business,pageHistoryEvents});
    const interactions=createDshBridgeInteractions(ctx,{wire,handles:native.handles,
@@ -29,7 +30,7 @@ export function createWhaleDshBridgeEntry({encodeBridgeFrame,pageHistoryEvents,r
     native.captureServices();
     await wire.send({type:'hello',protocol:{...bridgeProtocol,build:requiredString(config.build,'Bridge build'),maxFrameBytes},
      home:requiredString(config.home,'DSH Home'),profile:optionalString(config.profile)??null,
-     capabilities:native.capabilities(questions)});
+     capabilities:{...native.capabilities(questions),directVoiceBridge:Boolean(voiceRuntime?.active)}});
    });
    hello.catch(error=>{if(!disposed)wire.terminate('hello failed: '+(error?.message??error));});
    const offEvents=ctx.on('session/event',(session,event)=>{
@@ -37,26 +38,39 @@ export function createWhaleDshBridgeEntry({encodeBridgeFrame,pageHistoryEvents,r
     interactions.observe(handle.agent,event);
     wire.send({type:'event',sessionId:id,event}).catch(error=>wire.terminate('event write failed: '+(error?.message??error)));
    });
+   const serialized=(name,fn)=>async params=>{
+    voiceRuntime?.onSessionActivity(name,params?.sessionId);
+    const run=()=>fn(params);
+    return voiceRuntime?.active?voiceRuntime.serialize(run):run();
+   };
    const methods={...native.methods,
+    create:serialized('create',native.methods.create),
+    resume:serialized('resume',native.methods.resume),
+    prompt:serialized('prompt',native.methods.prompt),
+    archive:serialized('archive',native.methods.archive),
     companionExpression:params=>business.express(params),cancelCompanionExpression:params=>business.cancelExpression(params),
     companionVoiceMode:params=>business.voiceMode(params),companionVoiceSpeech:params=>business.voiceSpeech(params),
     cancelCompanionVoiceSpeech:params=>business.cancelVoiceSpeech(params),companionVoicePlayback:params=>business.voicePlayback(params),
     companionStatus:params=>business.inspect(params.sessionId),interactionResponse:params=>interactions.respond(params),
     async shutdown(){
+     await voiceRuntime?.close();
      await business.dispose();interactions.cancelAll('DSH Bridge is shutting down');await native.closeAll();
      return {disposed:true};
     },
    };
    async function dispose(){
     if(disposed)return;disposed=true;markInstalled();
+    await voiceRuntime?.close();
     await business?.dispose();offEvents();await interactions.dispose();await hello.catch(()=>{});
     interactions.cancelAll('DSH Bridge disposed');wire.stopReading();await native.closeAll();await wire.dispose();
    }
    try{
+    const resolvedConfigPath=config.aurabotConfigPath??resolveConfigPath(config);
     business=await installAurabotBridge(ctx,{...businessAdapters,handles:native.handles,ready:hello,
-     configPath:config.aurabotConfigPath??resolveConfigPath(config),
+     configPath:resolvedConfigPath,
      activate:sessionId=>wire.enqueue(()=>methods.resume({sessionId})),
     });
+    voiceRuntime=await startDshVoiceRuntime({ctx,configPath:resolvedConfigPath,handles:native.handles,methods:native.methods,business,ready:hello});
     wire.start(methods,(method,params)=>business.record(method,params));
     ctx.provide('sdkSessionActivation',{ready:true});markInstalled();
     return dispose;

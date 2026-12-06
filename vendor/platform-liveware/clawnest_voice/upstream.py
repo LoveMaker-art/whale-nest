@@ -322,6 +322,15 @@ class Plugin:
     async def prepare_call(self, call_id):
         return await self.post('/calls/' + quote(call_id, safe='') + '/prepare', {})
 
+    async def prewarm(self):
+        try:
+            async with asyncio.timeout(2.0):
+                async with self.http.request('POST', '/voice/v1/prewarm', self.headers(), b'{}') as response:
+                    if 200 <= response.status < 300:
+                        await response.json()
+        except (VoiceError, OSError, TimeoutError, asyncio.IncompleteReadError):
+            pass
+
     async def cancel(self, turn_id, delivered):
         return await self.post('/turns/' + quote(turn_id, safe='') + '/cancel', {'delivered_text': delivered})
 
@@ -542,7 +551,7 @@ class StreamingUtterance:
         self.queue = asyncio.Queue(8)  # Bounded setup/write buffering; PCM stays in gateway RAM for fallback.
         self.task_id = str(uuid.uuid4())
         self.socket = None
-        self.failed = self.finishing = self.closed = False
+        self.failed = self.finishing = self.closed = self.fell_back = False
         self.task = asyncio.create_task(self._run())
 
     def feed(self, data):
@@ -579,7 +588,7 @@ class StreamingUtterance:
         sentences, committed = {}, set()
         try:
             async with asyncio.timeout(min(45, self.config.max_utterance_seconds + 10)):
-                async with asyncio.timeout(min(5, self.config.request_timeout)):
+                async with asyncio.timeout(min(3, self.config.request_timeout)):
                     self.socket = await ASRWebSocket.connect(self.transcriber.hub.stream_http,
                         self.transcriber.hub.key, self.config.stt_stream_model)
                     await self.socket.json({'header': {'action': 'run-task', 'task_id': self.task_id,
@@ -666,7 +675,7 @@ class StreamingUtterance:
                 try:
                     self.queue.put_nowait(None)
                     # Absolute deadline from utterance_end: partials cannot renew it.
-                    text = await asyncio.wait_for(asyncio.shield(self.task), min(3, self.config.request_timeout))
+                    text = await asyncio.wait_for(asyncio.shield(self.task), min(1.5, self.config.request_timeout))
                 except (asyncio.QueueFull, TimeoutError):
                     self.failed = True
                 except asyncio.CancelledError:
@@ -674,6 +683,7 @@ class StreamingUtterance:
                         raise
             if text and not self.failed:
                 return text
+            self.fell_back = True
             await self.close()
             upstream_audit('stt_stream_fallback', reason='stream_unavailable')
             return await self.transcriber.hub.transcribe(audio, encoding, sample_rate)

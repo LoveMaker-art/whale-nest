@@ -20,7 +20,7 @@ export function verifiedRealtimePublicOrigin(value) {
   return value;
 }
 
-function profileReader({delivery,route}) {
+export function profileReader({delivery,route}) {
   if (!delivery?.connectBin || !delivery.configPath || !route.account) return undefined;
   return async signal => {
     const {stdout} = await run(delivery.connectBin,['tool','call','clawchat_get_account_profile',
@@ -34,7 +34,7 @@ function profileReader({delivery,route}) {
 
 export const voiceSessionPort = options => options.realtime?.bridgePort ?? 8896;
 
-function voiceSessionSecret(options) {
+export function voiceSessionSecret(options) {
   const directory = join(options.dataDir, 'realtime');
   mkdirSync(directory, {recursive:true, mode:0o700});
   const file = join(directory, 'session-secret');

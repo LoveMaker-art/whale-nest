@@ -234,6 +234,8 @@ class Session:
         self.tts_gate = asyncio.Lock()
         self.tts_last_start = float('-inf')
         self.tts_throttled_until = float('-inf')
+        self.stt_stream_failures = 0
+        self.stt_stream_disabled = False
 
     def client_frame(self):
         now = self.manager.clock()
@@ -342,7 +344,8 @@ class Session:
                 started=self.manager.clock(), candidate=data.get('candidate') is True,
                 mode=data.get('upload_mode', 'batch'))
             upload = self.upload
-            if (self.config.stt_mode == 'stream' and upload['mode'] == 'stream'
+            if (self.config.stt_mode == 'stream' and not self.stt_stream_disabled
+                    and upload['mode'] == 'stream'
                     and client_id not in self.history and hasattr(self.manager.stt, 'open_stream')):
                 async def partial(text):
                     if self.closed:
@@ -559,8 +562,17 @@ class Session:
         producer = consumer = None
         try:
             async with asyncio.timeout(self.config.turn_timeout):
-                text = (await turn.stt_stream.finish(audio, encoding, rate) if turn.stt_stream
-                        else await self.manager.stt.transcribe(audio, encoding, rate))
+                if turn.stt_stream:
+                    text = await turn.stt_stream.finish(audio, encoding, rate)
+                    if getattr(turn.stt_stream, 'fell_back', False):
+                        self.stt_stream_failures += 1
+                        if self.stt_stream_failures >= 2 and not self.stt_stream_disabled:
+                            self.stt_stream_disabled = True
+                            audit('stt_stream_circuit_open', self.id, failures=self.stt_stream_failures)
+                    else:
+                        self.stt_stream_failures = 0
+                else:
+                    text = await self.manager.stt.transcribe(audio, encoding, rate)
                 audio = None
                 turn.stamps['stt_done'] = self.manager.clock() * 1000
                 normalized = ''.join(c for c in unicodedata.normalize('NFKC', text).casefold() if c.isalnum())

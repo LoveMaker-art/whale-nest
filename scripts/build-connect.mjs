@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export const bridgeAssets=['deepseek-harness-tool-policy.mjs','deepseek-harness-question-provider.mjs',
  'deepseek-harness-frame.mjs','deepseek-harness-history.mjs'];
-const ownedModules=['dsh-bridge.mjs','dsh-bridge-contract.mjs','dsh-bridge-wire.mjs','dsh-bridge-interactions.mjs','dsh-bridge-sessions.mjs'];
+const ownedModules=['dsh-bridge.mjs','dsh-bridge-contract.mjs','dsh-bridge-wire.mjs','dsh-bridge-interactions.mjs','dsh-bridge-sessions.mjs','dsh-voice-runtime.mjs'];
 const sha=value=>createHash('sha256').update(value).digest('hex');
 
 /** Package our entry and four unchanged, licensed protocol helpers. No

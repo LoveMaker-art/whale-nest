@@ -22,7 +22,7 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString() || '{}');
 }
 
-export async function startPlatformVoiceBridge(options,{secret,withCallSession,listModels,readProfile,port=0}) {
+export async function startPlatformVoiceBridge(options,{secret,withCallSession,listModels,readProfile,onPrewarm,onCallClosed,port=0}) {
   const route = options.clawchat.route;
   if (typeof withCallSession !== 'function') throw Error('Shared voice runtime is unavailable');
   const ownerSession = {chatId:route.conversation,ownerId:route.sender};
@@ -228,7 +228,7 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
         if (current.latest) await cancel(current.latest,current.latest.played);
       } finally {
         for (const turn of current.byClient.values()) turns.delete(turn.id);
-        if (call===current){call=undefined;activity(false);}
+        if (call===current){call=undefined;activity(false);onCallClosed?.();}
       }
     })();
     return current.closing;
@@ -256,6 +256,12 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
       if (supplied.length !== secret.length || !timingSafeEqual(supplied,secret)) throw fault(403,'invalid_secret');
       const path = req.url;
       if (req.method === 'GET' && path === '/voice/v1/profile') return json(200,currentProfile());
+      if (req.method === 'POST' && path === '/voice/v1/prewarm') {
+        await readBody(req);
+        currentProfile();
+        onPrewarm?.();
+        return json(200,{warmed:true});
+      }
       if (req.method === 'GET' && path === '/voice/v1/settings') {
         const voice = readState(join(options.dataDir,'aurabot/config.json'),null)?.voice?.platformVoice
           || options.speech.voice || defaultPlatformVoice;

@@ -143,6 +143,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
           ...(options.callSessionReader?{readCurrent:options.callSessionReader}:{})});
       };
       const adapter=new Proxy(official,{get(target,key){
+        if(key==='directVoiceBridge')return ()=>Boolean(bridge?.hello?.capabilities?.directVoiceBridge);
         if(key==='withCallSession')return async(request,signal,run)=>{
           await target.prepare?.();const shared=getCall();
           assert.ok(shared,'Call instance configuration is missing');return shared.run(request,signal,run);

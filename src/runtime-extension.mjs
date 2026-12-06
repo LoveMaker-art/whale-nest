@@ -56,7 +56,7 @@ export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDeliver
               };
               let voiceSession, voiceRoute, closing=false;
               function startVoiceSession(options = optionalOptions()) {
-                if (closing || voiceSession || !options.realtime?.enabled || options.realtime?.sessionEnabled===false || !options.clawchat?.route) return;
+                if (closing || voiceSession || adapter.directVoiceBridge?.() || !options.realtime?.enabled || options.realtime?.sessionEnabled===false || !options.clawchat?.route) return;
                 voiceRoute=JSON.stringify(options.clawchat.route);
                 voiceSession = startRuntimeVoiceSession(options, {
                   withCallSession:(...args)=>adapter.withCallSession(...args),

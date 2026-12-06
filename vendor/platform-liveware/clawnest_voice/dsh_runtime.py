@@ -13,11 +13,27 @@ from .config import Config
 from .gateway import Manager
 from .quota import QuotaStore
 from .serve import Server
-from .upstream import Hub, Plugin, VoiceError
+from .upstream import Hub, Plugin, VoiceError, StreamingTranscriber
 from .telemetry import TelemetryStore, TraceHandler
 
 
 class DshVoiceManager(Manager):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.hub_base = ''
+        self.hub_key = ''
+        self._last_prewarm = float('-inf')
+        self._prewarm_task = None
+
+    def prewarm(self):
+        now = time.monotonic()
+        if self._prewarm_task and not self._prewarm_task.done():
+            return
+        if now - self._last_prewarm < 3.0:
+            return
+        self._last_prewarm = now
+        self._prewarm_task = asyncio.create_task(self.plugin.prewarm())
+
     async def profile(self):
         try:
             async with self.plugin.http.request('GET', '/voice/v1/profile', self.plugin.headers()) as response:
@@ -59,12 +75,15 @@ class DshVoiceManager(Manager):
                 settings = await response.json()
             config = replace(self.config, tts_voice=settings['voice'])
             config.validate()
-            self.tts = Hub(self.hub_base, self.stt.key, config)
+            self.tts = Hub(self.hub_base, self.hub_key, config)
         session = await super().open(*args, **kwargs)
         session.dsh_prepare = asyncio.create_task(self.prepare(session))
         return session
 
     async def close(self):
+        if self._prewarm_task and not self._prewarm_task.done():
+            self._prewarm_task.cancel()
+            await asyncio.gather(self._prewarm_task, return_exceptions=True)
         preparing = [session.dsh_prepare for session in self.sessions.values()]
         await super().close()
         if preparing:
@@ -72,7 +91,9 @@ class DshVoiceManager(Manager):
 
 
 async def main(settings):
+    stt_mode = settings.get('stt_mode') if settings.get('stt_mode') in ('stream', 'batch') else 'stream'
     config = Config(port=settings['port'] or 8897, stt_model=settings['asr_model'],
+                    stt_mode=stt_mode,
                     tts_model=settings['tts_model'], tts_voice=settings['voice'],
                     tts_sample_rate=settings['sample_rate'], tts_mode='http',
                     max_sessions=1, diagnostic_enabled=False)
@@ -82,9 +103,10 @@ async def main(settings):
     quota = QuotaStore(path / 'quota.sqlite3', config.friend_daily_seconds)
     os.chmod(path / 'quota.sqlite3', 0o600)
     hub = Hub(settings['base'], settings['key'], config)
+    stt = StreamingTranscriber(hub) if config.stt_mode == 'stream' else hub
     plugin = Plugin(settings['bridge'], lambda: settings['secret'],
                     config.request_timeout, config.plugin_events_gap_seconds)
-    manager = DshVoiceManager(config, settings['owner'], hub, hub, plugin, quota)
+    manager = DshVoiceManager(config, settings['owner'], stt, hub, plugin, quota)
     manager.telemetry = TelemetryStore(path / 'telemetry.sqlite3')
     voice_log = logging.getLogger('voice')
     handler = TraceHandler(manager.telemetry)
@@ -95,6 +117,7 @@ async def main(settings):
     console.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
     voice_log.addHandler(handler); voice_log.addHandler(console)
     manager.hub_base = settings['base']
+    manager.hub_key = settings['key']
     server = Server(manager, public_origin=settings['public_origin'],
                     default_avatar=Path(settings['default_avatar']).read_bytes())
     stop = asyncio.Event()

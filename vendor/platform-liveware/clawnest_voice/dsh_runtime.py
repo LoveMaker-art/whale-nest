@@ -112,11 +112,12 @@ class DshVoiceManager(Manager):
             self.telemetry.server('runtime_ready', call_id=session.id,
                                   duration_ms=round((time.monotonic()-started)*1000,3))
             if not session.closed:
-                await session.emit(dict(type='call_ready', session_id=session.id))
+                invite = prep.get('opening_invite') if isinstance(prep, dict) else None
+                has_opening = isinstance(invite, dict)
+                await session.emit(dict(type='call_ready', session_id=session.id, opening_invite=has_opening))
                 session.call_ready = True
                 session.silence_anchor = self.clock()
-                invite = prep.get('opening_invite') if isinstance(prep, dict) else None
-                if isinstance(invite, dict):
+                if has_opening:
                     raw_id = str(invite.get('id') or 'open')[-16:]
                     clean_id = ''.join(c for c in raw_id if c.isalnum() or c in '-_') or 'open'
                     await session.start_proactive_turn(

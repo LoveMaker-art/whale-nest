@@ -953,6 +953,7 @@ function showCaptionHistory(show, {focus = false} = {}) {
   }
 }
 let pendingInvite = null, inviteExpireTimer = 0, proactiveTurnKind = '', answeringInvite = false, answeringInviteTimer = 0;
+const dismissedInviteIds = new Set();
 let visibilityPauseTimer = 0;
 function finishCallPrepare() {
   micProgress(7); stopMicPrepare(1);
@@ -990,7 +991,7 @@ function clearPendingInvite() {
 }
 function applyPendingInvite(invite) {
   clearTimeout(inviteExpireTimer); inviteExpireTimer = 0;
-  if (!invite || typeof invite !== 'object' || !invite.id || !Number.isFinite(invite.expiresAt) || Date.now() >= invite.expiresAt || running || micPrepare) {
+  if (!invite || typeof invite !== 'object' || !invite.id || dismissedInviteIds.has(String(invite.id)) || !Number.isFinite(invite.expiresAt) || Date.now() >= invite.expiresAt || running || micPrepare) {
     pendingInvite = null;
     document.body.dataset.incomingInvite = 'false';
     return;
@@ -1217,6 +1218,7 @@ function setupView() {
   if ($('dismiss-invite')) {
     $('dismiss-invite').onclick = () => {
       if (!pendingInvite || running || micPrepare) return;
+      dismissedInviteIds.add(pendingInvite.id);
       clearPendingInvite();
       hideLivewareToast();
       renderView();
@@ -1719,7 +1721,14 @@ function message(event) {
       return;
     }
     recorder.message(f.type);
-    if(f.type==='call_ready'){traceRuntimeReady=true;callTrace.once('runtime_ready');traceReady();return;}
+    if(f.type==='call_ready'){
+      traceRuntimeReady=true;callTrace.once('runtime_ready');traceReady();
+      if(f.opening_invite===false&&answeringInvite&&!busy&&!activeTurn){
+        answeringInvite=false;proactiveTurnKind='';clearTimeout(answeringInviteTimer);answeringInviteTimer=0;
+        if(running&&!micPrepare)state('listening',t('直接说话，停顿后自动发送'));
+      }
+      return;
+    }
     if(f.type==='sse_ready'){callTrace.once('stream_ready');queueMicrotask(traceReady);}
     if(f.type==='error')callTrace.mark(f.client_turn_id?'turn_failed':'startup_failed',{},f.client_turn_id?{client_turn_id:f.client_turn_id}:{});
     if (diagnosticControl(f)) return;

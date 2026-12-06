@@ -564,7 +564,7 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   assert.match(afterSilenceEnd.stageHint,/暂时没有回应/);
   assert.deepEqual(wsErrors,[]);
 
-  // 3b. Real browser "暂不接听" dismiss flow: zero layout shift, persists dismissal via POST /dismiss-invite.
+  // 3b. Real browser "暂不接听" dismiss flow: zero layout shift, immune to stale in-flight /notices poll resurrection, persists dismissal via POST /dismiss-invite.
   const dismissInvite = registerCallInvite(stack.options,{
     jobId:'job-browser-dismiss',
     memo:'晚点聊也行',
@@ -574,8 +574,23 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   const dismissPage = await context.newPage();
   const dismissErrors = [];
   dismissPage.on('pageerror',e => dismissErrors.push(e.message));
+  let delayedStalePoll = false;
+  await dismissPage.route('**/notices*', async routeReq => {
+    const resp = await routeReq.fetch();
+    const body = await resp.text();
+    if (!delayedStalePoll) {
+      delayedStalePoll = true;
+      await delay(220);
+    }
+    await routeReq.fulfill({status:resp.status(), headers:resp.headers(), body});
+  });
+  await dismissPage.addInitScript(() => {
+    const origSetTimeout = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => origSetTimeout(fn, ms === 1500 ? 40 : ms, ...args);
+  });
   await dismissPage.goto(stack.origin,{waitUntil:'domcontentloaded'});
   await dismissPage.waitForFunction(() => document.body.dataset.incomingInvite === 'true');
+  await delay(70); // /notices poll is now in flight carrying pre-dismiss pendingInvite
   const beforeDismiss = await dismissPage.evaluate(() => ({
     dismissHidden: document.getElementById('dismiss-invite').hidden,
     micHidden: document.getElementById('mic-toggle').hidden,
@@ -587,7 +602,7 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   assert.ok(beforeDismiss.dismissRect.right < beforeDismiss.startRect.left,'Dismiss button must sit to the left of the green answer button');
   assert.ok(Math.abs(beforeDismiss.dismissRect.top - beforeDismiss.startRect.top) < 12,'Dismiss and answer buttons must align on the same bottom dock row');
   await dismissPage.click('#dismiss-invite');
-  await delay(150);
+  await delay(300); // Wait past the delayed stale /notices response!
   const afterDismiss = await dismissPage.evaluate(() => ({
     incoming: document.body.dataset.incomingInvite,
     dismissHidden: document.getElementById('dismiss-invite').hidden,
@@ -596,7 +611,7 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
     startLeft: document.getElementById('start').getBoundingClientRect().left,
     actionText: document.getElementById('call-action').textContent,
   }));
-  assert.equal(afterDismiss.incoming,'false');
+  assert.equal(afterDismiss.incoming,'false','Stale in-flight /notices response must NOT resurrect a dismissed invite');
   assert.equal(afterDismiss.dismissHidden,true);
   assert.equal(afterDismiss.micHidden,false);
   assert.equal(afterDismiss.actionText,'拨打');
@@ -607,6 +622,35 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   await delay(150);
   assert.equal(await dismissPage.evaluate(() => document.body.dataset.incomingInvite),'false','Reload after dismiss must stay normal idle');
   assert.deepEqual(dismissErrors,[]);
+
+  // 3c. Answering an invite that expired/superseded right on connect: call_ready(opening_invite:false) switches immediately to listening (no 4.5s wait!).
+  registerCallInvite(stack.options,{jobId:'job-exp-mid',memo:'瞬过',message:'瞬过测试',now:Date.now() + 3100});
+  const expPage = await context.newPage();
+  await expPage.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext(), out = audio.createMediaStreamDestination();
+      return out.stream;
+    };
+    window.WebSocket = class FakeWS {
+      constructor() { this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 10); }
+      send(raw) {
+        if (typeof raw !== 'string') return;
+        const msg = JSON.parse(raw);
+        if (msg.type === 'start') {
+          setTimeout(() => {
+            this.onmessage?.({data:JSON.stringify({type:'session',state:'started',session_id:'vs_exp_now',role:'owner',elapsed_seconds:0,session_limit_seconds:1800,daily_remaining_seconds:null,idle_remaining_seconds:60,vad:{threshold:0.018,calibration_ms:10},max_utterance_seconds:30,input_sample_rate:16000,playback_prebuffer_ms:350,playback_fade_ms:3,diagnostic_enabled:false,downstream_transport:'ws',upload_mode:'batch',background_pause_seconds:120})});
+            this.onmessage?.({data:JSON.stringify({type:'call_ready',session_id:'vs_exp_now',opening_invite:false})});
+          }, 15);
+        }
+      }
+      close() { this.readyState = 3; }
+    };
+  });
+  await expPage.goto(stack.origin,{waitUntil:'domcontentloaded'});
+  await expPage.waitForFunction(() => document.body.dataset.incomingInvite === 'true');
+  await expPage.click('#start');
+  await expPage.waitForFunction(() => document.body.dataset.uiState === 'listening',{timeout:1000});
+  assert.equal(await expPage.evaluate(() => document.body.dataset.uiState),'listening','call_ready(opening_invite:false) must transition immediately to listening without waiting 4.5s');
 
   // Re-register a fresh active invite so Song page CTA test verifies active-invite filtering & song-notice self-suppression!
   const songActiveInvite = registerCallInvite(stack.options,{
@@ -730,6 +774,15 @@ test('in-call edge cases: mute during farewell cancels auto-hangup, unmute reset
     await delay(100);
     const errCountAfter = c1.frames.filter(f => f.type === 'error' && f.code === 'turn_busy').length;
     assert.equal(errCountAfter,errCountBefore,'User speaking during proactive turn flight must never raise 409 turn_busy');
+
+    // 3. Pause -> resume after nudge #1 resets silence_nudges to 0 (next silence triggers nudge #1, NOT farewell!).
+    await c1.waitFor(f => f.type === 'turn_complete' && f.client_turn_id === afterUnmute.client_turn_id,8000);
+    c1.send({type:'pause'});
+    await delay(150);
+    const seenBeforeResume = new Set(c1.frames.filter(f => f.type === 'proactive_turn').map(f => f.client_turn_id));
+    c1.send({type:'resume'});
+    const afterResume = await c1.waitFor(f => f.type === 'proactive_turn' && !seenBeforeResume.has(f.client_turn_id),8000);
+    assert.equal(afterResume.kind,'silence_nudge','Resuming from background pause must reset silence_nudges back to 0');
   } finally {
     await c1.close();
   }

@@ -348,6 +348,7 @@ class Session:
                     return
                 self.paused_until = 0
                 now = self.manager.clock()
+                self.silence_nudges = 0
                 self.last_speech = now
                 self.silence_anchor = now
             return

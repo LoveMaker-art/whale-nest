@@ -73,6 +73,9 @@ class Config:
     owner_session_seconds: float = 1800
     connection_idle_seconds: float = 45
     idle_seconds: float = 60
+    muted_idle_seconds: float = 180
+    silence_nudge_seconds: float = 25
+    silence_max_nudges: int = 2
     max_sessions: int = 2
     meter_interval: float = 1
     stt_model: str = 'fun-asr-flash'
@@ -184,13 +187,17 @@ class Config:
             if type(value) is not int or value <= 0:
                 raise ConfigError('invalid_' + name)
         for name in ('friend_daily_seconds', 'friend_session_seconds', 'owner_session_seconds',
-                     'idle_seconds', 'connection_idle_seconds', 'meter_interval', 'tts_ws_idle_s', 'tts_ws_cancel_s', 'max_utterance_seconds',
+                     'idle_seconds', 'muted_idle_seconds', 'connection_idle_seconds', 'meter_interval', 'tts_ws_idle_s', 'tts_ws_cancel_s', 'max_utterance_seconds',
                      'max_segment_seconds', 'tts_straggler_seconds', 'tts_stall_seconds', 'request_timeout', 'plugin_submit_retry_seconds',
                      'turn_timeout', 'plugin_first_delta_seconds', 'plugin_events_gap_seconds', 'background_pause_seconds', 'diagnostic_drain_seconds', 'write_timeout', 'playback_prebuffer_ms', 'playback_fade_ms',
                      'audio_realtime_factor', 'heartbeat_gap_seconds', 'heartbeat_log_interval', 'diagnostic_max_seconds'):
             value = getattr(self, name)
             if type(value) not in (int, float) or not 0 < value < 1e8:
                 raise ConfigError('invalid_' + name)
+        if type(self.silence_nudge_seconds) not in (int, float) or not 0 <= self.silence_nudge_seconds < 1e8:
+            raise ConfigError('invalid_silence_nudge_seconds')
+        if type(self.silence_max_nudges) is not int or not 1 <= self.silence_max_nudges <= 5:
+            raise ConfigError('invalid_silence_max_nudges')
         for name, high in (('tts_min_start_interval_ms', 5000), ('tts_retry_total_seconds', 30),
                            ('tts_retry_after_cap_seconds', 30), ('tts_throttle_hedge_pause_seconds', 120),
                            ('stt_retry_total_seconds', 30)):

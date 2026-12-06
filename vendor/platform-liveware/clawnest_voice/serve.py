@@ -321,7 +321,7 @@ class Server:
         safe_js = self.assets['app.js'].replace(b'</script', b'<\\/script')
         inline_page = raw_page.replace(
             b'<meta name="voice-visit-id" content="__VOICE_VISIT_ID__">',
-            b'<meta name="voice-visit-id" content="__VOICE_VISIT_ID__">\n<meta name="voice-profile" content="__VOICE_PROFILE__">',
+            b'<meta name="voice-visit-id" content="__VOICE_VISIT_ID__">\n<meta name="voice-profile" content="__VOICE_PROFILE__">\n<meta name="voice-invite" content="__VOICE_INVITE__">',
         )
         inline_page = inline_page.replace(
             b'<link rel="stylesheet" href="page.css?v=__VOICE_BUILD_ID__">',
@@ -484,6 +484,7 @@ class Server:
             # The hard deadline also bounds replay and a blocked drain.
             async with asyncio.timeout(self.SSE_ROTATE_SECONDS + 4):
                 await lane.attach(stream, cursor)
+                active.downstream_ready.set()
                 while not active.closed and not eof.done():
                     now = self.monotonic()
                     if now - started >= self.SSE_ROTATE_SECONDS:
@@ -552,10 +553,15 @@ class Server:
                     if isinstance(cached_prof, dict) and (cached_prof.get('name') or cached_prof.get('avatar')):
                         boot = {k: cached_prof[k] for k in ('name', 'avatar', 'pending') if k in cached_prof}
                         prof_attr = html.escape(json.dumps(boot, ensure_ascii=False), quote=True).encode()
+                    cached_inv = self.manager.cached_pending_invite() if hasattr(self.manager, 'cached_pending_invite') else None
+                    inv_attr = b''
+                    if isinstance(cached_inv, dict) and cached_inv.get('id'):
+                        inv_attr = html.escape(json.dumps(cached_inv, ensure_ascii=False), quote=True).encode()
                     body = (self.inline_page_html
                         .replace(b'__VOICE_VISIT_ID__', visit_id.encode())
                         .replace(b'__VOICE_NONCE__', script_nonce.encode())
-                        .replace(b'__VOICE_PROFILE__', prof_attr))
+                        .replace(b'__VOICE_PROFILE__', prof_attr)
+                        .replace(b'__VOICE_INVITE__', inv_attr))
                     if self.telemetry is not None:
                         self.telemetry.server('page_requested', visit_id=visit_id)
                     if hasattr(self.manager, 'prewarm'):
@@ -589,6 +595,17 @@ class Server:
                     raise VoiceError('origin_forbidden', 403)
             if method == 'GET' and path == '/profile' and self.default_avatar is not None:
                 await self.response(writer, 200, json.dumps(await self.manager.profile()).encode())
+                return
+            if method == 'GET' and path == '/notices':
+                if user != self.manager.owner:
+                    raise VoiceError('forbidden', 403)
+                query = parse_qs(urlsplit(target).query)
+                try:
+                    after = int(query.get('after', ['0'])[0] or '0')
+                except ValueError:
+                    after = 0
+                payload = await self.manager.notices(after) if hasattr(self.manager, 'notices') else {'activeCall': bool(self.manager.sessions), 'notices': [], 'pendingInvite': None}
+                await self.response(writer, 200, json.dumps(payload, ensure_ascii=False).encode())
                 return
             if method == 'GET' and path == '/default-avatar.png' and self.default_avatar is not None:
                 query = parse_qs(urlsplit(target).query)

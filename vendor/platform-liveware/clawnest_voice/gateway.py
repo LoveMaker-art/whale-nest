@@ -22,7 +22,7 @@ CLIENT_METRICS = frozenset(('noise_floor', 'enter_threshold', 'exit_threshold', 
     'ducked', 'confirmed', 'cancelled', 'underruns', 'sensitivity', 'mic_echoCancellation',
     'mic_noiseSuppression', 'mic_autoGainControl', 'ws_close_code', 'ws_close_reason', 'ws_close_reason_length', 'playback_error'))
 CLOSE_REASONS = {'ended': 1, 'idle': 2, 'session_limit': 3, 'quota_exceeded': 4,
-    'preempted': 5, 'disconnected': 6, 'shutdown': 7, 'reconnected': 8}
+    'preempted': 5, 'disconnected': 6, 'shutdown': 7, 'reconnected': 8, 'silence_ended': 9}
 
 
 def audit(code, session='', turn='', **values):
@@ -94,6 +94,10 @@ class Turn:
     receipt_lock: object = field(default_factory=asyncio.Lock)
     credit: object = field(default_factory=asyncio.Event)
     stt_stream: object = None
+    proactive: bool = False
+    kind: str = 'user'
+    auto_hangup: bool = False
+    interrupted_by_user: bool = False
 
 
 @dataclass
@@ -154,6 +158,8 @@ class Manager:
             session.connection_id = connection_id
             if transport is not None:
                 session.downstream_transport = transport
+            if session.downstream_transport != 'sse':
+                session.downstream_ready.set()
             self.sessions[session.id] = session
             try:
                 session.meter(now)
@@ -177,11 +183,12 @@ class Manager:
             if session.upload and now - session.upload['started'] > self.config.max_utterance_seconds + 5:
                 await session.abandon_upload()
                 await session.error(VoiceError('upload_timeout', 408))
+            effective_idle = self.config.muted_idle_seconds if session.user_muted else self.config.idle_seconds
             if now - session.started >= session.limit:
                 reason = 'session_limit'
             elif session.paused_until and now >= session.paused_until:
                 reason = 'idle'
-            elif not session.paused_until and session.idle_elapsed(now) >= self.config.idle_seconds:
+            elif not session.paused_until and session.idle_elapsed(now) >= effective_idle:
                 reason = 'idle'
             elif not session.paused_until and gap >= self.config.connection_idle_seconds:
                 reason = 'disconnected'
@@ -194,8 +201,15 @@ class Manager:
                 audit('idle_watchdog', session.id, reason=reason,
                     client_gap_seconds=round(gap, 3), speech_idle_seconds=round(now - session.last_speech, 3))
                 await session.close(reason)
-            elif now - session.last_status >= 1:
-                await session.status('active')
+            else:
+                if (session.call_ready and not session.paused_until and not session.user_muted
+                        and self.config.silence_nudge_seconds > 0
+                        and session.upload is None and session.pending is None
+                        and not (session.turn and not session.turn.stopped and not session.turn.finalized)
+                        and now - session.silence_anchor >= self.config.silence_nudge_seconds):
+                    await session.trigger_silence_nudge(now)
+                if not session.closed and now - session.last_status >= 1:
+                    await session.status('active')
 
     async def close(self):
         for session in list(self.sessions.values()):
@@ -209,6 +223,11 @@ class Session:
         self.manager, self.config, self.user, self.owner, self.emit = manager, manager.config, user, owner, emit
         self.id = 'vs_' + uuid.uuid4().hex
         self.started = self.last_speech = self.paid_until = manager.clock()
+        self.silence_anchor = self.started
+        self.call_ready = True
+        self.downstream_ready = asyncio.Event()
+        self.user_muted = False
+        self.silence_nudges = 0
         self.last_reply_finished = 0
         self.last_status = 0
         self.paused_until = 0
@@ -303,7 +322,7 @@ class Session:
         kind = data.get('type')
         # Neither arbitrary type/source strings nor client text enter the audit.
         known = ('utterance_start', 'utterance_end', 'utterance_abort', 'cancel', 'barge_in', 'played',
-            'audio_started', 'client_debug', 'end_session', 'ping', 'pause', 'resume')
+            'audio_started', 'client_debug', 'end_session', 'ping', 'pause', 'resume', 'mic_mute')
         event = kind if kind in known else 'unknown'
         self.control_counts[event] = self.control_counts.get(event, 0) + 1
         claimed = data.get('source')
@@ -323,7 +342,17 @@ class Session:
                     await self.close('idle')
                     return
                 self.paused_until = 0
-                self.last_speech = self.manager.clock()
+                now = self.manager.clock()
+                self.last_speech = now
+                self.silence_anchor = now
+            return
+        if kind == 'mic_mute':
+            was_muted = self.user_muted
+            self.user_muted = bool(data.get('muted'))
+            if was_muted and not self.user_muted:
+                now = self.manager.clock()
+                self.silence_anchor = now
+                self.last_speech = now
             return
         if self.paused_until and kind in ('utterance_start', 'utterance_end'):
             raise VoiceError('session_paused', 409)
@@ -423,7 +452,11 @@ class Session:
             # Confirmed barge-in cancels output while retaining its live upload.
             if kind != 'barge_in' or not self.upload or data.get('preserve_upload') != self.upload['id']:
                 await self.abandon_upload()
-            self.last_speech = self.manager.clock()
+            now = self.manager.clock()
+            self.last_speech = now
+            if kind == 'barge_in':
+                self.silence_nudges = 0
+                self.silence_anchor = now
             await self.stop_turn('cancelled')
         elif kind == 'played':
             try:
@@ -496,7 +529,7 @@ class Session:
         audit('latency', self.id, turn.id, client_turn_id=turn.client_id, **{k: round(v - origin, 3) for k, v in stamps.items()},
             **durations, **self.client_metrics)
 
-    async def submit(self, turn, text):
+    async def submit(self, turn, text, kind=None, memo='', message=''):
         # Shield each HTTP attempt only: accepted responses must remain recoverable
         # by cancel_remote, but cancellation must never leave a retry loop running.
         loop = asyncio.get_running_loop()
@@ -520,7 +553,12 @@ class Session:
                     raise exhausted()
                 attempts += 1
                 attempt_started = loop.time()
-                turn.submit_task = asyncio.create_task(self.manager.plugin.submit(self.user, text, turn.client_id, self.id))
+                if kind and kind != 'user':
+                    turn.submit_task = asyncio.create_task(self.manager.plugin.submit(
+                        self.user, text, turn.client_id, self.id, kind=kind, memo=memo, message=message))
+                else:
+                    turn.submit_task = asyncio.create_task(self.manager.plugin.submit(
+                        self.user, text, turn.client_id, self.id))
                 try:
                     if notice is None:
                         result = await asyncio.shield(turn.submit_task)
@@ -595,6 +633,9 @@ class Session:
                         return
                     self.pending = None
                     self.turn = turn
+                now = self.manager.clock()
+                self.silence_nudges = 0
+                self.silence_anchor = now
                 await self.emit({'type': 'transcript', 'client_turn_id': turn.client_id, 'text': text})
                 result = await self.submit(turn, text)
                 turn.id = result['turn_id']
@@ -654,6 +695,82 @@ class Session:
                 pass
             finally:
                 request_context.reset(context_token)
+
+    async def trigger_silence_nudge(self, now):
+        self.silence_nudges += 1
+        self.silence_anchor = now
+        farewell = self.silence_nudges >= self.config.silence_max_nudges
+        kind = 'silence_farewell' if farewell else 'silence_nudge'
+        client_id = f'proactive_{"bye" if farewell else "nudge"}_{self.silence_nudges}_{int(now * 1000)}'
+        audit('silence_nudge', self.id, kind=kind, count=self.silence_nudges)
+        return await self.start_proactive_turn(kind, client_id, auto_hangup=farewell)
+
+    async def start_proactive_turn(self, kind, client_turn_id, memo='', message='', auto_hangup=False):
+        if (self.closed or self.paused_until or self.upload is not None or self.pending is not None or
+                (self.turn and not self.turn.stopped and not self.turn.finalized)):
+            return False
+        if len(self.history) >= 128 or client_turn_id in self.history:
+            return False
+        digest = hashlib.sha256(f'{kind}:{client_turn_id}'.encode()).hexdigest()
+        turn = Turn(client_turn_id, digest, stamps={'utterance_end': self.manager.clock() * 1000},
+            proactive=True, kind=kind, auto_hangup=auto_hangup)
+        self.turn = turn
+        self.history[turn.client_id] = turn
+        turn.task = asyncio.create_task(self.run_proactive(turn, memo=memo, message=message))
+        return True
+
+    async def run_proactive(self, turn, memo='', message=''):
+        context_token = request_context.set(dict(session=self.id, client_turn_id=turn.client_id))
+        producer = consumer = None
+        try:
+            async with asyncio.timeout(self.config.turn_timeout):
+                await self.emit({'type': 'proactive_turn', 'client_turn_id': turn.client_id, 'kind': turn.kind})
+                result = await self.submit(turn, message or f'[{turn.kind}]', kind=turn.kind, memo=memo, message=message)
+                turn.id = result['turn_id']
+                turn.stamps['turn_submitted'] = self.manager.clock() * 1000
+                await self.emit({'type': 'turn', 'client_turn_id': turn.client_id, 'turn_id': turn.id,
+                    'reused': result.get('reused', False), 'proactive': True, 'kind': turn.kind})
+                queue = asyncio.Queue(self.config.max_text_chars + 1)
+                producer = asyncio.create_task(self.produce(turn, queue))
+                consumer = asyncio.create_task(self.synthesize(turn, queue))
+                try:
+                    await asyncio.gather(producer, consumer)
+                except Exception as exc:
+                    if (not producer.done() and consumer.done() and
+                            not consumer.cancelled() and consumer.exception() is exc):
+                        await producer
+                    raise
+                turn.tts_done = True
+                await self.emit({'type': 'tts_done', 'client_turn_id': turn.client_id})
+                await self.finish_if_played(turn)
+                while self.active(turn) and not turn.finalized:
+                    turn.credit.clear()
+                    await turn.credit.wait()
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            await self.fail(turn, VoiceError('turn_timeout', 504))
+        except VoiceError as exc:
+            await self.fail(turn, exc)
+        except Exception as exc:
+            audit('turn_exception', self.id, turn.id, exception=type(exc).__name__)
+            await self.fail(turn, VoiceError('gateway_error', 502))
+        finally:
+            for task in (producer, consumer):
+                if task and not task.done() and not task.cancelling():
+                    task.cancel()
+            await asyncio.gather(*(t for t in (producer, consumer) if t), return_exceptions=True)
+            if turn.stopped:
+                await self.cancel_remote(turn)
+            self.silence_anchor = self.manager.clock()
+            try:
+                await self.debug(turn)
+            except (OSError, VoiceError, TimeoutError, RuntimeError):
+                pass
+            finally:
+                request_context.reset(context_token)
+            if turn.auto_hangup and not turn.interrupted_by_user and not turn.finalized and not self.closed and self.close_task is None:
+                asyncio.create_task(self.close('silence_ended'))
 
     async def produce(self, turn, queue):
         splitter = (SentenceBuffer(self.config.sentence_chars, self.config.sentence_min_chars,
@@ -1089,11 +1206,15 @@ class Session:
         if self.active(turn) and turn.done and turn.tts_done and not turn.finalized and all(s.played for s in turn.segments):
             # Mark before I/O: ACK failure is visible and is never blindly retried.
             turn.finalized = True
-            self.last_reply_finished = self.manager.clock()
+            now = self.manager.clock()
+            self.last_reply_finished = now
+            self.silence_anchor = now
             result = await self.manager.plugin.delivery(turn.id, turn.delivered, True)
             await self.delivery_result(result, turn)
             await self.emit({'type': 'turn_complete', 'client_turn_id': turn.client_id})
             turn.credit.set()
+            if turn.auto_hangup and not turn.interrupted_by_user and not self.closed and self.close_task is None:
+                asyncio.create_task(self.close('silence_ended'))
 
     async def cancel_remote(self, turn):
         uncertain = False
@@ -1142,6 +1263,8 @@ class Session:
     async def _stop_turn(self, turn, reason):
         if not turn or turn.finalized:
             return
+        if reason in ('cancelled', 'barge_in', 'background'):
+            turn.interrupted_by_user = True
         was_stopped = turn.stopped
         turn.stopped = True
         turn.credit.set()
@@ -1175,6 +1298,7 @@ class Session:
         if self.closed:
             return
         self.closed = True
+        self.downstream_ready.set()
         if self.upload:
             audit('upload_abandoned', self.id, bytes=len(self.upload['audio']), frames=self.upload['frames'])
         await self.abandon_upload()

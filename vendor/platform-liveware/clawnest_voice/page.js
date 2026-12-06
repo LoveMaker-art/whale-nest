@@ -952,6 +952,95 @@ function showCaptionHistory(show, {focus = false} = {}) {
     $('scroll-latest').hidden = true;
   }
 }
+let pendingInvite = null, inviteExpireTimer = 0;
+let livewareNoticeTimer = 0, livewareNoticeHideTimer = 0, livewareNoticePollStarted = false;
+const SEEN_NOTICES_KEY = 'whalenest.liveware.seenNotices.v1';
+const seenNoticeIds = new Set();
+try {
+  const savedSeen = JSON.parse(localStorage.getItem(SEEN_NOTICES_KEY) || '[]');
+  if (Array.isArray(savedSeen)) for (const id of savedSeen.slice(-60)) if (typeof id === 'string') seenNoticeIds.add(id);
+} catch (_) {}
+function rememberSeenNotice(id) {
+  if (!id) return;
+  seenNoticeIds.add(id);
+  try { localStorage.setItem(SEEN_NOTICES_KEY, JSON.stringify([...seenNoticeIds].slice(-60))); } catch (_) {}
+}
+function clearPendingInvite() {
+  clearTimeout(inviteExpireTimer); inviteExpireTimer = 0;
+  if (!pendingInvite) return;
+  pendingInvite = null;
+  document.body.dataset.incomingInvite = 'false';
+}
+function applyPendingInvite(invite) {
+  clearTimeout(inviteExpireTimer); inviteExpireTimer = 0;
+  if (!invite || typeof invite !== 'object' || !invite.id || !Number.isFinite(invite.expiresAt) || Date.now() >= invite.expiresAt || running || micPrepare) {
+    pendingInvite = null;
+    document.body.dataset.incomingInvite = 'false';
+    return;
+  }
+  pendingInvite = {id: String(invite.id), preview: String(invite.preview || '').trim(), expiresAt: Number(invite.expiresAt)};
+  document.body.dataset.incomingInvite = 'true';
+  inviteExpireTimer = setTimeout(() => {
+    clearPendingInvite();
+    if (viewEnabled && !running && !micPrepare) renderView();
+  }, Math.max(500, pendingInvite.expiresAt - Date.now() + 200));
+}
+function hideLivewareToast() {
+  clearTimeout(livewareNoticeHideTimer); livewareNoticeHideTimer = 0;
+  const el = $('liveware-toast');
+  if (el) { el.hidden = true; el.dataset.callInvite = 'false'; }
+}
+function showLivewareToast(item) {
+  const el = $('liveware-toast'), titleEl = $('liveware-toast-title'), textEl = $('liveware-toast-text');
+  if (!el || !titleEl || !textEl || running || micPrepare) return;
+  const who = agentDisplayName || t('对方');
+  titleEl.textContent = who + ' · ' + (item.callInvite ? t('想和你通个电话') : t('刚发来消息'));
+  textEl.textContent = item.preview || '';
+  el.dataset.callInvite = String(Boolean(item.callInvite));
+  el.hidden = false;
+  clearTimeout(livewareNoticeHideTimer);
+  livewareNoticeHideTimer = setTimeout(hideLivewareToast, 10000);
+}
+function bootPendingInvite() {
+  const meta = document.querySelector('meta[name="voice-invite"]')?.content;
+  if (!meta) return;
+  try { applyPendingInvite(JSON.parse(meta)); } catch (_) {}
+}
+async function pollLivewareNotices(initial = false) {
+  if (!viewEnabled || running || micPrepare || document.hidden) return;
+  try {
+    const res = await fetch('notices?after=0', {cache: 'no-store'});
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || running || micPrepare) return;
+    if (data.activeCall) { hideLivewareToast(); clearPendingInvite(); renderView(); return; }
+    const prevId = pendingInvite?.id || null;
+    applyPendingInvite(data.pendingInvite || null);
+    if ((pendingInvite?.id || null) !== prevId) renderView();
+    const list = Array.isArray(data.notices) ? data.notices : [];
+    const now = Date.now();
+    let newest = null;
+    for (const item of list) {
+      if (!item || typeof item.id !== 'string' || seenNoticeIds.has(item.id)) continue;
+      if (initial && Number.isFinite(item.createdAt) && now - item.createdAt > 5 * 60 * 1000) {
+        rememberSeenNotice(item.id);
+        continue;
+      }
+      rememberSeenNotice(item.id);
+      newest = item;
+    }
+    if (newest) showLivewareToast(newest);
+  } catch (_) {}
+}
+function scheduleNoticePolling() {
+  if (!viewEnabled || livewareNoticePollStarted) return;
+  livewareNoticePollStarted = true;
+  setTimeout(() => {
+    void pollLivewareNotices(true);
+    livewareNoticeTimer = setInterval(() => { void pollLivewareNotices(false); }, 10000);
+  }, 1500);
+}
+
 function renderView() {
   if (!viewEnabled) return;
   if ($('error').textContent && $('error').textContent !== noticeShown) { notice($('error').textContent); return; }
@@ -977,14 +1066,18 @@ function renderView() {
     : micPrepare && micPrepare.stage >= 6 ? t('即将接通…')
     : micPrepare && micPrepare.stage >= 4 ? (dialRetries > 0 ? t(dialRetries === 1 ? '连接稍慢，正在重试（1/2）' : '连接稍慢，正在重试（2/2）') : t('正在接通…'))
     : copy[0];
+  const hasIncomingInvite = Boolean(pendingInvite && !running && !micPrepare && Date.now() < pendingInvite.expiresAt && ['idle','ended'].includes(name));
+  document.body.dataset.incomingInvite = String(hasIncomingInvite);
   const statusText = userMicMuted && !fatal && ['listening','user_speaking'].includes(name) ? t('麦克风已静音')
     : name === 'preparing' ? preparingLabel
+    : hasIncomingInvite ? t('在等你接听')
     : fatal ? (running ? t('通话已暂停') : t('点击拨打'))
     : name === 'ended' && lastCallDurationText ? t('通话已结束 · ') + lastCallDurationText
     : copy[0];
   viewText('status', statusText);
-  viewText('hint', micPrepare?.promptPending ? t('请在弹窗里允许麦克风') : name === 'paused' ? uiHint : name === 'ended' && uiEndedHint ? uiEndedHint : name === 'thinking' && uiSubmitWait ? uiHint : copy[1]);
-  const stageHintText = name === 'speaking' && !bargeInEnabled ? t('说完后再听你')
+  viewText('hint', micPrepare?.promptPending ? t('请在弹窗里允许麦克风') : hasIncomingInvite && pendingInvite.preview ? pendingInvite.preview : name === 'paused' ? uiHint : name === 'ended' && uiEndedHint ? uiEndedHint : name === 'thinking' && uiSubmitWait ? uiHint : copy[1]);
+  const stageHintText = hasIncomingInvite && pendingInvite.preview ? pendingInvite.preview
+    : name === 'speaking' && !bargeInEnabled ? t('说完后再听你')
     : name === 'speaking' ? (downstreamTransport === 'sse' && !streamReady ? t('连接正在恢复 · 随时开口打断') : t('随时开口打断')) : '';
   viewText('stage-note', name === 'speaking' && !bargeInEnabled ? t('已关闭打断：回复说完才会听你说') : stageHintText);
   const stageHintEl = $('call-stage-hint');
@@ -1046,9 +1139,9 @@ function renderView() {
   else if ($('error-action').hidden) { $('error-action').hidden = false; uiNoticeAction = 'dismiss'; $('error-action').textContent = t('知道了'); }
   const active = running || !!micPrepare;
   const mode = micPrepare ? 'cancel' : active ? 'end' : 'start';
-  const actionLabel = mode === 'cancel' ? t('取消准备') : active ? t('挂断') : t('开始通话');
+  const actionLabel = mode === 'cancel' ? t('取消准备') : active ? t('挂断') : hasIncomingInvite ? t('接听电话') : t('开始通话');
   $('start').dataset.mode = mode;
-  viewText('call-action', mode === 'start' ? t('拨打') : actionLabel);
+  viewText('call-action', mode === 'start' ? (hasIncomingInvite ? t('接听') : t('拨打')) : actionLabel);
   const micButton = $('mic-toggle'), micLabel = userMicMuted ? t('取消静音') : t('静音');
   micButton.disabled = !running || !connected || Boolean(micPrepare) || paused;
   micButton.setAttribute('aria-pressed', String(userMicMuted));
@@ -1094,8 +1187,10 @@ function setupView() {
       $('mic-level').value = 0;
       viewText('mic-level-state', t('麦克风已静音'));
     }
+    if (connected) send({type: 'mic_mute', muted: userMicMuted});
     renderView();
   };
+  if ($('liveware-toast-close')) $('liveware-toast-close').onclick = hideLivewareToast;
   $('captions-toggle').onclick = e => {
     showCaptionHistory(!captionsEnabled, {focus: e.detail === 0});
     renderView();
@@ -1616,6 +1711,7 @@ function message(event) {
       }
       prebufferMs = f.playback_prebuffer_ms ?? 350; playbackFadeMs = f.playback_fade_ms ?? 3;
       if (f.state === 'started') {
+        if (userMicMuted) send({type: 'mic_mute', muted: true});
         if (downstreamTransport === 'sse' || diagnosticAllowed && downstreamTransport === 'ws') openStream(f.session_id);
         uploadDiagnosticSummaries();
         baseVadConfig = {...f.vad, max_utterance_seconds: f.max_utterance_seconds}; configureVAD(true); sensitivityMetrics();
@@ -1645,13 +1741,19 @@ function message(event) {
       else if (f.client_turn_id === activeTurn) { activeTurn = null; busy = false; state('listening', t('没有听清有效语音，请再说一次')); notice(t('这句话没听清，请靠近麦克风再说一次。')); }
     }
     else if (f.type === 'session_end') {
-      const hints = {idle: t('一段时间没有说话，已自动结束。'), ended: t('想聊时，再次开启麦克风。'), preempted: t('主人开始了语音，本次对话已结束。'), quota_exceeded: t('今日语音时长已用完。'), session_limit: t('本次语音已到时长上限。')};
+      const hints = {idle: t('一段时间没有说话，已自动结束。'), silence_ended: t('暂时没有回应，通话已轻轻挂断。'), ended: t('想聊时，再次开启麦克风。'), preempted: t('主人开始了语音，本次对话已结束。'), quota_exceeded: t('今日语音时长已用完。'), session_limit: t('本次语音已到时长上限。')};
       if (['disconnected','shutdown'].includes(f.reason) && running) {
         ws?.close(); return;
       }
       recordClose(1000, f.reason); finish(false); state('ended', hints[f.reason] || t('请重新开启麦克风'));
-      if (['idle','session_limit'].includes(f.reason)) notice(f.reason === 'idle' ? t('空闲超时，点击绿色按钮重新拨打。') : t('会话已达上限，点击绿色按钮重新拨打。'), 'retry', t('重新拨打'));
+      if (f.reason === 'silence_ended') notice(t('刚才一直没有听到声音，已帮你轻轻挂断。想聊随时再打给我。'), 'retry', t('重新拨打'));
+      else if (['idle','session_limit'].includes(f.reason)) notice(f.reason === 'idle' ? t('空闲超时，点击绿色按钮重新拨打。') : t('会话已达上限，点击绿色按钮重新拨打。'), 'retry', t('重新拨打'));
       if (['quota_exceeded','preempted'].includes(f.reason)) notice(hints[f.reason], f.reason === 'quota_exceeded' ? 'dismiss' : 'retry', f.reason === 'quota_exceeded' ? t('知道了') : t('再次聊天'), f.reason);
+    } else if (f.type === 'proactive_turn' && running && !paused && !busy && !activeTurn && f.client_turn_id) {
+      if (micPrepare) { micProgress(7); stopMicPrepare(1); }
+      clearAudio(); archiveGroup(); uiTurn = f.client_turn_id; serverDebug = {}; activeTurn = f.client_turn_id; busy = true;
+      uiPartial = false; $('said').textContent = ''; $('reply').textContent = ''; $('reply').classList.remove('empty'); $('error').textContent = '';
+      state('thinking', f.kind === 'opening_invite' ? t('正在开口和你打招呼') : t('正在说话'));
     } else if (f.type === 'clear') {
       if (f.client_turn_id === pendingTurn) { pendingTurn = null; restoreCandidateView(); restoreReply(); }
       else if (f.client_turn_id === activeTurn) { clearAudio(); busy = false; activeTurn = null; state('listening', t('可以继续说话')); }
@@ -1702,7 +1804,7 @@ function message(event) {
   }
 }
 function recordClose(code, reason) {
-  const reasons = {ended: 1, idle: 2, session_limit: 3, quota_exceeded: 4, preempted: 5, disconnected: 6, shutdown: 7};
+  const reasons = {ended: 1, idle: 2, session_limit: 3, quota_exceeded: 4, preempted: 5, disconnected: 6, shutdown: 7, silence_ended: 9};
   clientStats.ws_close_code = code;
   clientStats.ws_close_reason = reasons[reason] || 0;
   clientStats.ws_close_reason_length = reason.length;
@@ -1801,6 +1903,7 @@ function connect() {
 }
 async function begin() {
   if (running || micPrepare || uiTerminal === 'client_outdated' || uiTerminal === 'quota_exceeded') return;
+  clearPendingInvite(); hideLivewareToast();
   callTrace.beginAttempt();traceRuntimeReady=false;traceMicReady=false;
   startAttemptAt = performance.now(); startResult(0);
   selfBusyRetry = !!retiredSession;
@@ -2267,5 +2370,7 @@ function setupMotion() {
 }
 
 setupView();
-requestAnimationFrame(()=>requestAnimationFrame(()=>callTrace.once('page_interactive')));
+bootPendingInvite();
+if (pendingInvite) renderView();
+requestAnimationFrame(()=>requestAnimationFrame(()=>{callTrace.once('page_interactive');scheduleNoticePolling();}));
 if (viewEnabled) { loadDiagnostics(); setupMotion(); void loadAgentProfile(); }

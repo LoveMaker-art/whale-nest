@@ -12,8 +12,11 @@ import {isVoiceInput} from './voice-history.mjs';
 import {refreshFirstGreeting} from './greeting.mjs';
 import {startupStatus} from './startup-state.mjs';
 import {observeBindingRuntime,requestBindingReload} from './binding-reload.mjs';
+import {createMediaSender} from './media-delivery.mjs';
+import {recordLivewareNotice} from './liveware-notices.mjs';
+import {recordNormalContact,registerCallInvite} from './proactive-call.mjs';
 
-export async function installAurabotBridge(ctx, { handles, activate, ready, configPath, transport, qqRequestReload }) {
+export async function installAurabotBridge(ctx, { handles, activate, ready, configPath, transport, qqRequestReload, voiceInviteSender }) {
   configPath = configPath instanceof URL ? fileURLToPath(configPath) : resolve(configPath);
   const options = JSON.parse(readFileSync(configPath, 'utf8'));
   const firstBinding = prepareFirstBinding(options, configPath);
@@ -46,6 +49,19 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
   const voiceTurns=new Map();
   const enqueue = fn => { const result = tail.then(fn); tail = result.catch(() => {}); return result; };
   const send = transport ?? clawchatTextDelivery(options,route);
+  async function sendVoiceInviteClip(current) {
+    const voiceText = current.callInvite?.voiceText;
+    if (!voiceText) return;
+    if (typeof voiceInviteSender === 'function') {
+      await voiceInviteSender({intent:current,text:voiceText,route});
+      return;
+    }
+    if (!options.speech?.enabled || !options.speech?.ttsModel || !options.clawchat?.delivery?.mediaEnabled) return;
+    const requestId = 'whalenest-call-invite-voice-' + current.id;
+    const audio = await core.speech.synthesize(voiceText, requestId, {});
+    const sender = createMediaSender(options, route, {sessionId: current.sessionId ?? 'whalenest-proactive'});
+    await sender.send({filePath: audio.path, requestId, duration: audio.duration});
+  }
   async function drain() {
     if (closed) return;
     for (const intent of core.pendingOutbox()) {
@@ -70,7 +86,37 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
             if(!ack)throw Object.assign(Error('QQ did not submit this message'),{definitelyNotSent:true});
             assert.ok(ack.message_id!==undefined&&!String(ack.message_id).startsWith('sim-'),'Missing real QQ acknowledgement');result={messageId:String(ack.message_id)};
           }else result=await send.sendText(current);
-          core.backgroundDelivery(current,{confirmed:true});return result;
+          core.backgroundDelivery(current,{confirmed:true});
+          if (!qqOwner) {
+            const now = Date.now();
+            if (current.callInvite) {
+              registerCallInvite(options, {
+                jobId:current.callInvite.jobId,
+                memo:current.callInvite.memo,
+                message:current.callInvite.message,
+                now,
+              });
+              recordLivewareNotice(options, {
+                id:current.id,
+                source:'contact',
+                text:current.callInvite.message,
+                callInvite:true,
+                now,
+              });
+              try { await sendVoiceInviteClip(current); } catch {}
+            } else {
+              const job = current.companionJobId ? core.policy.getJob(current.companionJobId) : null;
+              if (job?.kind === 'contact') recordNormalContact(options, {now});
+              recordLivewareNotice(options, {
+                id:current.id,
+                source:job?.kind === 'contact' ? 'contact' : current.source,
+                text:current.text,
+                callInvite:false,
+                now,
+              });
+            }
+          }
+          return result;
         }});
       }
     }

@@ -11,6 +11,9 @@ import {resolveDeliveryTarget} from './routing.mjs';
 import {readState} from './state.mjs';
 import {archivedSong,createSongStudio,isArchivedSong,shareId,songAudience,songIdPattern,songProject,songVersion} from './song-studio.mjs';
 import {createSongAlignment} from './song-alignment.mjs';
+import {realtimeCallUrl} from './chat-liveware.mjs';
+import {listLivewareNotices} from './liveware-notices.mjs';
+import {activePendingInvite} from './proactive-call.mjs';
 import nativeTags from '../vendor/platform-liveware/songsmith/tags.json' with {type:'json'};
 
 const songPath = /^\/(whalenest-song-[a-f0-9]{64})(?:\/(stream|score|lyrics))?$/;
@@ -295,6 +298,13 @@ export async function startSongPlayback(options, {client = createSongClient(opti
     }
     if (path === '/api/busy' && mode === 'owner') {
       json({busy:(await libraryData(demo,mode,viewer)).busy}); return;
+    }
+    if (path === '/api/notices' && mode === 'owner') {
+      const after = Number(query.get('after') ?? 0);
+      const feed = listLivewareNotices(options, {after: Number.isFinite(after) ? after : 0});
+      const callUrl = realtimeCallUrl(options, owner);
+      const pendingInvite = feed.activeCall ? null : activePendingInvite(options);
+      json({...feed, callUrl, pendingInvite}); return;
     }
     const coverId = path.startsWith('/cover/') && path.slice(7);
     if (mode !== 'demo' && songIdPattern.test(coverId || '')) {

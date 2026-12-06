@@ -6,9 +6,12 @@ import {selectFastVoiceModel} from './voice-model.mjs';
 import {callStateFile} from './call-state.mjs';
 import {defaultPlatformVoice} from './speech.mjs';
 import {createStickerFrameFilter} from './sticker-selection.mjs';
+import {listLivewareNotices} from './liveware-notices.mjs';
+import {activePendingInvite,buildVoiceProactivePrompt,claimCallInvite} from './proactive-call.mjs';
 
 const callIdPattern = /^vs_[a-f0-9]{32}$/;
 const clientIdPattern = /^[a-zA-Z0-9_-]{1,100}$/;
+const turnKinds = new Set(['user','opening_invite','silence_nudge','silence_farewell']);
 const fault = (status,code) => Object.assign(new Error(code),{status,code});
 
 async function readBody(req) {
@@ -86,7 +89,8 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
           signal.throwIfAborted();
           const selected=selectFastVoiceModel(current.models,model??options.model);
           const input={workspace,model,reasoningEffort,sessionOptions,...selected,
-            turnId:'whalenest-call-'+turn.id,prompt:turn.heard,metadata:{whalenestSource:'realtime-call'},
+            turnId:(turn.proactive?'whalenest-call-proactive-':'whalenest-call-')+turn.id,
+            prompt:turn.prompt,metadata:{whalenestSource:'realtime-call'},
             voiceSignal:signal, onAccepted:async()=>{
               turn.cancelSession=()=>session.cancel();
               if(signal.aborted)await turn.cancelSession();
@@ -176,21 +180,31 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
   async function submit(input) {
     const received=performance.now();
     const {user_id:user,client_turn_id:clientId,call_id:id,text} = input;
+    const kind = input.kind ?? 'user';
     if (user !== route.sender) throw fault(403,'owner_only');
-    if (!clientIdPattern.test(clientId) || typeof text !== 'string' || !text.trim() || text.length > 32000) {
+    if (!turnKinds.has(kind)) throw fault(400,'invalid_turn');
+    const proactive = kind !== 'user';
+    const promptText = proactive
+      ? buildVoiceProactivePrompt(kind, {
+          memo: typeof input.memo === 'string' ? input.memo : '',
+          message: typeof input.message === 'string' ? input.message : (typeof text === 'string' ? text : ''),
+        })
+      : text;
+    if (!clientIdPattern.test(clientId) || typeof promptText !== 'string' || !promptText.trim() || promptText.length > 32000) {
       throw fault(400,'invalid_turn');
     }
+    const heard = proactive ? `[${kind}]` : text;
     const current = await prepareCall(id);
     const existing = current.byClient.get(clientId);
     if (existing) {
-      if (existing.heard !== text) throw fault(409,'turn_conflict');
+      if (existing.heard !== heard || existing.kind !== kind) throw fault(409,'turn_conflict');
       return {turn_id:existing.id};
     }
     if (current.byClient.size >= 40) throw fault(429,'turn_limit');
     const previous = current.latest;
     if (previous && ['running','generated','stopping'].includes(previous.state)) throw fault(409,'session_busy');
     if (current.closing || stopping) throw fault(409,'call_closed');
-    const turn = {id:randomUUID(),callId:id,sessionId:current.sessionId,heard:text,generated:'',played:'',
+    const turn = {id:randomUUID(),callId:id,sessionId:current.sessionId,kind,proactive,heard,prompt:promptText,generated:'',played:'',
       controller:new AbortController(),state:'running',events:[],clients:new Set(),
       timing:{sessionWaitMs:Math.round(performance.now()-received)}};
     turns.set(turn.id,turn);
@@ -254,8 +268,15 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
     try {
       const supplied = Buffer.from(String(req.headers['x-voice-secret'] ?? ''));
       if (supplied.length !== secret.length || !timingSafeEqual(supplied,secret)) throw fault(403,'invalid_secret');
-      const path = req.url;
+      const parsedUrl = new URL(req.url,'http://127.0.0.1');
+      const path = parsedUrl.pathname;
       if (req.method === 'GET' && path === '/voice/v1/profile') return json(200,currentProfile());
+      if (req.method === 'GET' && path === '/voice/v1/notices') {
+        const after = Number(parsedUrl.searchParams.get('after') ?? 0);
+        const feed = listLivewareNotices(options, {after: Number.isFinite(after) ? after : 0});
+        const pendingInvite = feed.activeCall ? null : activePendingInvite(options);
+        return json(200,{...feed,pendingInvite});
+      }
       if (req.method === 'POST' && path === '/voice/v1/prewarm') {
         await readBody(req);
         currentProfile();
@@ -271,8 +292,13 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
       const preparing = /^\/voice\/v1\/calls\/(vs_[a-f0-9]{32})\/prepare$/.exec(path);
       if (preparing && req.method === 'POST') {
         await readBody(req);
-        await prepareCall(preparing[1]);
-        return json(200,{ready:true});
+        const current = await prepareCall(preparing[1]);
+        let openingInvite = null;
+        if (!current.openingInviteChecked) {
+          current.openingInviteChecked = true;
+          openingInvite = claimCallInvite(options, preparing[1]);
+        }
+        return json(200,{ready:true,opening_invite:openingInvite});
       }
       const closing = /^\/voice\/v1\/calls\/(vs_[a-f0-9]{32})\/close$/.exec(path);
       if (closing && req.method === 'POST') {

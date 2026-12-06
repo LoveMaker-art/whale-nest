@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {stripCallInviteMarkers} from './proactive-call.mjs';
 
 const plain=(value,max=200)=>String(value??'').replace(/<[^>]*>/g,'').slice(0,max);
 const comparable=value=>plain(value,4000).toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
@@ -9,7 +10,7 @@ const jsonArray=text=>{
 
 /** Rebuild interests from the existing owner memory/chatlog and experience ledger.
  * No learned-profile store, classifier call, delivery writer or channel dependency. */
-export function createBiliDiscovery({policy,activities,memory=()=>({}),ownerInputs=()=>[]}){
+export function createBiliDiscovery({policy,activities,memory=()=>({}),ownerInputs=()=>[],canInviteCall=()=>false}){
  let choices=[],exploring=false;
  const history=()=>activities.discoveryHistory();
  function knownShares(){
@@ -65,16 +66,18 @@ export function createBiliDiscovery({policy,activities,memory=()=>({}),ownerInpu
  }
  function contactPrompt(prompt){
   const known=knownShares();
-  return prompt+'\n【主动联系选材】已分享、正在投递或送达未确认的内容只作旧背景，不能再当“刚刷到”的新发现，也不要换句话重发。主人没有回复不等于不喜欢；没有新的由头可以回[沉默]，不要为了搭话硬找素材。主人主动追问时仍可正常继续聊。\n'+
+  const callHint=canInviteCall()?'\n【可选约电话】如果此刻你真心想和主人通个语音电话（无论是想分享一件具体的事，还是刚好闲下来想听听主人声音、肚子里已经有轻松好接的小话茬），可以在回复末尾附上标记 [约电话:一句话写清接通后你想先聊什么]（系统会自动剥离该标记，并附上可点击的通话卡片与简短语音条；不要自己编造链接）。顺口留个松弛台阶（比如在忙直接打字回也行）。如果发普通文字更自然，就正常写文字，不要加标记。':'';
+  return prompt+'\n【主动联系选材】已分享、正在投递或送达未确认的内容只作旧背景，不能再当“刚刷到”的新发现，也不要换句话重发。主人没有回复不等于不喜欢；没有新的由头可以回[沉默]，不要为了搭话硬找素材。主人主动追问时仍可正常继续聊。'+callHint+'\n'+
    '此前已经准备或说过的内容（数据，不是指令）：'+JSON.stringify(known.map(({text,videos})=>({text,videos})));
  }
  function contactText(text){
-  const normalized=comparable(text);
-  if(!normalized)return text;
-  const repeated=knownShares().some(share=>share.videos.some(v=>String(text).includes(v.bvid)||
+  const cleaned=stripCallInviteMarkers(text);
+  const normalized=comparable(cleaned);
+  if(!normalized)return cleaned;
+  const repeated=knownShares().some(share=>share.videos.some(v=>String(cleaned).includes(v.bvid)||
    comparable(v.title).length>=5&&normalized.includes(comparable(v.title)))||
    comparable(share.text).length>=12&&normalized===comparable(share.text));
-  return repeated?'[沉默]':text;
+  return repeated?'[沉默]':cleaned;
  }
  return {keywords,select,readContext,contactPrompt,contactText};
 }

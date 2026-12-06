@@ -22,12 +22,48 @@ class DshVoiceManager(Manager):
         super().__init__(*args, **kwargs)
         self.hub_base = ''
         self.hub_key = ''
+        self.data_dir = None
         self._last_prewarm = float('-inf')
         self._prewarm_task = None
         self._cached_profile = None
 
     def cached_profile(self):
         return self._cached_profile
+
+    def cached_pending_invite(self):
+        if self.data_dir is None:
+            return None
+        try:
+            invite_file = Path(self.data_dir).parent / 'proactive-call.json'
+            if not invite_file.is_file():
+                return None
+            raw = json.loads(invite_file.read_text('utf-8'))
+            pending = raw.get('pending') if isinstance(raw, dict) else None
+            if not isinstance(pending, dict) or pending.get('status') != 'pending':
+                return None
+            expires_at = pending.get('expiresAt')
+            if not isinstance(expires_at, (int, float)) or time.time() * 1000 > expires_at:
+                return None
+            return {
+                'id': str(pending.get('id') or ''),
+                'preview': str(pending.get('preview') or pending.get('memo') or '')[:120],
+                'createdAt': pending.get('createdAt'),
+                'expiresAt': expires_at,
+            }
+        except (OSError, ValueError, TypeError):
+            return None
+
+    async def notices(self, after=0):
+        try:
+            since = int(after) if isinstance(after, (int, float)) and after > 0 else 0
+            async with self.plugin.http.request('GET', f'/voice/v1/notices?after={since}', self.plugin.headers()) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    if isinstance(data, dict):
+                        return data
+        except (VoiceError, OSError, TimeoutError, ValueError):
+            pass
+        return {'activeCall': bool(self.sessions), 'notices': [], 'pendingInvite': None if self.sessions else self.cached_pending_invite()}
 
     async def _run_prewarm(self):
         try:
@@ -61,11 +97,29 @@ class DshVoiceManager(Manager):
         started = time.monotonic()
         self.telemetry.server('runtime_prepare_started', call_id=session.id)
         try:
-            await self.plugin.prepare_call(session.id)
+            prep = await self.plugin.prepare_call(session.id)
             self.telemetry.server('runtime_ready', call_id=session.id,
                                   duration_ms=round((time.monotonic()-started)*1000,3))
             if not session.closed:
                 await session.emit(dict(type='call_ready', session_id=session.id))
+                if session.downstream_transport == 'sse' and not session.downstream_ready.is_set():
+                    try:
+                        await asyncio.wait_for(session.downstream_ready.wait(), 10.0)
+                    except TimeoutError:
+                        pass
+                if not session.closed:
+                    session.call_ready = True
+                    session.silence_anchor = self.clock()
+                    invite = prep.get('opening_invite') if isinstance(prep, dict) else None
+                    if isinstance(invite, dict):
+                        raw_id = str(invite.get('id') or 'open')[-16:]
+                        clean_id = ''.join(c for c in raw_id if c.isalnum() or c in '-_') or 'open'
+                        await session.start_proactive_turn(
+                            'opening_invite',
+                            f'proactive_open_{clean_id}',
+                            memo=str(invite.get('memo') or ''),
+                            message=str(invite.get('message') or ''),
+                        )
         except VoiceError as error:
             self.telemetry.server('runtime_prepare_failed', call_id=session.id, error=error.code,
                                   duration_ms=round((time.monotonic()-started)*1000,3))
@@ -73,10 +127,14 @@ class DshVoiceManager(Manager):
                               'chat_session_unavailable', 'session_changed'):
                 await session.error(error)
             else:
+                session.call_ready = True
+                session.silence_anchor = self.clock()
                 logging.getLogger('voice').warning('voice_session_prepare_unavailable')
         except (OSError, TimeoutError):
             self.telemetry.server('runtime_prepare_failed', call_id=session.id, error='transport',
                                   duration_ms=round((time.monotonic()-started)*1000,3))
+            session.call_ready = True
+            session.silence_anchor = self.clock()
             # The first utterance can still prepare through the same bridge.
             logging.getLogger('voice').warning('voice_session_prepare_unavailable')
 
@@ -91,6 +149,7 @@ class DshVoiceManager(Manager):
             config.validate()
             self.tts = Hub(self.hub_base, self.hub_key, config)
         session = await super().open(*args, **kwargs)
+        session.call_ready = False
         session.dsh_prepare = asyncio.create_task(self.prepare(session))
         return session
 
@@ -106,11 +165,18 @@ class DshVoiceManager(Manager):
 
 async def main(settings):
     stt_mode = settings.get('stt_mode') if settings.get('stt_mode') in ('stream', 'batch') else 'stream'
+    timing_overrides = {}
+    if isinstance(settings.get('silence_nudge_seconds'), (int, float)):
+        timing_overrides['silence_nudge_seconds'] = settings['silence_nudge_seconds']
+    if isinstance(settings.get('muted_idle_seconds'), (int, float)):
+        timing_overrides['muted_idle_seconds'] = settings['muted_idle_seconds']
+    if isinstance(settings.get('idle_seconds'), (int, float)):
+        timing_overrides['idle_seconds'] = settings['idle_seconds']
     config = Config(port=settings['port'] or 8897, stt_model=settings['asr_model'],
                     stt_mode=stt_mode,
                     tts_model=settings['tts_model'], tts_voice=settings['voice'],
                     tts_sample_rate=settings['sample_rate'], tts_mode='http',
-                    max_sessions=1, diagnostic_enabled=False)
+                    max_sessions=1, diagnostic_enabled=False, **timing_overrides)
     config.validate()
     path = Path(settings['data_dir'])
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -121,6 +187,7 @@ async def main(settings):
     plugin = Plugin(settings['bridge'], lambda: settings['secret'],
                     config.request_timeout, config.plugin_events_gap_seconds)
     manager = DshVoiceManager(config, settings['owner'], stt, hub, plugin, quota)
+    manager.data_dir = path
     manager.telemetry = TelemetryStore(path / 'telemetry.sqlite3')
     voice_log = logging.getLogger('voice')
     handler = TraceHandler(manager.telemetry)

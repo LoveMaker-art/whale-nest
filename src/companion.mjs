@@ -28,7 +28,8 @@ import {blocksAutomaticSticker,createStickerSelection} from './sticker-selection
 import {createImageAdapter} from './image-adapter.mjs';
 import {createSongAdapter} from './song-adapter.mjs';
 import {songGuide} from './song-guidance.mjs';
-import {realtimeCallTool} from './chat-liveware.mjs';
+import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
+import {canInviteCall,formatCallInviteMessage,parseCallInviteReply,stripCallInviteMarkers,supersedeCallInviteByText,voiceClipTextForInvite} from './proactive-call.mjs';
 import {enableQQNativeModules,createQQNative} from './qq-native.mjs';
 import {createBiliAccount} from './bili-account.mjs';
 import {createBiliFeatures} from './bili-tools.mjs';
@@ -197,8 +198,13 @@ export async function createCompanion(ctx, options, ports = {}) {
     const subtitleArchive=createSubtitleArchive(biliOptions,{now:ports.now});
     const biliHttp=createBiliHttp({getCookie:biliAccount.getCookie,getDeviceId:biliAccount.getDeviceId,getAccountGeneration:biliAccount.generation,subtitleArchive,now:ports.now});
     const activities=createActivities(biliOptions,policyRoute,{subtitleArchive,getCookie:biliAccount.getCookie,searcher:biliHttp.search,getFilters:biliRules.settings,now:ports.now,reader:(link,context)=>biliAdapter.read(link,context)});
+    const nowFn = () => (ports.now ?? Date.now)();
     const discovery=createBiliDiscovery({policy,activities,memory:()=>({ownerId,items:modules?.use('memory')?.list('')??[]}),
-      ownerInputs:async()=>{await memoryAdapter.refresh();return memoryAdapter.recentOwnerInputs();}});
+      ownerInputs:async()=>{await memoryAdapter.refresh();return memoryAdapter.recentOwnerInputs();},
+      canInviteCall:()=>{
+        const target=policy.target();
+        return target.ok&&canInviteCall(options,{now:nowFn(),route:target.route});
+      }});
     speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
       contactPrompt:discovery.contactPrompt,contactText:discovery.contactText});
     const companion=createCompanionService(options,policyRoute,{activities,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),publicationNotice:notice=>{if(state.outbox[notice.id])return;state.outbox[notice.id]={...notice,route:policyRoute,source:'publication-result',state:'pending'};save();ports.notificationQueued?.();}});
@@ -460,7 +466,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       save(); // A restart with an ambiguous running input never blindly reruns it.
       try {
         const userText = humanMessageText(input.text);
-        if(owner&&input.source==='user')policy.input(userText,{id:input.id,route:input.route});
+        if(owner&&input.source==='user'){policy.input(userText,{id:input.id,route:input.route});supersedeCallInviteByText(options,{now:nowFn()});}
         if (input.source === 'user' && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText,
           nickname: chat.nickname, direct: chat.kind === 'private', owner: chat.userId === ownerId, chatId: chat.chatId });
         const content = await modules.filter('prompt', [{ type: 'text', text: input.text }],
@@ -592,12 +598,16 @@ export async function createCompanion(ctx, options, ports = {}) {
           return structuredClone(previous.content);
         }
         const userText = humanMessageText(text);
-        if(turn.owner)policy.input(userText,{id:inputId,route:state.externalRoutes[id]});
-        if (!userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
+        const proactiveVoice = typeof inputId === 'string' && inputId.startsWith('whalenest-call-proactive-');
+        if(turn.owner&&!proactiveVoice){
+          policy.input(userText,{id:inputId,route:state.externalRoutes[id]});
+          if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn()});
+        }
+        if (!proactiveVoice && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
           direct: turn.chat.kind === 'private', owner: turn.chat.userId === ownerId, chatId: turn.chat.chatId });
         const filtered = await modules.filter('prompt', content, { chat: turn.chat, sessionId: id, queryText: text, speakers: turn.speakers });
         const prepared = isVoiceInput(inputId) ? [{type:'text',text:voiceLabel},...filtered] : filtered;
-        memoryAdapter.capture({ sessionId: id, inputId, text, route: state.externalRoutes[id] });
+        if (!proactiveVoice) memoryAdapter.capture({ sessionId: id, inputId, text, route: state.externalRoutes[id] });
         state.externalInputs[key] = { fingerprint, content: prepared };
         save();
         return prepared;
@@ -608,9 +618,25 @@ export async function createCompanion(ctx, options, ports = {}) {
           assert.ok(route, 'No trusted delivery route');
           const id = 'whalenest-schedule-' + createHash('sha256').update(sessionId + ':' + inputIds.join(',')).digest('hex').slice(0, 32);
           const job=policy.jobForInput(inputIds);
-          state.outbox[id] ??= { id, route: structuredClone(route), sessionId, text, source: 'schedule',
+          let finalText = text;
+          let callInvite;
+          if (job?.kind === 'contact') {
+            const deduped = discovery.contactText(text);
+            const parsed = parseCallInviteReply(text);
+            if (deduped === '[沉默]') {
+              finalText = '[沉默]';
+            } else if (parsed.invited && route.channel === 'clawchat' && canInviteCall(options, { now: nowFn(), route })) {
+              const callUrl = realtimeCallUrl(options, route);
+              finalText = formatCallInviteMessage(parsed.cleanText, callUrl);
+              callInvite = { jobId: job.id, memo: parsed.memo, message: parsed.cleanText, voiceText: voiceClipTextForInvite(parsed.cleanText) };
+            } else {
+              finalText = stripCallInviteMarkers(deduped);
+            }
+          }
+          state.outbox[id] ??= { id, route: structuredClone(route), sessionId, text: finalText, source: 'schedule',
             ...(job?{companionJobId:job.id}:{}),
-            state: text && text !== '[SKIP]' && !['failed','cancelled','suppressed'].includes(job?.state) ? 'pending' : 'suppressed' };
+            ...(callInvite?{callInvite}:{}),
+            state: finalText && finalText !== '[SKIP]' && finalText !== '[沉默]' && !['failed','cancelled','suppressed'].includes(job?.state) ? 'pending' : 'suppressed' };
           if (terminalSeq !== undefined) {
             assert.ok(Number.isSafeInteger(terminalSeq) && terminalSeq >= (state.externalReplay[sessionId] ?? -1), 'Invalid terminal sequence');
             state.externalReplay[sessionId] = terminalSeq;

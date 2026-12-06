@@ -11,6 +11,16 @@
 通话时长|Call duration|通話時長|通話時間|Duración de la llamada|통화 시간
 通话|Call|通話|通話|Llamada|통화
 拨打|Call|撥打|発信|Llamar|전화 걸기
+接听|Answer|接聽|出る|Contestar|받기
+接听电话|Answer call|接聽電話|電話に出る|Contestar llamada|전화 받기
+在等你接听|Waiting for you to answer|在等你接聽|応答を待っています|Esperando que contestes|받기를 기다리는 중
+正在开口和你打招呼|Saying hello…|正在開口和你打招呼|あいさつしています…|Saludando…|인사하는 중…
+正在说话|Speaking…|正在說話|話しています…|Hablando…|말하는 중…
+暂时没有回应，通话已轻轻挂断。|No response for a while, so the call ended gently.|暫時沒有回應，通話已輕輕掛斷。|しばらく応答がなかったため、通話を終了しました。|No hubo respuesta, así que la llamada terminó suavemente.|잠시 응답이 없어 통화가 부드럽게 종료되었습니다.
+刚才一直没有听到声音，已帮你轻轻挂断。想聊随时再打给我。|Didn't hear you for a while, so I gently ended the call. Call me back anytime.|剛才一直沒有聽到聲音，已幫你輕輕掛斷。想聊隨時再打給我。|しばらく声が聞こえなかったため通話を終了しました。いつでもまたかけてください。|No te oí por un rato y colgué suavemente. Llámame cuando quieras.|잠시 목소리가 들리지 않아 통화를 종료했어요. 언제든 다시 걸어주세요.
+刚发来消息|Sent a message|剛發來訊息|メッセージが届きました|Envió un mensaje|메시지를 보냈어요
+想和你通个电话|Wants to call you|想和你通個電話|通話に誘っています|Quiere llamarte|통화하고 싶어해요
+关闭提醒|Dismiss alert|關閉提醒|通知を閉じる|Cerrar aviso|알림 닫기
 关闭|Close|關閉|閉じる|Cerrar|닫기
 静音|Mute|靜音|ミュート|Silenciar|음소거
 取消静音|Unmute|取消靜音|ミュート解除|Activar micrófono|음소거 해제

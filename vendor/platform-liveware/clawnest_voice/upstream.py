@@ -312,9 +312,15 @@ class Plugin:
             upstream_audit('plugin_http', action=action, status=status,
                 duration_ms=round((time.monotonic() - started) * 1000, 3))
 
-    async def submit(self, user, text, client_turn_id, call_id):
-        return await self.post('/turns', dict(user_id=user, text=text,
-            client_turn_id=client_turn_id, call_id=call_id, lang='zh-CN'))
+    async def submit(self, user, text, client_turn_id, call_id, kind=None, memo='', message=''):
+        payload = dict(user_id=user, text=text, client_turn_id=client_turn_id, call_id=call_id, lang='zh-CN')
+        if kind and kind != 'user':
+            payload['kind'] = kind
+            if memo:
+                payload['memo'] = memo
+            if message:
+                payload['message'] = message
+        return await self.post('/turns', payload)
 
     async def close_call(self, call_id):
         return await self.post('/calls/' + quote(call_id, safe='') + '/close', {})

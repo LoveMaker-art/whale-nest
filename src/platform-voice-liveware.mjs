@@ -98,7 +98,10 @@ export async function startPlatformVoiceLiveware(options,{withCallSession,listMo
     });
     child.stdin.end(JSON.stringify({port,base,key,secret:secret.toString(),owner:options.clawchat.route.sender,public_origin:publicOrigin,
       asr_model:speech.asrModel,tts_model:speech.ttsModel,voice:speech.voice||defaultPlatformVoice,
-      sample_rate:speech.sampleRate??22050,default_avatar:defaultAvatar,bridge:bridge?.port??bridgePort,data_dir:join(options.dataDir,'realtime/platform')}));
+      sample_rate:speech.sampleRate??22050,default_avatar:defaultAvatar,bridge:bridge?.port??bridgePort,data_dir:join(options.dataDir,'realtime/platform'),
+      ...(Number.isFinite(options.realtime?.silenceNudgeSeconds)?{silence_nudge_seconds:options.realtime.silenceNudgeSeconds}:{}),
+      ...(Number.isFinite(options.realtime?.mutedIdleSeconds)?{muted_idle_seconds:options.realtime.mutedIdleSeconds}:{}),
+      ...(Number.isFinite(options.realtime?.idleSeconds)?{idle_seconds:options.realtime.idleSeconds}:{})}));
     const listening = await ready;
     writeState(join(options.dataDir,'realtime/server.json'),{
       pid:child.pid,port:listening,state:'ready',provider:'clawnest-voice',at:new Date().toISOString(),

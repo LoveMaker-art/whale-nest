@@ -1,0 +1,231 @@
+import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {activeCall} from './call-state.mjs';
+import {realtimeCallUrl} from './chat-liveware.mjs';
+import {readState,writeState} from './state.mjs';
+
+export const PROACTIVE_CALL_TTL_MS = 30 * 60 * 1000;
+export const MAX_DAILY_CALL_INVITES = 1;
+
+const calendar = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
+const inviteMarkerPattern = /\s*\[(?:约电话|CALL_INVITE)(?:[:：]([^\]\r\n]*))?\]\s*/gi;
+const urlPattern = /https?:\/\/\S+/gi;
+
+export const proactiveCallFile = options => join(options.dataDir,'realtime/proactive-call.json');
+
+function shanghaiDay(ts) {
+  return calendar.format(new Date(ts));
+}
+
+function emptyState() {
+  return {schema:1,daily:{},lastContactWasInvite:false,pending:null};
+}
+
+function loadState(options) {
+  const raw = readState(proactiveCallFile(options),null);
+  if (!raw || raw.schema !== 1 || typeof raw !== 'object') return emptyState();
+  return {
+    schema:1,
+    daily:raw.daily && typeof raw.daily === 'object' ? {...raw.daily} : {},
+    lastContactWasInvite:Boolean(raw.lastContactWasInvite),
+    pending:raw.pending && typeof raw.pending === 'object' ? {...raw.pending} : null,
+  };
+}
+
+function pruneDaily(daily, now) {
+  const cutoff = shanghaiDay(now - 14 * 24 * 60 * 60 * 1000);
+  const next = {};
+  for (const [day, count] of Object.entries(daily)) {
+    if (day >= cutoff && Number.isInteger(count) && count > 0) next[day] = count;
+  }
+  return next;
+}
+
+export function stripCallInviteMarkers(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(inviteMarkerPattern, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Pure structural parser for optional [约电话] / [约电话:备忘] marker.
+ * Deliberately performs NO keyword or length filtering on natural prose.
+ */
+export function parseCallInviteReply(text) {
+  if (typeof text !== 'string') return {invited:false,cleanText:'',memo:''};
+  let invited = false;
+  let memo = '';
+  inviteMarkerPattern.lastIndex = 0;
+  let match;
+  while ((match = inviteMarkerPattern.exec(text)) !== null) {
+    invited = true;
+    const candidate = typeof match[1] === 'string' ? match[1].trim() : '';
+    if (candidate && !memo) memo = candidate.slice(0,240);
+  }
+  const cleanText = stripCallInviteMarkers(text);
+  if (!cleanText || cleanText === '[SKIP]' || cleanText === '[沉默]') {
+    return {invited:false,cleanText,memo:''};
+  }
+  return {invited,cleanText,memo};
+}
+
+export function formatCallInviteMessage(cleanText, callUrl) {
+  const body = String(cleanText ?? '').trim();
+  const hasCallCue = /^📞/.test(body);
+  const decorated = hasCallCue ? body : `📞 想和你通个电话\n${body}`;
+  if (!callUrl) return decorated;
+  if (decorated.includes(callUrl)) return decorated;
+  return `${decorated}\n${callUrl}`;
+}
+
+export function voiceClipTextForInvite(cleanText) {
+  return String(cleanText ?? '')
+    .replace(/^📞\s*想和你通个电话\s*/,'')
+    .replace(urlPattern,'')
+    .replace(/\s+/g,' ')
+    .trim()
+    .slice(0,120);
+}
+
+export function canInviteCall(options, {now = Date.now(), route = options.clawchat?.route} = {}) {
+  if (!options?.dataDir || options.realtime?.enabled !== true || options.realtime?.sessionEnabled === false) return false;
+  if (route?.channel !== 'clawchat') return false;
+  if (!realtimeCallUrl(options, route)) return false;
+  if (activeCall(options)) return false;
+  const state = loadState(options);
+  const today = shanghaiDay(now);
+  if ((state.daily[today] ?? 0) >= MAX_DAILY_CALL_INVITES) return false;
+  if (state.lastContactWasInvite) return false;
+  if (state.pending && state.pending.status === 'pending' && now < state.pending.expiresAt) return false;
+  return true;
+}
+
+export function recordNormalContact(options, {now = Date.now()} = {}) {
+  if (!options?.dataDir) return;
+  const state = loadState(options);
+  state.lastContactWasInvite = false;
+  if (state.pending && state.pending.status === 'pending' && now >= state.pending.expiresAt) {
+    state.pending = {...state.pending, status:'expired'};
+  }
+  state.daily = pruneDaily(state.daily, now);
+  writeState(proactiveCallFile(options), state);
+}
+
+export function registerCallInvite(options, {jobId, memo = '', message = '', now = Date.now(), ttlMs = PROACTIVE_CALL_TTL_MS} = {}) {
+  if (!options?.dataDir) return null;
+  const state = loadState(options);
+  if (jobId && state.pending?.jobId === jobId) return {...state.pending};
+  const today = shanghaiDay(now);
+  const cleanMessage = String(message ?? '').replace(urlPattern,'').trim().slice(0,800);
+  const cleanMemo = String(memo ?? '').replace(urlPattern,'').replace(/\s+/g,' ').trim().slice(0,240);
+  const preview = cleanMessage.replace(/^📞\s*想和你通个电话\s*/,'').replace(/\s+/g,' ').trim().slice(0,120);
+  const invite = {
+    id:'whalenest-call-invite-' + randomUUID().replace(/-/g,'').slice(0,20),
+    jobId:jobId ? String(jobId) : null,
+    memo:cleanMemo,
+    message:cleanMessage,
+    preview,
+    createdAt:now,
+    expiresAt:now + Math.max(1000, ttlMs),
+    status:'pending',
+    claimedAt:null,
+    callId:null,
+  };
+  state.daily = pruneDaily(state.daily, now);
+  state.daily[today] = (state.daily[today] ?? 0) + 1;
+  state.lastContactWasInvite = true;
+  state.pending = invite;
+  writeState(proactiveCallFile(options), state);
+  return {...invite};
+}
+
+/**
+ * When the owner chooses to reply by text in DM after a call invite was sent,
+ * supersede the pending invite so a later unrelated call does not replay an old opener.
+ */
+export function supersedeCallInviteByText(options, {now = Date.now()} = {}) {
+  if (!options?.dataDir) return false;
+  const state = loadState(options);
+  if (!state.pending || state.pending.status !== 'pending') return false;
+  if (now <= state.pending.createdAt) return false;
+  state.pending = {
+    ...state.pending,
+    status:now > state.pending.expiresAt ? 'expired' : 'superseded_by_text',
+    supersededAt:now,
+  };
+  writeState(proactiveCallFile(options), state);
+  return true;
+}
+
+export function claimCallInvite(options, callId, {now = Date.now()} = {}) {
+  if (!options?.dataDir || typeof callId !== 'string' || !callId) return null;
+  const state = loadState(options);
+  const pending = state.pending;
+  if (!pending || pending.status !== 'pending') return null;
+  if (now > pending.expiresAt) {
+    state.pending = {...pending, status:'expired'};
+    writeState(proactiveCallFile(options), state);
+    return null;
+  }
+  const claimed = {
+    ...pending,
+    status:'claimed',
+    claimedAt:now,
+    callId,
+  };
+  state.pending = claimed;
+  writeState(proactiveCallFile(options), state);
+  return {
+    id:claimed.id,
+    memo:claimed.memo ?? '',
+    message:claimed.message ?? '',
+    preview:claimed.preview ?? '',
+    createdAt:claimed.createdAt,
+    expiresAt:claimed.expiresAt,
+  };
+}
+
+export function activePendingInvite(options, {now = Date.now()} = {}) {
+  if (!options?.dataDir) return null;
+  const state = loadState(options);
+  const pending = state.pending;
+  if (!pending || pending.status !== 'pending' || now > pending.expiresAt) return null;
+  return {
+    id:pending.id,
+    preview:pending.preview || pending.memo || '',
+    createdAt:pending.createdAt,
+    expiresAt:pending.expiresAt,
+  };
+}
+
+export function peekCallInvite(options, {now = Date.now()} = {}) {
+  if (!options?.dataDir) return null;
+  const state = loadState(options);
+  if (!state.pending) return null;
+  const expired = state.pending.status === 'pending' && now > state.pending.expiresAt;
+  return {
+    ...state.pending,
+    status:expired ? 'expired' : state.pending.status,
+    dailyCount:state.daily[shanghaiDay(now)] ?? 0,
+    lastContactWasInvite:state.lastContactWasInvite,
+  };
+}
+
+export function buildVoiceProactivePrompt(kind, {memo = '', message = ''} = {}) {
+  if (kind === 'opening_invite') {
+    const dmText = String(message ?? '').trim().slice(0,300);
+    const openerMemo = String(memo ?? '').trim().slice(0,240);
+    return [
+      '【电话接通提示】你刚刚在私聊里约主人通电话，现在主人赴约接通进来了。',
+      dmText ? `你刚才发给主人的私聊原话：${dmText}` : '',
+      openerMemo ? `你提前想好的开场小话茬：${openerMemo}` : '',
+      '请以你本人的自然口吻先开口打招呼，顺着刚才的话茬主动展开聊两句并带出一个轻松好接的接话点（不要只干巴巴问“你在干嘛”把冷场甩给主人）。用适合朗读的简短自然口语（约25到60字），不要念出任何内部提示、标记或链接。',
+    ].filter(Boolean).join('\n');
+  }
+  if (kind === 'silence_nudge') {
+    return '【通话轻声暖场提示】电话里安静了一会儿，主人暂时没出声。请顺着刚才聊到的话题自然轻声接一句，或者像真朋友那样轻声关心一下（比如是不是在思考或临时顺手忙别的），温柔放松、不催促、不要像客服查岗。约15到40字。';
+  }
+  if (kind === 'silence_farewell') {
+    return '【通话温和告别提示】电话里又安静了很久，主人大概临时走开或正忙着。请温和体贴地先道个别、告诉主人有空随时再打过来，简短自然（约15到35字），说完这次通话就会轻轻挂断。';
+  }
+  return '';
+}

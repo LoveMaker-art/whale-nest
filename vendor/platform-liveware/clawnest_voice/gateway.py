@@ -1117,6 +1117,13 @@ class Session:
                     # Coalesce partial upstream chunks, but never wait for EOF.
                     if take and (take == self.config.audio_frame_bytes or item.complete or (segment is None and item.initial_ready)):
                         if segment is None:
+                            if self.downstream_transport == 'sse' and not self.downstream_ready.is_set():
+                                try:
+                                    await asyncio.wait_for(self.downstream_ready.wait(), 10.0)
+                                except TimeoutError:
+                                    pass
+                                if not self.active(turn):
+                                    return
                             segment = Segment(f'{turn.client_id}_{len(turn.segments)}', item.text)
                             turn.segments.append(segment)
                             await self.emit({'type': 'segment_start', 'client_turn_id': turn.client_id,

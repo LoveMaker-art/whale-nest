@@ -388,7 +388,7 @@ function openStream(sessionId, resume = false) {
         callTrace.once('stream_ready');traceReady();
         clearTimeout(connectionDeadline);
         if (micPrepare && vad && vad.calibratedMs >= vad.config.calibration_ms && !busy) {
-          micProgress(7); stopMicPrepare(1); state('listening', t('直接说话，停顿后自动发送'));
+          finishCallPrepare();
         } else { micProgress(6); renderView(); }
         replayPendingUtterance();
         return;
@@ -704,7 +704,7 @@ function rawUiState() {
   if (actualPlayback() !== null) return 'speaking';
   if (running && (!connected || (downstreamTransport === 'sse' && !streamReady))) return 'reconnecting';
   if (running && bufferPolicy && !bufferPolicy.first && bufferPolicy.waitAt !== null && playbackQueue.length) return 'buffering';
-  if (running && (busy || sources.size || playbackQueue.length)) return 'thinking';
+  if (running && (busy || answeringInvite || sources.size || playbackQueue.length)) return 'thinking';
   if (running) return 'listening';
   return name === 'ready' || !name ? 'idle' : name === 'error' ? 'mic_failed' : 'ended';
 }
@@ -952,7 +952,24 @@ function showCaptionHistory(show, {focus = false} = {}) {
     $('scroll-latest').hidden = true;
   }
 }
-let pendingInvite = null, inviteExpireTimer = 0, proactiveTurnKind = '';
+let pendingInvite = null, inviteExpireTimer = 0, proactiveTurnKind = '', answeringInvite = false, answeringInviteTimer = 0;
+let visibilityPauseTimer = 0;
+function finishCallPrepare() {
+  micProgress(7); stopMicPrepare(1);
+  if (answeringInvite) {
+    proactiveTurnKind = 'opening_invite';
+    state('thinking', t('正在开口和你打招呼'));
+    clearTimeout(answeringInviteTimer);
+    answeringInviteTimer = setTimeout(() => {
+      if (answeringInvite && running && !busy && !activeTurn) {
+        answeringInvite = false; proactiveTurnKind = '';
+        state('listening', t('直接说话，停顿后自动发送'));
+      }
+    }, 4500);
+  } else {
+    state('listening', t('直接说话，停顿后自动发送'));
+  }
+}
 let livewareNoticeTimer = 0, livewareNoticeHideTimer = 0, livewareNoticePollStarted = false, livewareNoticeBaselined = false;
 const SEEN_NOTICES_KEY = 'whalenest.liveware.seenNotices.v1';
 const seenNoticeIds = new Set();
@@ -1489,7 +1506,7 @@ function completeUpload(u, voicedMs, playTone = true, originAt = performance.now
   if(playTone && Number.isFinite(u.stamps.t_vad_end))callTrace.mark('speech_ended',{}, {client_turn_id:u.id},u.stamps.t_vad_end);
   u.voicedMs = voicedMs;
   if (busy) pendingTurn = u.id;
-  else { clearAudio(); archiveGroup(); uiTurn = u.id; serverDebug = {}; activeTurn = u.id; proactiveTurnKind = ''; busy = true;
+  else { clearAudio(); archiveGroup(); uiTurn = u.id; serverDebug = {}; activeTurn = u.id; answeringInvite = false; clearTimeout(answeringInviteTimer); proactiveTurnKind = ''; busy = true;
     $('reply').textContent = ''; $('reply').classList.remove('empty'); }
   $('error').textContent = ''; state('thinking', t('听到提示音了，稍等一下')); if (playTone) feedback();
   pushUploadBytes(u, u.converter.push(new Float32Array(), true));
@@ -1718,8 +1735,7 @@ function message(event) {
         uploadDiagnosticSummaries();
         baseVadConfig = {...f.vad, max_utterance_seconds: f.max_utterance_seconds}; configureVAD(true); sensitivityMetrics();
         if (downstreamTransport !== 'sse' && vad && vad.calibratedMs >= vad.config.calibration_ms && micPrepare && !busy) {
-          micProgress(7); stopMicPrepare(1);
-          state('listening', t('直接说话，停顿后自动发送'));
+          finishCallPrepare();
         } else {
           micProgress(downstreamTransport === 'sse' && !streamReady ? 5 : 6);
           state('calibrating', t('先安静片刻，准备好后就可以说话'));
@@ -1751,6 +1767,7 @@ function message(event) {
       if (['idle','session_limit'].includes(f.reason)) notice(f.reason === 'idle' ? t('空闲超时，点击绿色按钮重新拨打。') : t('会话已达上限，点击绿色按钮重新拨打。'), 'retry', t('重新拨打'));
       if (['quota_exceeded','preempted'].includes(f.reason)) notice(hints[f.reason], f.reason === 'quota_exceeded' ? 'dismiss' : 'retry', f.reason === 'quota_exceeded' ? t('知道了') : t('再次聊天'), f.reason);
     } else if (f.type === 'proactive_turn' && running && !paused && !busy && f.client_turn_id) {
+      answeringInvite = false; clearTimeout(answeringInviteTimer);
       if (micPrepare) { micProgress(7); stopMicPrepare(1); }
       clearAudio(); archiveGroup(); uiTurn = f.client_turn_id; serverDebug = {}; activeTurn = f.client_turn_id; proactiveTurnKind = f.kind || 'proactive'; busy = true;
       uiPartial = false; $('said').textContent = ''; $('reply').textContent = ''; $('reply').classList.remove('empty'); $('error').textContent = '';
@@ -1908,6 +1925,8 @@ function connect() {
 }
 async function begin() {
   if (running || micPrepare || uiTerminal === 'client_outdated' || uiTerminal === 'quota_exceeded') return;
+  answeringInvite = Boolean(pendingInvite && Date.now() < pendingInvite.expiresAt);
+  clearTimeout(answeringInviteTimer); answeringInviteTimer = 0;
   clearPendingInvite(); hideLivewareToast();
   callTrace.beginAttempt();traceRuntimeReady=false;traceMicReady=false;
   startAttemptAt = performance.now(); startResult(0);
@@ -2019,8 +2038,7 @@ async function begin() {
       }
       ignoredSpeech = false;
       if (calibrating && vad.calibratedMs >= vad.config.calibration_ms && !busy) {
-        micProgress(7); stopMicPrepare(1);
-        state('listening', t('直接说话，停顿后自动发送'));
+        finishCallPrepare();
       }
       for (const key of ['noise_floor', 'enter_threshold', 'exit_threshold']) clientStats[key] = Number(result[key].toFixed(5));
       if (result.started) {
@@ -2090,7 +2108,7 @@ function finish(notify = true, controlSource = 'user_end') {
   callClockAnchor = null;
   if (finalDuration) { lastCallDurationText = finalDuration; if (viewEnabled) $('time').textContent = finalDuration; }
   else if (viewEnabled && !lastCallDurationText) $('time').textContent = '';
-  running = false; userMicMuted = false; mediaEpoch++; paused = false; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketOpeningTimer); clearInterval(heartbeat);
+  running = false; userMicMuted = false; mediaEpoch++; paused = false; answeringInvite = false; clearTimeout(answeringInviteTimer); answeringInviteTimer = 0; clearTimeout(visibilityPauseTimer); visibilityPauseTimer = 0; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketOpeningTimer); clearInterval(heartbeat);
   if (notify) send({type: 'end_session', source: controlSource});
   diagStop = true; finishDiagnostic(null, 1000, controlSource); closeStream();
   connected = false; clearAudio(); activeTurn = null; pendingTurn = null; proactiveTurnKind = ''; busy = false;
@@ -2195,6 +2213,7 @@ async function recoverMic() {
   finally { if (micRecovery === recovery) { micRecovery = null; recoveringMic = false; } }
 }
 function pausePage(kind) {
+  clearTimeout(visibilityPauseTimer); visibilityPauseTimer = 0;
   recorder.add(kind, {hidden: Number(!!document.hidden)});
   if (micPrepare) { finish(true, 'background'); return; }
   if (!running || paused) return;
@@ -2202,7 +2221,7 @@ function pausePage(kind) {
   paused = true; pausedAt = Date.now();
   clearTimeout(dialRetryTimer); clearUnacked();
   abortUpload();
-  send({type: 'pause'}); clearAudio(); busy = false; activeTurn = pendingTurn = null; proactiveTurnKind = '';
+  send({type: 'pause'}); clearAudio(); busy = false; activeTurn = pendingTurn = null; answeringInvite = false; clearTimeout(answeringInviteTimer); answeringInviteTimer = 0; proactiveTurnKind = '';
   vad?.reset(); mic?.getTracks().forEach(t => { t.enabled = false; });
   context?.suspend?.().catch(() => {});
   state('paused', t('已在后台暂停，返回页面后恢复'));
@@ -2222,8 +2241,22 @@ async function resumePage() {
   if (!connected) connect(); else state('listening', t('已恢复，可以继续说话'));
 }
 window.addEventListener('pagehide', () => pausePage('pagehide'));
-window.addEventListener('pageshow', () => { if (paused) resumePage(); });
-document.addEventListener('visibilitychange', () => { recorder.add('visibility', {hidden: Number(!!document.hidden)}); if (document.hidden) pausePage('visibility'); else resumePage(); });
+window.addEventListener('pageshow', () => { clearTimeout(visibilityPauseTimer); visibilityPauseTimer = 0; if (paused) resumePage(); });
+document.addEventListener('visibilitychange', () => {
+  recorder.add('visibility', {hidden: Number(!!document.hidden)});
+  clearTimeout(visibilityPauseTimer); visibilityPauseTimer = 0;
+  if (document.hidden) {
+    if (micPrepare) { pausePage('visibility'); return; }
+    if (!running || paused) return;
+    // Brief mobile notification-shade / screen-dim dips (< 1.8s) must not kill an active reply mid-sentence.
+    visibilityPauseTimer = setTimeout(() => {
+      visibilityPauseTimer = 0;
+      if (document.hidden && running && !paused) pausePage('visibility');
+    }, 1800);
+  } else if (paused) {
+    resumePage();
+  }
+});
 document.addEventListener('freeze', () => pausePage('freeze'));
 document.addEventListener('resume', resumePage);
 window.addEventListener('pointerdown', () => resumeAudio());

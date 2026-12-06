@@ -444,6 +444,8 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
       send(raw) {
         if (typeof raw !== 'string') return;
         const msg = JSON.parse(raw);
+        window.__wsSent = window.__wsSent || [];
+        window.__wsSent.push(msg);
         if (msg.type === 'start') {
           setTimeout(() => this.emit({
             type:'session',state:'started',session_id:'vs_fake_1',role:'owner',
@@ -460,15 +462,31 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
     };
   });
   await wsPage.goto(stack.origin,{waitUntil:'domcontentloaded'});
+  await wsPage.waitForFunction(() => document.body.dataset.incomingInvite === 'true');
   await wsPage.click('#start');
   await wsPage.waitForFunction(() => window.__wsInstances.length > 0 && document.body.dataset.connected === 'true');
-  // Simulate turn 1 (opening_invite) -> turn_complete -> turn 2 (silence_nudge) -> silence_ended.
+  // Before proactive_turn arrives, answering an incoming invite must NOT flicker to "正在听你说".
+  await delay(80);
+  const preProactiveStatus = await wsPage.evaluate(() => document.getElementById('status').textContent);
+  assert.notEqual(preProactiveStatus,'正在听你说','Answering incoming invite must not flicker to listening before proactive_turn');
+  // Simulate turn 1 (opening_invite) -> brief 200ms visibility dip must NOT send pause!
   await wsPage.evaluate(() => {
     const ws = window.__wsInstances[0];
     ws.emit({type:'proactive_turn',client_turn_id:'pro_open_1',kind:'opening_invite'});
     ws.emit({type:'turn',client_turn_id:'pro_open_1',turn_id:'t1',proactive:true,kind:'opening_invite'});
   });
   assert.equal(await wsPage.evaluate(() => document.getElementById('status').textContent),'正在开口…');
+  await wsPage.evaluate(() => {
+    Object.defineProperty(document,'hidden',{configurable:true,get:() => true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await delay(200);
+  await wsPage.evaluate(() => {
+    Object.defineProperty(document,'hidden',{configurable:true,get:() => false});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const sentPauseOnDip = await wsPage.evaluate(() => (window.__wsSent || []).some(m => m.type === 'pause'));
+  assert.equal(sentPauseOnDip,false,'Brief visibility dip (<1.8s) must not pause/cancel active opening greeting');
   await wsPage.evaluate(() => {
     const ws = window.__wsInstances[0];
     ws.emit({type:'subtitle',client_turn_id:'pro_open_1',turn_id:'t1',text_seq:1,text:'哈喽你来啦！'});

@@ -102,24 +102,18 @@ class DshVoiceManager(Manager):
                                   duration_ms=round((time.monotonic()-started)*1000,3))
             if not session.closed:
                 await session.emit(dict(type='call_ready', session_id=session.id))
-                if session.downstream_transport == 'sse' and not session.downstream_ready.is_set():
-                    try:
-                        await asyncio.wait_for(session.downstream_ready.wait(), 10.0)
-                    except TimeoutError:
-                        pass
-                if not session.closed:
-                    session.call_ready = True
-                    session.silence_anchor = self.clock()
-                    invite = prep.get('opening_invite') if isinstance(prep, dict) else None
-                    if isinstance(invite, dict):
-                        raw_id = str(invite.get('id') or 'open')[-16:]
-                        clean_id = ''.join(c for c in raw_id if c.isalnum() or c in '-_') or 'open'
-                        await session.start_proactive_turn(
-                            'opening_invite',
-                            f'proactive_open_{clean_id}',
-                            memo=str(invite.get('memo') or ''),
-                            message=str(invite.get('message') or ''),
-                        )
+                session.call_ready = True
+                session.silence_anchor = self.clock()
+                invite = prep.get('opening_invite') if isinstance(prep, dict) else None
+                if isinstance(invite, dict):
+                    raw_id = str(invite.get('id') or 'open')[-16:]
+                    clean_id = ''.join(c for c in raw_id if c.isalnum() or c in '-_') or 'open'
+                    await session.start_proactive_turn(
+                        'opening_invite',
+                        f'proactive_open_{clean_id}',
+                        memo=str(invite.get('memo') or ''),
+                        message=str(invite.get('message') or ''),
+                    )
         except VoiceError as error:
             self.telemetry.server('runtime_prepare_failed', call_id=session.id, error=error.code,
                                   duration_ms=round((time.monotonic()-started)*1000,3))
@@ -208,8 +202,21 @@ async def main(settings):
         port = await server.start(settings['port'])
         if settings['port'] and port != config.port:
             raise RuntimeError('Configured voice gateway port is already in use')
+        # Warm cached profile & DSH bridge right after startup so the very first
+        # page open already embeds name + avatar with zero secondary round-trip.
+        async def startup_warm():
+            for wait in (0.2, 2.5, 6.0):
+                await asyncio.sleep(wait)
+                if stop.is_set():
+                    return
+                prof = await manager.profile()
+                if isinstance(prof, dict) and (prof.get('name') or prof.get('avatar')) and not prof.get('pending'):
+                    return
+        warm_task = asyncio.create_task(startup_warm())
         print(json.dumps({'ready': True, 'port': port}), flush=True)
         await stop.wait()
+        warm_task.cancel()
+        await asyncio.gather(warm_task, return_exceptions=True)
     finally:
         await server.close()
         quota.close()

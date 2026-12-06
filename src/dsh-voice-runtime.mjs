@@ -12,7 +12,7 @@ import {runtimeSerial} from './runtime-serial.mjs';
 import {readState} from './state.mjs';
 
 const fault = (code, status = 409) => Object.assign(Error(code), {status, code});
-const prewarmTtlMs = 8000;
+const prewarmTtlMs = 30000;
 const activeTurnCacheTtlMs = 30000;
 
 function extractText(content) {

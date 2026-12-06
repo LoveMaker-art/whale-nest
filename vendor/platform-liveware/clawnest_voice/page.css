@@ -326,13 +326,7 @@ body[data-animation=thinking] .water-rings{display:none}
 .deep-ocean[data-muted=true] .call-wave i {animation: none; height: 3.5px; background: #9cb4c7; opacity: .28}
 .call-stage-hint {height: 20px; line-height: 20px; margin: 6px 0 0; font-size: 12px; color: #9de8db; opacity: 0; transition: opacity .22s ease; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%}
 .call-stage-hint[data-visible=true] {opacity: .9}
-.call-focus-slot {position: relative; height: 44px; width: min(100%, 420px); margin: 8px 0 0; display: grid; place-items: center}
-.live-whisper {height: 44px; width: 100%; margin: 0; padding: 0 8px; display: grid; place-items: center; opacity: 0; transform: translateY(3px); transition: opacity .24s ease, transform .24s ease; pointer-events: none; overflow: hidden}
-.dismiss-invite {position: absolute; inset: 0; margin: auto; height: 34px; width: fit-content; min-width: 88px; padding: 0 16px; border: 1px solid #bdeaff2e; border-radius: 999px; background: rgba(16, 37, 49, .55); color: #a9c8d8; font-size: 13px; font-weight: 500; cursor: pointer; transition: background .16s ease, color .16s ease, border-color .16s ease, transform .12s ease}
-.dismiss-invite[hidden] {display: none}
-.dismiss-invite:hover {background: rgba(29, 62, 79, .78); color: #e2f3fa; border-color: #bdeaff4a}
-.dismiss-invite:active {transform: scale(.96)}
-.dismiss-invite:focus-visible {outline: 2px solid #a5f1fa; outline-offset: 2px}
+.live-whisper {height: 44px; width: min(100%, 420px); margin: 8px 0 0; padding: 0 8px; display: grid; place-items: center; opacity: 0; transform: translateY(3px); transition: opacity .24s ease, transform .24s ease; pointer-events: none; overflow: hidden}
 .live-whisper[data-visible=true] {opacity: 1; transform: translateY(0)}
 .live-whisper p {margin: 0; font-size: 13px; line-height: 1.55; color: #d8eef5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; max-width: 100%; overflow-wrap: anywhere}
 .live-whisper[data-role=user] p {color: #a8ebff}
@@ -372,6 +366,10 @@ body[data-animation=thinking] .water-rings{display:none}
   display: grid; justify-items: center; gap: 6px; min-width: 65px; min-height: 72px; padding: 0; border: 0;
   background: transparent; color: #d4eaf0; font-size: 12px; box-shadow: none;
 }
+.call-control[hidden] {display: none}
+.dismiss-control {color: #e4d4dc}
+.dismiss-control .call-disc {background: rgba(228, 92, 118, .16); border-color: rgba(255, 152, 171, .38); color: #ffd4dc}
+.dismiss-control:not(:disabled):active .call-disc {background: rgba(228, 92, 118, .32); transform: scale(.94)}
 .call-control:disabled {opacity: .42}
 .call-control:focus-visible {outline: none}
 .call-control:focus-visible .call-disc {outline: 2px solid #a5f1fa; outline-offset: 3px}
@@ -396,6 +394,7 @@ body[data-animation=thinking] .water-rings{display:none}
   .call-history .conversation-heading button:hover {background: #c6f3ff26}
   .call-control:not(:disabled):hover .call-disc {background: #d2f3ff26; transform: translateY(-2px)}
   #mic-toggle[aria-pressed=true]:not(:disabled):hover .call-disc {background: #e45c7650}
+  .dismiss-control:not(:disabled):hover .call-disc {background: rgba(228, 92, 118, .26); border-color: rgba(255, 152, 171, .52)}
   .scroll-latest:hover {background: #1c495e}
 }
 .deep-ocean #start:is([data-mode=end],[data-mode=cancel]) .call-icon {display: none}
@@ -460,9 +459,7 @@ body[data-animation=thinking] .water-rings{display:none}
   .call-focus h2 {margin-top: 8px}
   .call-wave {margin-top: 1px; height: 12px}
   .call-stage-hint {height: 16px; line-height: 16px; margin-top: 2px; font-size: 11px}
-  .call-focus-slot {height: 32px; margin-top: 2px}
   .live-whisper {display: none}
-  .dismiss-invite {height: 28px; font-size: 12px; padding: 0 12px}
   .deep-ocean .call-dock {padding-top: 4px; padding-bottom: calc(6px + var(--safe-bottom))}
   .call-control {min-height: 58px; gap: 2px}
   .call-control .call-disc,.deep-ocean #start .call-disc {width: 44px; height: 44px}

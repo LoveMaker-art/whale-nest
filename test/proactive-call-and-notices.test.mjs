@@ -578,21 +578,30 @@ test('browser UX: clean incoming-invite state, no stale toast on entry, live arr
   await dismissPage.waitForFunction(() => document.body.dataset.incomingInvite === 'true');
   const beforeDismiss = await dismissPage.evaluate(() => ({
     dismissHidden: document.getElementById('dismiss-invite').hidden,
-    startTop: document.getElementById('start').getBoundingClientRect().top,
+    micHidden: document.getElementById('mic-toggle').hidden,
+    dismissRect: document.getElementById('dismiss-invite').getBoundingClientRect().toJSON(),
+    startRect: document.getElementById('start').getBoundingClientRect().toJSON(),
   }));
-  assert.equal(beforeDismiss.dismissHidden,false,'Incoming invite must show lightweight 「暂不接听」 button');
+  assert.equal(beforeDismiss.dismissHidden,false,'Incoming invite must show 「暂不接听」 in the left dock slot');
+  assert.equal(beforeDismiss.micHidden,true,'Disabled mic button yields its left dock slot during incoming invite');
+  assert.ok(beforeDismiss.dismissRect.right < beforeDismiss.startRect.left,'Dismiss button must sit to the left of the green answer button');
+  assert.ok(Math.abs(beforeDismiss.dismissRect.top - beforeDismiss.startRect.top) < 12,'Dismiss and answer buttons must align on the same bottom dock row');
   await dismissPage.click('#dismiss-invite');
   await delay(150);
   const afterDismiss = await dismissPage.evaluate(() => ({
     incoming: document.body.dataset.incomingInvite,
     dismissHidden: document.getElementById('dismiss-invite').hidden,
+    micHidden: document.getElementById('mic-toggle').hidden,
     startTop: document.getElementById('start').getBoundingClientRect().top,
+    startLeft: document.getElementById('start').getBoundingClientRect().left,
     actionText: document.getElementById('call-action').textContent,
   }));
   assert.equal(afterDismiss.incoming,'false');
   assert.equal(afterDismiss.dismissHidden,true);
+  assert.equal(afterDismiss.micHidden,false);
   assert.equal(afterDismiss.actionText,'拨打');
-  assert.ok(Math.abs(afterDismiss.startTop - beforeDismiss.startTop) <= 0.5,'Dismissing invite must not shift start button');
+  assert.ok(Math.abs(afterDismiss.startTop - beforeDismiss.startRect.top) <= 0.5,'Dismissing invite must not shift start button vertically');
+  assert.ok(Math.abs(afterDismiss.startLeft - beforeDismiss.startRect.left) <= 0.5,'Dismissing invite must not shift start button horizontally');
   assert.equal(activePendingInvite(stack.options,{now:Date.now() + 3000}),null,'Server invite must be dismissed persistently');
   await dismissPage.reload({waitUntil:'domcontentloaded'});
   await delay(150);

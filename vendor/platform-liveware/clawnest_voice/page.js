@@ -1086,7 +1086,10 @@ function renderView() {
     : copy[0];
   const hasIncomingInvite = Boolean(pendingInvite && !running && !micPrepare && Date.now() < pendingInvite.expiresAt && ['idle','ended'].includes(name));
   document.body.dataset.incomingInvite = String(hasIncomingInvite);
-  if ($('dismiss-invite')) $('dismiss-invite').hidden = !hasIncomingInvite;
+  if ($('dismiss-invite')) {
+    $('dismiss-invite').hidden = !hasIncomingInvite;
+    $('mic-toggle').hidden = hasIncomingInvite;
+  }
   const statusText = userMicMuted && !fatal && ['listening','user_speaking'].includes(name) ? t('麦克风已静音')
     : name === 'preparing' ? preparingLabel
     : name === 'thinking' && proactiveTurnKind ? (proactiveTurnKind === 'opening_invite' ? t('正在开口…') : t('正在说话'))

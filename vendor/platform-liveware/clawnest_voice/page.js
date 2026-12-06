@@ -853,7 +853,7 @@ async function loadAgentProfile() {
   }
   avatar.src = fallback;
 }
-function showCaptionHistory(show) {
+function showCaptionHistory(show, {focus = false} = {}) {
   captionsEnabled = Boolean(show);
   $('call-history').hidden = !captionsEnabled;
   $('captions-toggle').setAttribute('aria-pressed', String(captionsEnabled));
@@ -862,7 +862,7 @@ function showCaptionHistory(show) {
     const transcript = $('transcript');
     uiFollow = true;
     transcript.scrollTop = transcript.scrollHeight;
-    $('captions-close').focus();
+    if (focus) $('captions-close').focus({preventScroll:true});
   }
 }
 function renderView() {
@@ -946,19 +946,19 @@ function setupView() {
     }
     renderView();
   };
-  $('captions-toggle').onclick = () => {
-    showCaptionHistory(!captionsEnabled);
+  $('captions-toggle').onclick = e => {
+    showCaptionHistory(!captionsEnabled, {focus: e.detail === 0});
     renderView();
   };
-  $('captions-close').onclick = () => {
+  $('captions-close').onclick = e => {
     showCaptionHistory(false);
-    $('captions-toggle').focus();
+    if (e.detail === 0) $('captions-toggle').focus({preventScroll:true});
     renderView();
   };
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && captionsEnabled && !$('settings-sheet').open) {
       showCaptionHistory(false);
-      $('captions-toggle').focus();
+      $('captions-toggle').focus({preventScroll:true});
       renderView();
     }
   });
@@ -971,8 +971,10 @@ function setupView() {
   const backdrop = document.createElement('div');
   backdrop.className = 'settings-backdrop'; backdrop.hidden = true;
   backdrop.setAttribute('aria-hidden', 'true'); sheet.before(backdrop);
-  let closeTimer = null, returnFocus = null;
+  let closeTimer = null, returnFocus = null, restoreOnClose = false;
   function restoreSheetFocus() {
+    if (!restoreOnClose) return;
+    restoreOnClose = false;
     (returnFocus?.isConnected ? returnFocus : $('settings-open')).focus({preventScroll:true});
   }
   function finishClose() {
@@ -986,6 +988,7 @@ function setupView() {
   function closeSheet(event) {
     event?.preventDefault(); event?.stopImmediatePropagation();
     if (!sheet.open || sheet.classList.contains('settings-closing')) return;
+    if (event?.type === 'keydown' || event?.type === 'cancel' || event?.detail === 0) restoreOnClose = true;
     sheet.classList.add('settings-closing'); backdrop.classList.add('settings-closing');
     // Keep the top layer and focus trap until the short exit fade completes.
     // Timer also completes closure when animations are suppressed/interrupted.
@@ -995,14 +998,16 @@ function setupView() {
     if (e.target === sheet && sheet.classList.contains('settings-closing') &&
         ['settings-leave','settings-shade-out'].includes(e.animationName)) finishClose();
   });
-  $('settings-open').onclick = () => {
+  $('settings-open').onclick = e => {
     if (sheet.open) return;
+    const keyboard = e.detail === 0;
+    restoreOnClose = keyboard;
     const active = document.activeElement;
     returnFocus = active && active !== document.body && active !== document.documentElement ? active : $('settings-open');
     syncViewport();
     if (typeof sheet.showModal === 'function') sheet.showModal();
     else {sheet.setAttribute('open','');sheet.classList.add('settings-fallback');backdrop.hidden=false;app.inert=true;app.setAttribute('aria-hidden','true');}
-    $('settings-close').focus({preventScroll:true});
+    if (keyboard) $('settings-close').focus({preventScroll:true});
   };
   $('settings-close').onclick = closeSheet;
   document.addEventListener('click', e => {

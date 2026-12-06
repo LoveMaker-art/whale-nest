@@ -183,6 +183,15 @@ test('idle record button toggles empty transcript immediately and settings defau
   await page.locator('#captions-close').click();
   await page.locator('#call-history').waitFor({state:'hidden'});
   assert.equal(await page.locator('#captions-toggle').getAttribute('aria-pressed'), 'false');
+  const tapStyles = await page.evaluate(() => ['#captions-toggle', '#start', '#settings-open'].map(sel => {
+    const el = document.querySelector(sel);
+    const s = getComputedStyle(el);
+    return {sel, tap: s.webkitTapHighlightColor, outline: s.outlineStyle};
+  }));
+  for (const item of tapStyles) {
+    assert.equal(item.tap, 'rgba(0, 0, 0, 0)', `${item.sel} must suppress rectangular mobile tap highlight`);
+    assert.equal(item.outline, 'none', `${item.sel} must not leave a rectangular outline after pointer click`);
+  }
   // Settings display section uses 记录 and defaults to audio-synced text reveal.
   await page.locator('#settings-open').click();
   assert.equal((await page.locator('#section-display > summary').textContent()).trim(), '记录');

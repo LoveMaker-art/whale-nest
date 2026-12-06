@@ -14,8 +14,11 @@
 接听|Answer|接聽|出る|Contestar|받기
 接听电话|Answer call|接聽電話|電話に出る|Contestar llamada|전화 받기
 在等你接听|Waiting for you to answer|在等你接聽|応答を待っています|Esperando que contestes|받기를 기다리는 중
+点击绿色按钮接听|Tap the green button to answer|點擊綠色按鈕接聽|緑のボタンで応答します|Pulsa el botón verde para contestar|초록색 버튼을 눌러 받으세요
+正在开口…|Starting to speak…|正在開口…|話し始めています…|Empezando a hablar…|말을 시작하는 중…
 正在开口和你打招呼|Saying hello…|正在開口和你打招呼|あいさつしています…|Saludando…|인사하는 중…
 正在说话|Speaking…|正在說話|話しています…|Hablando…|말하는 중…
+暂时没有回应，通话已轻轻挂断|No response for a while, call ended gently|暫時沒有回應，通話已輕輕掛斷|応答がなかったため通話を終了しました|Sin respuesta, llamada finalizada|응답이 없어 통화가 종료되었습니다
 暂时没有回应，通话已轻轻挂断。|No response for a while, so the call ended gently.|暫時沒有回應，通話已輕輕掛斷。|しばらく応答がなかったため、通話を終了しました。|No hubo respuesta, así que la llamada terminó suavemente.|잠시 응답이 없어 통화가 부드럽게 종료되었습니다.
 刚才一直没有听到声音，已帮你轻轻挂断。想聊随时再打给我。|Didn't hear you for a while, so I gently ended the call. Call me back anytime.|剛才一直沒有聽到聲音，已幫你輕輕掛斷。想聊隨時再打給我。|しばらく声が聞こえなかったため通話を終了しました。いつでもまたかけてください。|No te oí por un rato y colgué suavemente. Llámame cuando quieras.|잠시 목소리가 들리지 않아 통화를 종료했어요. 언제든 다시 걸어주세요.
 刚发来消息|Sent a message|剛發來訊息|メッセージが届きました|Envió un mensaje|메시지를 보냈어요

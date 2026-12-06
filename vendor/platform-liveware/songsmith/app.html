@@ -3790,8 +3790,6 @@ watchIdle();
     const cta = document.createElement("a");
     cta.className = "wn-toast-cta";
     cta.textContent = "去接听";
-    cta.target = "_blank";
-    cta.rel = "noopener noreferrer";
     cta.hidden = true;
     const close = document.createElement("button");
     close.type = "button";
@@ -3821,6 +3819,7 @@ watchIdle();
     clearTimeout(hideTimer);
     hideTimer = setTimeout(hide, 10000);
   };
+  let baselined = false;
   const poll = async (initial) => {
     if (document.hidden) return;
     try {
@@ -3829,15 +3828,13 @@ watchIdle();
       const data = await res.json();
       if (!data || data.activeCall) { hide(); return; }
       const list = Array.isArray(data.notices) ? data.notices : [];
-      const now = Date.now();
+      const baselineOnly = initial || !baselined;
+      baselined = true;
       let newest = null;
       for (const item of list) {
         if (!item || typeof item.id !== "string" || seen.has(item.id)) continue;
-        if (initial && Number.isFinite(item.createdAt) && now - item.createdAt > 5 * 60 * 1000) {
-          remember(item.id);
-          continue;
-        }
         remember(item.id);
+        if (baselineOnly) continue;
         newest = item;
       }
       if (newest) show(newest, data.callUrl);

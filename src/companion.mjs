@@ -28,8 +28,8 @@ import {blocksAutomaticSticker,createStickerSelection} from './sticker-selection
 import {createImageAdapter} from './image-adapter.mjs';
 import {createSongAdapter} from './song-adapter.mjs';
 import {songGuide} from './song-guidance.mjs';
-import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
-import {canInviteCall,formatCallInviteMessage,parseCallInviteReply,stripCallInviteMarkers,supersedeCallInviteByText,voiceClipTextForInvite} from './proactive-call.mjs';
+import {realtimeCallTool} from './chat-liveware.mjs';
+import {canInviteCall,parseCallInviteReply,stripCallInviteMarkers,supersedeCallInviteByText,voiceClipTextForInvite} from './proactive-call.mjs';
 import {enableQQNativeModules,createQQNative} from './qq-native.mjs';
 import {createBiliAccount} from './bili-account.mjs';
 import {createBiliFeatures} from './bili-tools.mjs';
@@ -626,8 +626,7 @@ export async function createCompanion(ctx, options, ports = {}) {
             if (deduped === '[沉默]') {
               finalText = '[沉默]';
             } else if (parsed.invited && route.channel === 'clawchat' && canInviteCall(options, { now: nowFn(), route })) {
-              const callUrl = realtimeCallUrl(options, route);
-              finalText = formatCallInviteMessage(parsed.cleanText, callUrl);
+              finalText = parsed.cleanText;
               callInvite = { jobId: job.id, memo: parsed.memo, message: parsed.cleanText, voiceText: voiceClipTextForInvite(parsed.cleanText) };
             } else {
               finalText = stripCallInviteMarkers(deduped);

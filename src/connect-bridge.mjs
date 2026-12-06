@@ -49,18 +49,29 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
   const voiceTurns=new Map();
   const enqueue = fn => { const result = tail.then(fn); tail = result.catch(() => {}); return result; };
   const send = transport ?? clawchatTextDelivery(options,route);
-  async function sendVoiceInviteClip(current) {
+  async function trySendVoiceInviteClip(current) {
     const voiceText = current.callInvite?.voiceText;
-    if (!voiceText) return;
+    if (!voiceText) return null;
     if (typeof voiceInviteSender === 'function') {
-      await voiceInviteSender({intent:current,text:voiceText,route});
-      return;
+      const res = await voiceInviteSender({intent:current,text:voiceText,route});
+      return res?.messageId ? {state:'confirmed',messageId:String(res.messageId)} : null;
     }
-    if (!options.speech?.enabled || !options.speech?.ttsModel || !options.clawchat?.delivery?.mediaEnabled) return;
+    if (!options.speech?.enabled || !options.speech?.ttsModel || !options.clawchat?.delivery?.mediaEnabled) return null;
     const requestId = 'whalenest-call-invite-voice-' + current.id;
-    const audio = await core.speech.synthesize(voiceText, requestId, {});
+    let audio;
+    try {
+      audio = await core.speech.synthesize(voiceText, requestId, {});
+    } catch {
+      // TTS synthesis failed before any platform send: safe to fall back to clean plain text.
+      return null;
+    }
     const sender = createMediaSender(options, route, {sessionId: current.sessionId ?? 'whalenest-proactive'});
-    await sender.send({filePath: audio.path, requestId, duration: audio.duration});
+    const mediaResult = await sender.send({filePath: audio.path, requestId, duration: audio.duration});
+    if (mediaResult?.state === 'confirmed' && mediaResult.messageId) {
+      return {state:'confirmed',messageId:String(mediaResult.messageId)};
+    }
+    if (mediaResult?.state === 'failed') return null;
+    throw new Error('Voice invite delivery uncertain: ' + (mediaResult?.state ?? 'unknown'));
   }
   async function drain() {
     if (closed) return;
@@ -85,6 +96,11 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
             const ack=await core.native.hub.sendSegments('private:'+current.route.sender,[{type:'text',data:{text:current.text}}],'伙伴主动通知',{retries:0,throwOnError:true});
             if(!ack)throw Object.assign(Error('QQ did not submit this message'),{definitelyNotSent:true});
             assert.ok(ack.message_id!==undefined&&!String(ack.message_id).startsWith('sim-'),'Missing real QQ acknowledgement');result={messageId:String(ack.message_id)};
+          }else if (current.callInvite) {
+            // Single clean message: prefer a natural voice clip (zero duplicate text, zero raw URL);
+            // gracefully fall back to one plain text message only if voice cannot be sent.
+            const voiceAck = await trySendVoiceInviteClip(current);
+            result = voiceAck ? {messageId:voiceAck.messageId} : await send.sendText(current);
           }else result=await send.sendText(current);
           core.backgroundDelivery(current,{confirmed:true});
           if (!qqOwner) {
@@ -103,7 +119,6 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
                 callInvite:true,
                 now,
               });
-              try { await sendVoiceInviteClip(current); } catch {}
             } else {
               const job = current.companionJobId ? core.policy.getJob(current.companionJobId) : null;
               if (job?.kind === 'contact') recordNormalContact(options, {now});

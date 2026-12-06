@@ -952,8 +952,8 @@ function showCaptionHistory(show, {focus = false} = {}) {
     $('scroll-latest').hidden = true;
   }
 }
-let pendingInvite = null, inviteExpireTimer = 0;
-let livewareNoticeTimer = 0, livewareNoticeHideTimer = 0, livewareNoticePollStarted = false;
+let pendingInvite = null, inviteExpireTimer = 0, proactiveTurnKind = '';
+let livewareNoticeTimer = 0, livewareNoticeHideTimer = 0, livewareNoticePollStarted = false, livewareNoticeBaselined = false;
 const SEEN_NOTICES_KEY = 'whalenest.liveware.seenNotices.v1';
 const seenNoticeIds = new Set();
 try {
@@ -1018,15 +1018,16 @@ async function pollLivewareNotices(initial = false) {
     applyPendingInvite(data.pendingInvite || null);
     if ((pendingInvite?.id || null) !== prevId) renderView();
     const list = Array.isArray(data.notices) ? data.notices : [];
-    const now = Date.now();
+    const baselineOnly = initial || !livewareNoticeBaselined;
+    livewareNoticeBaselined = true;
     let newest = null;
     for (const item of list) {
       if (!item || typeof item.id !== 'string' || seenNoticeIds.has(item.id)) continue;
-      if (initial && Number.isFinite(item.createdAt) && now - item.createdAt > 5 * 60 * 1000) {
-        rememberSeenNotice(item.id);
-        continue;
-      }
       rememberSeenNotice(item.id);
+      if (baselineOnly) continue;
+      // On the Call page, a newly arrived callInvite already updates the page into the
+      // incoming-call state ("在等你接听"); never stack a redundant top toast on top of it.
+      if (item.callInvite && pendingInvite) continue;
       newest = item;
     }
     if (newest) showLivewareToast(newest);
@@ -1070,13 +1071,14 @@ function renderView() {
   document.body.dataset.incomingInvite = String(hasIncomingInvite);
   const statusText = userMicMuted && !fatal && ['listening','user_speaking'].includes(name) ? t('麦克风已静音')
     : name === 'preparing' ? preparingLabel
+    : name === 'thinking' && proactiveTurnKind ? (proactiveTurnKind === 'opening_invite' ? t('正在开口…') : t('正在说话'))
     : hasIncomingInvite ? t('在等你接听')
     : fatal ? (running ? t('通话已暂停') : t('点击拨打'))
     : name === 'ended' && lastCallDurationText ? t('通话已结束 · ') + lastCallDurationText
     : copy[0];
   viewText('status', statusText);
-  viewText('hint', micPrepare?.promptPending ? t('请在弹窗里允许麦克风') : hasIncomingInvite && pendingInvite.preview ? pendingInvite.preview : name === 'paused' ? uiHint : name === 'ended' && uiEndedHint ? uiEndedHint : name === 'thinking' && uiSubmitWait ? uiHint : copy[1]);
-  const stageHintText = hasIncomingInvite && pendingInvite.preview ? pendingInvite.preview
+  viewText('hint', micPrepare?.promptPending ? t('请在弹窗里允许麦克风') : hasIncomingInvite ? t('点击绿色按钮接听') : name === 'paused' ? uiHint : name === 'ended' && uiEndedHint ? uiEndedHint : name === 'thinking' && uiSubmitWait ? uiHint : copy[1]);
+  const stageHintText = name === 'ended' && uiEndedHint === t('暂时没有回应，通话已轻轻挂断。') ? t('暂时没有回应，通话已轻轻挂断')
     : name === 'speaking' && !bargeInEnabled ? t('说完后再听你')
     : name === 'speaking' ? (downstreamTransport === 'sse' && !streamReady ? t('连接正在恢复 · 随时开口打断') : t('随时开口打断')) : '';
   viewText('stage-note', name === 'speaking' && !bargeInEnabled ? t('已关闭打断：回复说完才会听你说') : stageHintText);
@@ -1438,7 +1440,7 @@ function stopReply() {
   if (busy || sources.size || playbackQueue.length) {
     if(activeTurn)callTrace.once('turn_interrupted',{}, {client_turn_id:activeTurn});
     clearUnacked();
-    clearAudio(); send({type: 'barge_in', source: 'vad_confirmed', preserve_upload: liveUpload?.id}); busy = false; activeTurn = null;
+    clearAudio(); send({type: 'barge_in', source: 'vad_confirmed', preserve_upload: liveUpload?.id}); busy = false; activeTurn = null; proactiveTurnKind = '';
   }
 }
 function feedback() {
@@ -1487,7 +1489,7 @@ function completeUpload(u, voicedMs, playTone = true, originAt = performance.now
   if(playTone && Number.isFinite(u.stamps.t_vad_end))callTrace.mark('speech_ended',{}, {client_turn_id:u.id},u.stamps.t_vad_end);
   u.voicedMs = voicedMs;
   if (busy) pendingTurn = u.id;
-  else { clearAudio(); archiveGroup(); uiTurn = u.id; serverDebug = {}; activeTurn = u.id; busy = true;
+  else { clearAudio(); archiveGroup(); uiTurn = u.id; serverDebug = {}; activeTurn = u.id; proactiveTurnKind = ''; busy = true;
     $('reply').textContent = ''; $('reply').classList.remove('empty'); }
   $('error').textContent = ''; state('thinking', t('听到提示音了，稍等一下')); if (playTone) feedback();
   pushUploadBytes(u, u.converter.push(new Float32Array(), true));
@@ -1648,7 +1650,7 @@ function showError(frame) {
   const fatal = ['capacity','quota_exceeded','preempted','session_busy','chat_session_not_started','chat_session_not_observed','session_changed','chat_session_unavailable'].includes(frame.code) || (frame.status === 403 && frame.code === 'forbidden');
   const text = sttServiceError(frame) ? t('语音识别暂时不可用，这句话未能识别，请稍后重新说一次。') : common[frame.code] || t('语音服务暂时不可用，请稍后重试。');
   if (fatal) finish(false);
-  else { busy = false; activeTurn = null; clearAudio(); state('listening', t('请再说一次')); }
+  else { busy = false; activeTurn = null; proactiveTurnKind = ''; clearAudio(); state('listening', t('请再说一次')); }
   const action = ['quota_exceeded','chat_session_not_started','chat_session_not_observed'].includes(frame.code) ? 'dismiss' : fatal ? 'retry' : 'dismiss';
   const label = ({session_busy:t('我已结束，重新连接'), forbidden:t('我已确认，重试'), capacity:t('重试连接'), preempted:t('再次聊天'),
     chat_session_not_started:t('知道了'),chat_session_not_observed:t('知道了'),session_changed:t('重新连接'),chat_session_unavailable:t('重新连接'),
@@ -1746,17 +1748,16 @@ function message(event) {
         ws?.close(); return;
       }
       recordClose(1000, f.reason); finish(false); state('ended', hints[f.reason] || t('请重新开启麦克风'));
-      if (f.reason === 'silence_ended') notice(t('刚才一直没有听到声音，已帮你轻轻挂断。想聊随时再打给我。'), 'retry', t('重新拨打'));
-      else if (['idle','session_limit'].includes(f.reason)) notice(f.reason === 'idle' ? t('空闲超时，点击绿色按钮重新拨打。') : t('会话已达上限，点击绿色按钮重新拨打。'), 'retry', t('重新拨打'));
+      if (['idle','session_limit'].includes(f.reason)) notice(f.reason === 'idle' ? t('空闲超时，点击绿色按钮重新拨打。') : t('会话已达上限，点击绿色按钮重新拨打。'), 'retry', t('重新拨打'));
       if (['quota_exceeded','preempted'].includes(f.reason)) notice(hints[f.reason], f.reason === 'quota_exceeded' ? 'dismiss' : 'retry', f.reason === 'quota_exceeded' ? t('知道了') : t('再次聊天'), f.reason);
-    } else if (f.type === 'proactive_turn' && running && !paused && !busy && !activeTurn && f.client_turn_id) {
+    } else if (f.type === 'proactive_turn' && running && !paused && !busy && f.client_turn_id) {
       if (micPrepare) { micProgress(7); stopMicPrepare(1); }
-      clearAudio(); archiveGroup(); uiTurn = f.client_turn_id; serverDebug = {}; activeTurn = f.client_turn_id; busy = true;
+      clearAudio(); archiveGroup(); uiTurn = f.client_turn_id; serverDebug = {}; activeTurn = f.client_turn_id; proactiveTurnKind = f.kind || 'proactive'; busy = true;
       uiPartial = false; $('said').textContent = ''; $('reply').textContent = ''; $('reply').classList.remove('empty'); $('error').textContent = '';
       state('thinking', f.kind === 'opening_invite' ? t('正在开口和你打招呼') : t('正在说话'));
     } else if (f.type === 'clear') {
       if (f.client_turn_id === pendingTurn) { pendingTurn = null; restoreCandidateView(); restoreReply(); }
-      else if (f.client_turn_id === activeTurn) { clearAudio(); busy = false; activeTurn = null; state('listening', t('可以继续说话')); }
+      else if (f.client_turn_id === activeTurn) { clearAudio(); busy = false; activeTurn = null; proactiveTurnKind = ''; state('listening', t('可以继续说话')); }
     } else if (f.type === 'transcript_partial' && f.client_turn_id &&
         (f.client_turn_id === liveUpload?.id || f.client_turn_id === activeTurn || f.client_turn_id === pendingTurn)) {
       // Captions never confirm a candidate, cancel playback or submit an agent turn.
@@ -1766,14 +1767,18 @@ function message(event) {
       callTrace.once('asr_result',{}, {client_turn_id:f.client_turn_id});
       clearUnacked(f.client_turn_id);
       if (f.client_turn_id === pendingTurn) {
-        clientStats.confirmed++; clearAudio(); archiveGroup(); uiTurn = pendingTurn; serverDebug = {}; activeTurn = pendingTurn; pendingTurn = null; busy = true;
+        clientStats.confirmed++; clearAudio(); archiveGroup(); uiTurn = pendingTurn; serverDebug = {}; activeTurn = pendingTurn; pendingTurn = null; proactiveTurnKind = ''; busy = true;
         $('reply').textContent = ''; $('reply').classList.remove('empty'); debugStats(true);
       }
       uiPartial = false; $('said').textContent = f.text; renderView();
       if (uiFollow && !$('settings-sheet').open) $('transcript').scrollTop = $('transcript').scrollHeight;
     }
       else if (f.type === 'submit_wait' && f.client_turn_id === activeTurn) { uiSubmitWait = true; state('thinking', t('仍在停止上一条回复，请稍候。')); }
-      else if (f.type === 'turn' && f.client_turn_id === activeTurn) { clearUnacked(f.client_turn_id); callTrace.once('turn_accepted',{}, {client_turn_id:f.client_turn_id}); uiSubmitWait = false; syncReply(); state('thinking', t('正在准备回复')); }
+      else if (f.type === 'turn' && f.client_turn_id === activeTurn) {
+        clearUnacked(f.client_turn_id); callTrace.once('turn_accepted',{}, {client_turn_id:f.client_turn_id}); uiSubmitWait = false; syncReply();
+        if (f.proactive) proactiveTurnKind = f.kind || proactiveTurnKind || 'proactive';
+        state('thinking', proactiveTurnKind ? (proactiveTurnKind === 'opening_invite' ? t('正在开口和你打招呼') : t('正在说话')) : t('正在准备回复'));
+      }
     else if (f.type === 'turn_activity' && f.client_turn_id === activeTurn && ['waiting','responding'].includes(f.state)) {
       turnWaiting = f.state === 'waiting';
       if (turnWaiting && busy) state('thinking', t('正在查询，稍候继续回复'));
@@ -1791,7 +1796,7 @@ function message(event) {
     } else if (f.type === 'audio') expectedAudio = f; // Always consume its following binary, even after local cancellation.
     else if (f.type === 'segment_end' && f.client_turn_id === activeTurn) { sealedSegments.add(f.segment_id); report(receipt.seal(f.segment_id, f.samples)); flushPlayback(); }
     else if (f.type === 'tts_done' && f.client_turn_id === activeTurn) { if (bufferPolicy) bufferPolicy.finish(); else flushPlayback(true); textSync?.finish(); bufferMetrics(); }
-    else if (f.type === 'turn_complete' && f.client_turn_id === activeTurn) { callTrace.once('turn_completed',{}, {client_turn_id:f.client_turn_id}); if (bufferPolicy) bufferPolicy.finish(); else flushPlayback(true); textSync?.finish(); bufferMetrics(true); phoneTurns.delete(f.client_turn_id); busy = false; state('listening', t('继续说，或点结束对话')); }
+    else if (f.type === 'turn_complete' && f.client_turn_id === activeTurn) { callTrace.once('turn_completed',{}, {client_turn_id:f.client_turn_id}); if (bufferPolicy) bufferPolicy.finish(); else flushPlayback(true); textSync?.finish(); bufferMetrics(true); phoneTurns.delete(f.client_turn_id); busy = false; activeTurn = null; proactiveTurnKind = ''; state('listening', t('继续说，或点结束对话')); }
     else if (f.type === 'delivery_status' && f.chat_final_error) notice(t('声音已播放，但聊天记录写入未确认。请到聊天中查看。'));
     else if (f.type === 'debug' && (!f.client_turn_id || f.client_turn_id === activeTurn || f.client_turn_id === pendingTurn)) {
       serverDebug = {...serverDebug, ...(f.elapsed_ms || {}), ...(f.phone_timestamps_ms || {}), ...(f.metrics || {})}; debugStats();
@@ -2088,7 +2093,7 @@ function finish(notify = true, controlSource = 'user_end') {
   running = false; userMicMuted = false; mediaEpoch++; paused = false; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketOpeningTimer); clearInterval(heartbeat);
   if (notify) send({type: 'end_session', source: controlSource});
   diagStop = true; finishDiagnostic(null, 1000, controlSource); closeStream();
-  connected = false; clearAudio(); activeTurn = null; pendingTurn = null; busy = false;
+  connected = false; clearAudio(); activeTurn = null; pendingTurn = null; proactiveTurnKind = ''; busy = false;
   for (const [osc, gain] of feedbackSources) {
     osc.onended = null; releaseMedia(() => osc.stop());
     releaseMedia(() => osc.disconnect()); releaseMedia(() => gain.disconnect());
@@ -2197,7 +2202,7 @@ function pausePage(kind) {
   paused = true; pausedAt = Date.now();
   clearTimeout(dialRetryTimer); clearUnacked();
   abortUpload();
-  send({type: 'pause'}); clearAudio(); busy = false; activeTurn = pendingTurn = null;
+  send({type: 'pause'}); clearAudio(); busy = false; activeTurn = pendingTurn = null; proactiveTurnKind = '';
   vad?.reset(); mic?.getTracks().forEach(t => { t.enabled = false; });
   context?.suspend?.().catch(() => {});
   state('paused', t('已在后台暂停，返回页面后恢复'));

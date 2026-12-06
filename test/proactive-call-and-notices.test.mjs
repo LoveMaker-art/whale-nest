@@ -343,7 +343,7 @@ test('song Liveware /api/notices: owner-only with callUrl & active-call suppress
   assert.equal(activeFeed.pendingInvite,null);
 });
 
-test('browser UX: Call page incoming-invite ready state, 0px toast shift, proactive_turn without fake user bubble, and Song page deduped toast', {timeout:30000}, async t => {
+test('browser UX: clean incoming-invite state, no stale toast on entry, live arrival toast, post-turn silence nudge & calm silence_ended, Song page same-webview CTA', {timeout:45000}, async t => {
   const stack = await startMockVoiceStack(t);
   const now = Date.now();
   registerCallInvite(stack.options,{
@@ -353,7 +353,7 @@ test('browser UX: Call page incoming-invite ready state, 0px toast shift, proact
     now,
   });
   recordLivewareNotice(stack.options,{
-    id:'notice-browser-1',
+    id:'notice-browser-preexisting',
     source:'contact',
     text:'刚忙完这会儿有点想听你声音，来聊两句呗',
     callInvite:true,
@@ -374,52 +374,170 @@ test('browser UX: Call page incoming-invite ready state, 0px toast shift, proact
     extraHTTPHeaders:{'x-clawchat-user-id':stack.owner},
   });
 
-  // 1. Call Liveware page: 0-RTT incoming invite state + floating toast causes 0px layout shift.
+  // 1. Call Liveware page: clean 0-RTT incoming-invite state (NO truncated stage hint, NO stale toast on entry).
   const callPage = await context.newPage();
   const callErrors = [];
   callPage.on('pageerror',e => callErrors.push(e.message));
+  // Speed up 10s poll interval to 120ms for fast deterministic browser verification.
+  await callPage.addInitScript(() => {
+    const origSetInterval = window.setInterval;
+    window.setInterval = (fn, ms, ...args) => origSetInterval(fn, ms === 10000 ? 120 : ms, ...args);
+    const origSetTimeout = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => origSetTimeout(fn, ms === 1500 ? 80 : ms, ...args);
+  });
   await callPage.goto(stack.origin,{waitUntil:'domcontentloaded'});
   await callPage.waitForFunction(() => document.body.dataset.incomingInvite === 'true');
-  const beforeToast = await callPage.evaluate(() => ({
+  await delay(300);
+  const initialState = await callPage.evaluate(() => ({
     status: document.getElementById('status').textContent,
     action: document.getElementById('call-action').textContent,
-    hint: document.getElementById('call-stage-hint').textContent,
+    stageHintVisible: document.getElementById('call-stage-hint').dataset.visible,
+    toastHidden: document.getElementById('liveware-toast').hidden,
     portrait: document.getElementById('call-portrait').getBoundingClientRect().toJSON(),
     start: document.getElementById('start').getBoundingClientRect().toJSON(),
   }));
-  assert.equal(beforeToast.status,'在等你接听');
-  assert.equal(beforeToast.action,'接听');
-  assert.match(beforeToast.hint,/想听你声音/);
+  assert.equal(initialState.status,'在等你接听');
+  assert.equal(initialState.action,'接听');
+  assert.equal(initialState.stageHintVisible,'false','Incoming invite must not cram truncated DM prose under avatar');
+  assert.equal(initialState.toastHidden,true,'Pre-existing notice must NOT pop a duplicate toast on fresh page open');
 
-  // Wait for 1.5s delayed notice poll to show floating toast; verify 0px layout shift!
-  await callPage.waitForFunction(() => !document.getElementById('liveware-toast').hidden,{timeout:5000});
-  const afterToast = await callPage.evaluate(() => ({
+  // 2. While staying idle on Call page, a brand-new non-call notice arrives -> toast pops with 0px shift.
+  recordLivewareNotice(stack.options,{
+    id:'notice-browser-live-diary',
+    source:'diary-notice',
+    text:'今天写了一篇新日记，记了你喜欢的那首歌。',
+    callInvite:false,
+    now:Date.now() + 2000,
+  });
+  await callPage.waitForFunction(() => !document.getElementById('liveware-toast').hidden,{timeout:4000});
+  const afterLiveToast = await callPage.evaluate(() => ({
     toastTitle: document.getElementById('liveware-toast-title').textContent,
     toastText: document.getElementById('liveware-toast-text').textContent,
     portrait: document.getElementById('call-portrait').getBoundingClientRect().toJSON(),
     start: document.getElementById('start').getBoundingClientRect().toJSON(),
   }));
-  assert.match(afterToast.toastTitle,/想和你通个电话/);
-  assert.match(afterToast.toastText,/想听你声音/);
-  assert.ok(Math.abs(afterToast.portrait.top - beforeToast.portrait.top) <= 0.5,'Toast must not shift portrait');
-  assert.ok(Math.abs(afterToast.start.top - beforeToast.start.top) <= 0.5,'Toast must not shift start button');
+  assert.match(afterLiveToast.toastTitle,/刚发来消息/);
+  assert.match(afterLiveToast.toastText,/新日记/);
+  assert.ok(Math.abs(afterLiveToast.portrait.top - initialState.portrait.top) <= 0.5,'Toast must not shift portrait');
+  assert.ok(Math.abs(afterLiveToast.start.top - initialState.start.top) <= 0.5,'Toast must not shift start button');
 
-  // Reload Call page: same notice id must NOT pop a second time!
+  // Reload Call page: already-seen notice stays hidden.
   await callPage.reload({waitUntil:'domcontentloaded'});
-  await delay(1900);
-  const poppedAgain = await callPage.evaluate(() => !document.getElementById('liveware-toast').hidden);
-  assert.equal(poppedAgain,false,'Reload must not re-pop already seen notice');
+  await delay(300);
+  assert.equal(await callPage.evaluate(() => document.getElementById('liveware-toast').hidden),true);
   assert.deepEqual(callErrors,[]);
 
-  // 2. Song Liveware page: shows deduped toast with 「去接听」 CTA pointing to Call Liveware.
+  // 3. Real browser WS branch check: normal turn -> turn_complete -> proactive_turn (silence_nudge) -> silence_ended (calm UI, no error card!).
+  const wsPage = await context.newPage();
+  const wsErrors = [];
+  wsPage.on('pageerror',e => wsErrors.push(e.message));
+  await wsPage.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext(), out = audio.createMediaStreamDestination();
+      return out.stream;
+    };
+    window.__wsInstances = [];
+    window.WebSocket = class FakeWS {
+      constructor() {
+        this.readyState = 0;
+        window.__wsInstances.push(this);
+        setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 10);
+      }
+      send(raw) {
+        if (typeof raw !== 'string') return;
+        const msg = JSON.parse(raw);
+        if (msg.type === 'start') {
+          setTimeout(() => this.emit({
+            type:'session',state:'started',session_id:'vs_fake_1',role:'owner',
+            elapsed_seconds:0,session_limit_seconds:1800,daily_remaining_seconds:null,
+            idle_remaining_seconds:60,vad:{threshold:0.018,calibration_ms:10},
+            max_utterance_seconds:30,input_sample_rate:16000,playback_prebuffer_ms:350,
+            playback_fade_ms:3,diagnostic_enabled:false,downstream_transport:'ws',
+            upload_mode:'batch',background_pause_seconds:120,
+          }), 10);
+        }
+      }
+      emit(obj) { this.onmessage?.({data:JSON.stringify(obj)}); }
+      close() { this.readyState = 3; }
+    };
+  });
+  await wsPage.goto(stack.origin,{waitUntil:'domcontentloaded'});
+  await wsPage.click('#start');
+  await wsPage.waitForFunction(() => window.__wsInstances.length > 0 && document.body.dataset.connected === 'true');
+  // Simulate turn 1 (opening_invite) -> turn_complete -> turn 2 (silence_nudge) -> silence_ended.
+  await wsPage.evaluate(() => {
+    const ws = window.__wsInstances[0];
+    ws.emit({type:'proactive_turn',client_turn_id:'pro_open_1',kind:'opening_invite'});
+    ws.emit({type:'turn',client_turn_id:'pro_open_1',turn_id:'t1',proactive:true,kind:'opening_invite'});
+  });
+  assert.equal(await wsPage.evaluate(() => document.getElementById('status').textContent),'正在开口…');
+  await wsPage.evaluate(() => {
+    const ws = window.__wsInstances[0];
+    ws.emit({type:'subtitle',client_turn_id:'pro_open_1',turn_id:'t1',text_seq:1,text:'哈喽你来啦！'});
+    ws.emit({type:'turn_complete',client_turn_id:'pro_open_1'});
+  });
+  // Now simulate 25s silence nudge AFTER a completed turn (regression for activeTurn reset bug!).
+  await wsPage.evaluate(() => {
+    const ws = window.__wsInstances[0];
+    ws.emit({type:'proactive_turn',client_turn_id:'pro_nudge_1',kind:'silence_nudge'});
+    ws.emit({type:'turn',client_turn_id:'pro_nudge_1',turn_id:'t2',proactive:true,kind:'silence_nudge'});
+    ws.emit({type:'subtitle',client_turn_id:'pro_nudge_1',turn_id:'t2',text_seq:1,text:'还在听吗？'});
+    ws.emit({type:'tts_done',client_turn_id:'pro_nudge_1'});
+  });
+  const afterNudge = await wsPage.evaluate(() => ({
+    saidHidden: document.getElementById('said').parentElement.hidden,
+    replyText: document.getElementById('reply').textContent,
+  }));
+  assert.equal(afterNudge.saidHidden,true,'Proactive nudge must never render a fake user bubble');
+  assert.match(afterNudge.replyText,/还在听吗/);
+
+  // Simulate calm silence_ended hangup -> NO error card ('#error' must stay empty)!
+  await wsPage.evaluate(() => {
+    const ws = window.__wsInstances[0];
+    ws.emit({type:'session_end',reason:'silence_ended'});
+  });
+  const afterSilenceEnd = await wsPage.evaluate(() => ({
+    uiState: document.body.dataset.uiState,
+    errorText: document.getElementById('error').textContent,
+    stageHint: document.getElementById('call-stage-hint').textContent,
+    stageHintVisible: document.getElementById('call-stage-hint').dataset.visible,
+  }));
+  assert.equal(afterSilenceEnd.uiState,'ended');
+  assert.equal(afterSilenceEnd.errorText,'','Gentle silence_ended must NOT show a harsh error card');
+  assert.equal(afterSilenceEnd.stageHintVisible,'true');
+  assert.match(afterSilenceEnd.stageHint,/暂时没有回应/);
+  assert.deepEqual(wsErrors,[]);
+
+  // 4. Song Liveware page: silent baseline on entry -> live arrival pops toast with same-webview 「去接听」 CTA.
   const songPage = await context.newPage();
   const songErrors = [];
   songPage.on('pageerror',e => songErrors.push(e.message));
+  await songPage.addInitScript(() => {
+    const origSetInterval = window.setInterval;
+    window.setInterval = (fn, ms, ...args) => origSetInterval(fn, ms === 10000 ? 120 : ms, ...args);
+    const origSetTimeout = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => origSetTimeout(fn, ms === 1500 ? 80 : ms, ...args);
+  });
   await songPage.goto(songOrigin,{waitUntil:'domcontentloaded'});
+  await delay(300);
+  const songInitialHidden = await songPage.evaluate(() => {
+    const el = document.getElementById('wn-liveware-toast');
+    return !el || el.hidden;
+  });
+  assert.equal(songInitialHidden,true,'Song page must NOT pop pre-existing notices on initial load');
+
+  // New call-invite notice arrives while user is listening on Song page -> pops toast with same-tab CTA!
+  recordLivewareNotice(stack.options,{
+    id:'notice-song-live-call',
+    source:'contact',
+    text:'刚忙完想跟你聊两句',
+    callInvite:true,
+    now:Date.now() + 4000,
+  });
   await songPage.waitForFunction(() => {
     const el = document.getElementById('wn-liveware-toast');
     return el && !el.hidden;
-  },{timeout:5000});
+  },{timeout:4000});
   const songToast = await songPage.evaluate(() => {
     const el = document.getElementById('wn-liveware-toast');
     const cta = el.querySelector('.wn-toast-cta');
@@ -429,21 +547,22 @@ test('browser UX: Call page incoming-invite ready state, 0px toast shift, proact
       text: el.querySelector('.wn-toast-text').textContent,
       ctaHidden: cta.hidden,
       ctaHref: cta.getAttribute('href'),
+      ctaTarget: cta.getAttribute('target'),
     };
   });
   assert.equal(songToast.callInvite,'true');
   assert.equal(songToast.title,'想和你通个电话');
-  assert.match(songToast.text,/想听你声音/);
+  assert.match(songToast.text,/刚忙完想跟你聊两句/);
   assert.equal(songToast.ctaHidden,false);
   assert.equal(songToast.ctaHref,'https://app-calltest.apps.clawling.io/');
+  assert.equal(songToast.ctaTarget,null,'Song CTA must stay in same WebView (no target=_blank)');
 
-  // Reload Song page: same notice id must NOT pop a second time!
+  // Reload Song page: stays hidden!
   await songPage.reload({waitUntil:'domcontentloaded'});
-  await delay(1900);
-  const songPoppedAgain = await songPage.evaluate(() => {
+  await delay(300);
+  assert.equal(await songPage.evaluate(() => {
     const el = document.getElementById('wn-liveware-toast');
-    return Boolean(el && !el.hidden);
-  });
-  assert.equal(songPoppedAgain,false,'Song page reload must not re-pop already seen notice');
+    return !el || el.hidden;
+  }),true);
   assert.deepEqual(songErrors,[]);
 });

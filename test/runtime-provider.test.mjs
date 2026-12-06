@@ -83,8 +83,13 @@ test('voice preparation creates one native thread and lazily starts the public S
  assert.equal(f.state.starts.length,0,'Preparing voice must not read or create a private official Session');
  assert.deepEqual(f.state.callbacks,[{chatId:'private-a',id:thread}]);
  assert.equal(await session.prepareVoice(f.input),thread);
- await session.voiceMode(true);
- const playback={played:'已经听到的前缀',interrupted:true};await session.voicePlayback(playback);
+ const resumesBefore=f.state.calls.filter(call=>call.method==='resume').length;
+ assert.equal(await session.prepareVoice(f.input,{reuse:true}),thread);
+ assert.equal(f.state.calls.filter(call=>call.method==='resume').length,resumesBefore,'reuse skips redundant resume RPC');
+ const playback={played:'已经听到的前缀',interrupted:true};
+ await session.voiceMode(true,playback);
+ assert.deepEqual(f.state.calls.findLast(call=>call.method==='companionVoiceMode').params,{sessionId:thread,enabled:true,playback});
+ await session.voicePlayback(playback);
  await session.voiceSpeech({text:'测试语音',requestId:'fixture-tts'});
  await session.expressReply({inputId:'fixture-input',afterReply:true});
  assert.deepEqual(await Array.fromAsync(session.prompt(f.input)),[{kind:'assistant',text:f.input.prompt,source:'live'}]);

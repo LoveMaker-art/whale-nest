@@ -75,12 +75,14 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
     try {
       await withCallSession({...ownerSession,sessionRef:current.sessionRef},signal,async(session,direction)=>{
         const {workspace,model,reasoningEffort,sessionOptions}=direction;
-        const sessionId=await session.prepareVoice({workspace,model,reasoningEffort,sessionOptions});
+        const sessionId=await session.prepareVoice({workspace,model,reasoningEffort,sessionOptions},{reuse:true});
         if(sessionId!==current.sessionId)throw fault(409,'session_changed');
         signal.throwIfAborted();
-        await session.voiceMode(true);
+        const playback=previous?{played:previous.played,interrupted:previous.state==='interrupted'}:undefined;
+        if(playback&&session.voiceMode?.acceptsPlayback)await session.voiceMode(true,playback);
+        else await session.voiceMode(true);
         try {
-          if(previous)await session.voicePlayback({played:previous.played,interrupted:previous.state==='interrupted'});
+          if(playback&&!session.voiceMode?.acceptsPlayback)await session.voicePlayback(playback);
           signal.throwIfAborted();
           const selected=selectFastVoiceModel(current.models,model??options.model);
           const input={workspace,model,reasoningEffort,sessionOptions,...selected,

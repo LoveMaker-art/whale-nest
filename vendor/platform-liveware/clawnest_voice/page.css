@@ -228,7 +228,7 @@ body[data-animation=thinking] .water-rings{display:none}
   isolation: isolate;
   display: grid;
   grid-template-columns: minmax(0,1fr);
-  grid-template-rows: auto minmax(0,1fr) auto auto;
+  grid-template-rows: auto minmax(0,1fr) auto;
   width: min(100%, 698px);
   height: min(calc(var(--viewport-height) - 48px), 720px);
   margin: max(24px, var(--safe-top)) auto 0;
@@ -283,16 +283,10 @@ body[data-animation=thinking] .water-rings{display:none}
 }
 .deep-ocean[data-ui-state=thinking] .call-wave i {animation: call-breathe 1s ease-in-out infinite alternate}
 .deep-ocean[data-ui-state=thinking] .call-wave i:nth-child(even) {animation-delay: .18s}
-.call-caption {
-  display: flex; width: min(90%, 500px); min-width: 0; height: 4.8em; min-height: 44px; align-items: center; justify-content: center; gap: 9px;
-  margin: 0 auto; color: #d3e5eb; font-size: 13px; text-align: center;
-}
-.call-caption p {flex: 1; min-width: 0; max-height: 4.8em; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; margin: 0; overscroll-behavior: contain; scrollbar-width: thin}
-.call-caption button {flex-shrink: 0}
-.call-caption button,.call-history .conversation-heading button {background: #c6f3ff13; color: #c7e9ed; border: 1px solid transparent; padding: 0 10px; white-space: nowrap}
-.call-caption button:hover,.call-history .conversation-heading button:hover {background: #c6f3ff26}
+.call-history .conversation-heading button {background: #c6f3ff13; color: #c7e9ed; border: 1px solid transparent; padding: 0 10px; white-space: nowrap}
+.call-history .conversation-heading button:hover {background: #c6f3ff26}
 .deep-ocean .call-history {
-  position: absolute; z-index: 4; top: 67px; bottom: 104px; left: 50%; transform: translateX(-50%);
+  position: absolute; z-index: 4; top: 67px; bottom: calc(118px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
   width: min(94%, 560px); padding: 13px 16px; border: 1px solid var(--line); border-radius: 20px;
   background: #102531; box-shadow: 0 12px 44px #0007;
 }
@@ -360,5 +354,5 @@ body[data-animation=thinking] .water-rings{display:none}
   .deep-ocean .call-dock {padding-top: 4px; padding-bottom: calc(6px + var(--safe-bottom))}
   .call-control {min-height: 58px; gap: 2px}
   .call-control .call-disc,.deep-ocean #start .call-disc {width: 44px; height: 44px}
-  .deep-ocean .call-history {bottom: 70px}
+  .deep-ocean .call-history {bottom: calc(80px + var(--safe-bottom))}
 }

@@ -23,7 +23,7 @@ function playbackFailure(error, fallback = 7) {
 }
 let ws, context, mic, processor, source, mute, vad, receipt = new Voice.Receipts();
 let running = false, connected = false, userMicMuted = false, reconnects = 0, reconnectTimer, heartbeat;
-let socketOpeningTimer;
+let socketOpeningTimer, dialRetries = 0, dialRetryTimer;
 // Page identity only binds a reconnect. The relay authenticates every new socket.
 const connectionId = crypto.randomUUID();
 let admittedSession = null, connectionDeadline, lastServerFrame = 0;
@@ -82,13 +82,13 @@ function playbackSetting(key, fallback, max) {
 }
 // T-0069: owner phone checks accept 1500 ms; preserve query and saved-setting priority.
 let startAttemptAt = 0;
-let replyPrebufferMs = playbackSetting('prebuffer_ms', 600, 10000);
-let firstMaxWaitMs = playbackSetting('prebuffer_max_wait_ms', Math.max(1200,replyPrebufferMs+500), 10000);
+let replyPrebufferMs = playbackSetting('prebuffer_ms', 350, 10000);
+let firstMaxWaitMs = playbackSetting('prebuffer_max_wait_ms', Math.max(900,replyPrebufferMs+400), 10000);
 let replyRebufferMs = playbackSetting('rebuffer_ms', 600, 5000);
 let rebufferMaxWaitMs = playbackSetting('rebuffer_max_wait_ms', 300, 10000);
 let bufferPolicy = null, bufferStats = null, bufferSequence = 0;
 $('prebuffer').value = String(replyPrebufferMs);
-if (![0, 600, 1000, 1500, 2500].includes(replyPrebufferMs)) {
+if (![0, 350, 600, 1000, 1500, 2500].includes(replyPrebufferMs)) {
   const option = document.createElement('option'); option.value = String(replyPrebufferMs);
   option.textContent = replyPrebufferMs + ' ms'; $('prebuffer').appendChild(option); $('prebuffer').value = option.value;
 }
@@ -177,7 +177,7 @@ function prepareMicLease(attempt) {
 }
 
 const MIC_PROMPT_MS = 90000, MIC_UNKNOWN_MS = 25000;
-const MIC_PREPARE_MS = 8000, MIC_CANCELLED = Symbol('mic_cancelled');
+const MIC_PREPARE_MS = 8000, DIAL_NETWORK_MS = 15000, WS_OPEN_TIMEOUT_MS = 10000, MAX_DIAL_RETRIES = 2, MIC_CANCELLED = Symbol('mic_cancelled');
 let micPrepare = null, micPrepareSequence = 0, micRecovery = null;
 // One capture owner, including requests that cannot be aborted by the browser API.
 // A retired request must settle and stop its late tracks before another may run.
@@ -290,7 +290,7 @@ async function prepareMicrophone(attempt) {
 function micProgress(stage, reason = 0) {
   const attempt = micPrepare;
   if (!attempt) return;
-  if (!reason && stage !== attempt.stage && (stage === 4 || stage === 6)) armMicWatchdog(attempt);
+  if (!reason && stage !== attempt.stage && (stage === 4 || stage === 5 || stage === 6)) armMicWatchdog(attempt, stage === 6 ? MIC_PREPARE_MS : DIAL_NETWORK_MS);
   attempt.stage = stage;
   callTrace.mark('microphone_stage',{stage,reason});
   recorder.add('timing', {code: 59, type: attempt.sequence, state: stage, reason,
@@ -385,7 +385,12 @@ function openStream(sessionId, resume = false) {
       if (f.type === 'sse_ready') {
         recorder.message(f.type); streamReady = true; reconnects = 0;
         callTrace.once('stream_ready');traceReady();
-        clearTimeout(connectionDeadline); micProgress(6); renderView(); return;
+        clearTimeout(connectionDeadline);
+        if (micPrepare && vad && vad.calibratedMs >= vad.config.calibration_ms && !busy) {
+          micProgress(7); stopMicPrepare(1); state('listening', t('直接说话，停顿后自动发送'));
+        } else { micProgress(6); renderView(); }
+        replayPendingUtterance();
+        return;
       }
       if (f.type === 'sse_heartbeat') return;
       if (f.type === 'diagnostic_binary') { recorder.message(f.type); diagnosticBinary(decode64(f.data)); return; }
@@ -849,27 +854,15 @@ async function loadAgentProfile() {
   avatar.src = fallback;
 }
 function showCaptionHistory(show) {
-  $('call-history').hidden = !show;
-  $('captions-view').setAttribute('aria-expanded', String(show));
-  if (show) {
+  captionsEnabled = Boolean(show);
+  $('call-history').hidden = !captionsEnabled;
+  $('captions-toggle').setAttribute('aria-pressed', String(captionsEnabled));
+  $('captions-toggle').setAttribute('aria-expanded', String(captionsEnabled));
+  if (captionsEnabled) {
     const transcript = $('transcript');
     uiFollow = true;
     transcript.scrollTop = transcript.scrollHeight;
     $('captions-close').focus();
-  }
-}
-function renderCaptions(name) {
-  const said = $('said').textContent, reply = $('reply').textContent;
-  const speaking = $('reply').querySelector('.current')?.textContent;
-  const latest = speaking || reply;
-  const line = name === 'user_speaking' || name === 'interrupted' ? said : latest || said;
-  const show = captionsEnabled && Boolean(running || micPrepare || said || reply || uiHistory.length);
-  $('caption-current').hidden = !show || !line;
-  $('captions-view').hidden = !show;
-  const caption = $('caption-current'), text = show ? line : '';
-  if (caption.textContent !== text) {
-    viewText('caption-current', text);
-    caption.scrollTop = caption.scrollHeight;
   }
 }
 function renderView() {
@@ -895,7 +888,7 @@ function renderView() {
   viewText('stage-note', name === 'speaking' && !bargeInEnabled ? t('已关闭打断：回复说完才会听你说') : name === 'speaking' ? (downstreamTransport === 'sse' && !streamReady ? t('连接正在恢复 · 随时开口打断') : t('随时开口打断')) : '');
   viewText('said-note', uiPartial ? t('正在听，文字可能调整') : '');
   viewText('reply-note', uiStopped && uiPrefix ? t('已停止 · 已收到的文字已补齐') : (textSync?.forced || textSync?.reveals.some(r => r.fallback)) && uiPrefix ? t('仅文字') : '');
-  $('empty-state').hidden = !!($('said').textContent || $('reply').textContent || uiHistory.length || fatal);
+  $('empty-state').hidden = !!($('said').textContent || $('reply').textContent || uiHistory.length);
   $('history').hidden = !uiHistory.length;
   $('said').parentElement.hidden = !$('said').textContent;
   $('reply').parentElement.hidden = !Voice.hasBody($('reply').textContent);
@@ -915,7 +908,6 @@ function renderView() {
   $('start').setAttribute('aria-pressed', String(active));
   $('start').disabled = !active && ['client_outdated','quota_exceeded'].includes(name);
   renderReplyPrefix();
-  renderCaptions(name);
   const layoutKey = [uiHistory.length, $('said').textContent, $('reply').textContent, $('reply-note').textContent].join('\0');
   if (layoutKey !== uiLayoutKey) {
     uiLayoutKey = layoutKey;
@@ -955,16 +947,21 @@ function setupView() {
     renderView();
   };
   $('captions-toggle').onclick = () => {
-    captionsEnabled = !captionsEnabled;
-    $('captions-toggle').setAttribute('aria-pressed', String(captionsEnabled));
-    if (!captionsEnabled) showCaptionHistory(false);
+    showCaptionHistory(!captionsEnabled);
     renderView();
   };
-  $('captions-view').onclick = () => showCaptionHistory(true);
   $('captions-close').onclick = () => {
     showCaptionHistory(false);
-    $('captions-view').focus();
+    $('captions-toggle').focus();
+    renderView();
   };
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && captionsEnabled && !$('settings-sheet').open) {
+      showCaptionHistory(false);
+      $('captions-toggle').focus();
+      renderView();
+    }
+  });
   const sheet = $('settings-sheet'), app = $('app');
   syncViewport();
   window.visualViewport?.addEventListener('resize', syncViewport);
@@ -1080,10 +1077,43 @@ function clearAudio() {
   sources.clear(); playbackGuards = []; ducked = false; replyGain(1); startedSegments.clear(); segmentTurns.clear(); segmentRates.clear(); scheduledUntil = 0;
 }
 let uploadMode = 'batch', liveUpload = null, uploadTimer = null;
+const MAX_REPLAY_BYTES = 524288;
+let unackedUtterance = null, pendingReplay = null;
 const phoneTurns = new Map();
 let captureStamps = {};
 function phoneMark(stamps, key) {
   stamps[key] = performance.now(); recorder.add('timing', stamps);
+}
+function pushUploadBytes(u, bytes) {
+  if (!u || !bytes?.byteLength) return;
+  if (u.chunks && u.bytes + bytes.byteLength <= MAX_REPLAY_BYTES) {
+    u.chunks.push(bytes); u.bytes += bytes.byteLength;
+  } else {
+    u.chunks = null;
+  }
+  u.queue.push(bytes);
+}
+function mergeUploadBytes(chunks, total) {
+  if (!chunks || !total) return null;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of chunks) { out.set(part, offset); offset += part.byteLength; }
+  return out;
+}
+function clearUnacked(id) {
+  if (!id || unackedUtterance?.id === id) unackedUtterance = null;
+  if (!id || pendingReplay?.id === id) pendingReplay = null;
+}
+function replayPendingUtterance() {
+  if (!pendingReplay || !connected || paused || busy || liveUpload || pendingTurn || diagMatrix) return;
+  if (downstreamTransport === 'sse' && !streamReady) return;
+  const replay = pendingReplay; pendingReplay = null;
+  if (performance.now() - replay.at > 15000 || !replay.pcm?.byteLength) return;
+  const u = openUpload(inputRate, 'batch', replay.stamps, replay.id);
+  if (!u) return;
+  u.chunks = [replay.pcm]; u.bytes = replay.pcm.byteLength;
+  u.queue.push(replay.pcm);
+  completeUpload(u, replay.voicedMs, false, replay.at);
 }
 function abortUpload(notify = true) {
   if (!liveUpload) return;
@@ -1093,6 +1123,7 @@ function abortUpload(notify = true) {
 function stopReply() {
   if (busy || sources.size || playbackQueue.length) {
     if(activeTurn)callTrace.once('turn_interrupted',{}, {client_turn_id:activeTurn});
+    clearUnacked();
     clearAudio(); send({type: 'barge_in', source: 'vad_confirmed', preserve_upload: liveUpload?.id}); busy = false; activeTurn = null;
   }
 }
@@ -1107,17 +1138,17 @@ function feedback() {
   feedbackSources.set(osc, gain);
   osc.onended = () => { feedbackSources.delete(osc); osc.disconnect(); gain.disconnect(); };
 }
-function openUpload(rate, mode, stamps) {
+function openUpload(rate, mode, stamps, reuseId = null) {
   if (!connected || pendingTurn || liveUpload) return null;
   turnReceived = {bytes: 0, frames: 0}; playbackError = 0;
-  const socket = ws, id = crypto.randomUUID().replace(/-/g, '');
+  const socket = ws, id = reuseId || crypto.randomUUID().replace(/-/g, '');
   const candidate = busy || sources.size > 0;
   // Streaming partials can replace the current caption before either kind of
   // upload is accepted. Preserve the previous turn's user text for its archive.
   if (viewEnabled) uiCandidateSaid = $('said').textContent;
-  const u = {id, candidate, stamps, converter: new Voice.PCMStream(rate, inputRate)};
+  const u = {id, candidate, stamps, chunks: [], bytes: 0, converter: new Voice.PCMStream(rate, inputRate)};
   u.queue = new Voice.UploadQueue(socket, {
-    limit: mode === 'batch' ? 1048576 : 131072, now: () => performance.now(),
+    high: 32768, limit: mode === 'batch' ? 1048576 : 524288, now: () => performance.now(),
     send: data => socketSend(socket, data),
     end: at => {
       stamps.t_last_frame_sent = at; recorder.add('timing', stamps);
@@ -1131,27 +1162,31 @@ function openUpload(rate, mode, stamps) {
       notice(t('上传较慢，请稍后再说。')); if (vad) vad.reset(); } }
   });
   liveUpload = u; phoneTurns.set(id, stamps);
-  if(Number.isFinite(stamps.t_vad_start))callTrace.mark('speech_started',{}, {client_turn_id:id},stamps.t_vad_start);
+  if(!reuseId && Number.isFinite(stamps.t_vad_start))callTrace.mark('speech_started',{}, {client_turn_id:id},stamps.t_vad_start);
   send({type: 'utterance_start', client_turn_id: id, candidate, encoding: 'pcm_s16le',
     sample_rate: inputRate, upload_mode: mode});
   return u;
 }
-function completeUpload(u, voicedMs) {
+function completeUpload(u, voicedMs, playTone = true, originAt = performance.now()) {
   if (!u || liveUpload !== u) return;
-  if(Number.isFinite(u.stamps.t_voice_end))callTrace.mark('voice_ended',{}, {client_turn_id:u.id},u.stamps.t_voice_end);
-  if(Number.isFinite(u.stamps.t_vad_end))callTrace.mark('speech_ended',{}, {client_turn_id:u.id},u.stamps.t_vad_end);
+  if(playTone && Number.isFinite(u.stamps.t_voice_end))callTrace.mark('voice_ended',{}, {client_turn_id:u.id},u.stamps.t_voice_end);
+  if(playTone && Number.isFinite(u.stamps.t_vad_end))callTrace.mark('speech_ended',{}, {client_turn_id:u.id},u.stamps.t_vad_end);
   u.voicedMs = voicedMs;
   if (busy) pendingTurn = u.id;
   else { clearAudio(); archiveGroup(); uiTurn = u.id; serverDebug = {}; activeTurn = u.id; busy = true;
     $('reply').textContent = ''; $('reply').classList.remove('empty'); }
-  $('error').textContent = ''; state('thinking', t('听到提示音了，稍等一下')); feedback();
-  u.queue.push(u.converter.push(new Float32Array(), true)); u.queue.finish();
+  $('error').textContent = ''; state('thinking', t('听到提示音了，稍等一下')); if (playTone) feedback();
+  pushUploadBytes(u, u.converter.push(new Float32Array(), true));
+  const pcm = mergeUploadBytes(u.chunks, u.bytes);
+  unackedUtterance = pcm ? {id: u.id, pcm, voicedMs, stamps: u.stamps, at: originAt} : null;
+  u.chunks = null;
+  u.queue.finish();
 }
 function upload(samples, rate, voicedMs, stamps) {
   if (!connected || diagMatrix || (downstreamTransport === 'sse' && !streamReady)) return;
   const u = openUpload(rate, 'batch', stamps);
   if (!u) return;
-  u.queue.push(u.converter.push(samples)); completeUpload(u, voicedMs);
+  pushUploadBytes(u, u.converter.push(samples)); completeUpload(u, voicedMs);
 }
 function playPCM(buffer, meta) {
   if (!context || meta.client_turn_id !== activeTurn) return;
@@ -1362,21 +1397,29 @@ function message(event) {
       if (f.state === 'started') {
         if (downstreamTransport === 'sse' || diagnosticAllowed && downstreamTransport === 'ws') openStream(f.session_id);
         uploadDiagnosticSummaries();
-        baseVadConfig = {...f.vad, max_utterance_seconds: f.max_utterance_seconds}; configureVAD(); sensitivityMetrics();
-        micProgress(downstreamTransport === 'sse' && !streamReady ? 5 : 6);
-        state('calibrating', t('先安静片刻，准备好后就可以说话'));
+        baseVadConfig = {...f.vad, max_utterance_seconds: f.max_utterance_seconds}; configureVAD(true); sensitivityMetrics();
+        if (downstreamTransport !== 'sse' && vad && vad.calibratedMs >= vad.config.calibration_ms && micPrepare && !busy) {
+          micProgress(7); stopMicPrepare(1);
+          state('listening', t('直接说话，停顿后自动发送'));
+        } else {
+          micProgress(downstreamTransport === 'sse' && !streamReady ? 5 : 6);
+          state('calibrating', t('先安静片刻，准备好后就可以说话'));
+        }
+        if (downstreamTransport !== 'sse') replayPendingUtterance();
       }
     } else if (f.type === 'downstream_transport') {
       downstreamTransport = f.transport;
       $('transport-status').textContent = downstreamTransport.toUpperCase();
       if (f.transport === 'sse') openStream(streamSession);
     } else if (f.type === 'error') {
+      if (f.client_turn_id) clearUnacked(f.client_turn_id);
       if (diagCurrent && (f.code.startsWith('diagnostic_') || f.code === 'forbidden')) { finishDiagnostic(null, 0, f.code); return; }
       if (f.client_turn_id && f.client_turn_id === pendingTurn) { pendingTurn = null; restoreCandidateView(); restoreReply();
         const text = sttServiceError(f) ? t('语音识别暂时不可用，这句话未能识别，请稍后重新说一次。') : ({previous_turn_busy_timeout:t('上一条回复仍在停止，本次语音未能提交。请稍后重新说一遍。'),cancel_unconfirmed:t('播放已停止，服务暂未确认取消；请稍等再说。'),plugin_first_delta_timeout:t('回复等待有点久，请重新说一次。'),plugin_error:t('回复暂时没能完成，请重新说一次。'),events_disconnected:t('回复暂时没能完成，请重新说一次。')})[f.code] || t('这句话没听清，请再说一次。');
         notice(text, 'dismiss', ['previous_turn_busy_timeout','cancel_unconfirmed'].includes(f.code) ? t('知道了') : t('继续说话'), '', sttServiceError(f)); }
       else if (!f.client_turn_id || f.client_turn_id === activeTurn) showError(f);
     } else if (f.type === 'info' && f.code === 'speech_ignored') {
+      clearUnacked(f.client_turn_id);
       if (f.client_turn_id === pendingTurn) { pendingTurn = null; restoreCandidateView(); restoreReply(); }
       else if (f.client_turn_id === activeTurn) { activeTurn = null; busy = false; state('listening', t('没有听清有效语音，请再说一次')); notice(t('这句话没听清，请靠近麦克风再说一次。')); }
     }
@@ -1398,6 +1441,7 @@ function message(event) {
       if (uiFollow && !$('settings-sheet').open) $('transcript').scrollTop = $('transcript').scrollHeight;
     } else if (f.type === 'transcript' && (f.client_turn_id === activeTurn || f.client_turn_id === pendingTurn)) {
       callTrace.once('asr_result',{}, {client_turn_id:f.client_turn_id});
+      clearUnacked(f.client_turn_id);
       if (f.client_turn_id === pendingTurn) {
         clientStats.confirmed++; clearAudio(); archiveGroup(); uiTurn = pendingTurn; serverDebug = {}; activeTurn = pendingTurn; pendingTurn = null; busy = true;
         $('reply').textContent = ''; $('reply').classList.remove('empty'); debugStats(true);
@@ -1406,7 +1450,7 @@ function message(event) {
       if (uiFollow && !$('settings-sheet').open) $('transcript').scrollTop = $('transcript').scrollHeight;
     }
       else if (f.type === 'submit_wait' && f.client_turn_id === activeTurn) { uiSubmitWait = true; state('thinking', t('仍在停止上一条回复，请稍候。')); }
-      else if (f.type === 'turn' && f.client_turn_id === activeTurn) { callTrace.once('turn_accepted',{}, {client_turn_id:f.client_turn_id}); uiSubmitWait = false; syncReply(); state('thinking', t('正在准备回复')); }
+      else if (f.type === 'turn' && f.client_turn_id === activeTurn) { clearUnacked(f.client_turn_id); callTrace.once('turn_accepted',{}, {client_turn_id:f.client_turn_id}); uiSubmitWait = false; syncReply(); state('thinking', t('正在准备回复')); }
     else if (f.type === 'turn_activity' && f.client_turn_id === activeTurn && ['waiting','responding'].includes(f.state)) {
       turnWaiting = f.state === 'waiting';
       if (turnWaiting && busy) state('thinking', t('正在查询，稍候继续回复'));
@@ -1463,8 +1507,11 @@ function retryConnection(text = t('连接中断，正在重连；这段录音不
 }
 function connect() {
   if (!running || paused) return;
+  clearTimeout(dialRetryTimer);
   callTrace.mark('socket_connecting');
-  connected = false; state('connecting', reconnects ? t('正在重新连接') : t('正在建立语音连接'));
+  connected = false;
+  const dialingRetry = micPrepare && dialRetries > 0;
+  state('connecting', dialingRetry ? t(dialRetries === 1 ? '连接稍慢，正在重试（1/2）' : '连接稍慢，正在重试（2/2）') : reconnects ? t('正在重新连接') : t('正在建立语音连接'));
   if (reconnects) notice(t('连接中断，正在重连。'), 'dismiss', t('知道了'));
   const base = location.pathname.replace(/[^/]*$/, '');
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + 'ws');
@@ -1472,16 +1519,29 @@ function connect() {
   let opened = false;
   function openingFailed(text, reason = 4) {
     if (opened || ws !== socket || !running || paused) return false;
-    callTrace.mark('startup_failed',{stage:4,reason});
     clearTimeout(socketOpeningTimer);
-    socket.onclose = socket.onerror = null;
+    clearTimeout(connectionDeadline);
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    if (micPrepare && dialRetries < MAX_DIAL_RETRIES) {
+      ws = null;
+      releaseMedia(() => socket.close());
+      dialRetries++;
+      const backoff = dialRetries * 600;
+      const attempt = micPrepare;
+      armMicWatchdog(attempt, backoff + DIAL_NETWORK_MS);
+      state('connecting', t(dialRetries === 1 ? '连接稍慢，正在重试（1/2）' : '连接稍慢，正在重试（2/2）'));
+      callTrace.mark('reconnecting', {count: dialRetries, reason});
+      dialRetryTimer = setTimeout(() => { if (running && !paused && !connected && micPrepare === attempt) connect(); }, backoff);
+      return true;
+    }
+    callTrace.mark('startup_failed',{stage:4,reason});
     finish(false);
     state('error', text);
     notice(text, 'retry', t('重新拨打'), 'connection_failed');
     return true;
   }
   clearTimeout(socketOpeningTimer);
-  socketOpeningTimer = setTimeout(()=>openingFailed(t('语音连接超时，请检查网络后重新拨打。'),2),5000);
+  socketOpeningTimer = setTimeout(()=>openingFailed(t('语音连接超时，请检查网络后重新拨打。'),2), WS_OPEN_TIMEOUT_MS);
   ws.binaryType = 'arraybuffer';
   clearTimeout(connectionDeadline);
   connectionDeadline = setTimeout(() => {
@@ -1490,8 +1550,8 @@ function connect() {
     connected = false;
     releaseMedia(() => socket.close()); closeStream();
     retryConnection(t('连接响应超时，正在重连'));
-  }, 8000);
-  ws.onopen = () => { opened = true; callTrace.mark('socket_open',{transport:0}); clearTimeout(socketOpeningTimer); recorder.add('ws_open', {ready: socket.readyState}); if (ws === socket) socketSend(socket, JSON.stringify({type: 'start', build_id: BUILD_ID, protocol_version: PROTOCOL_VERSION,
+  }, 15000);
+  ws.onopen = () => { opened = true; dialRetries = 0; clearTimeout(dialRetryTimer); callTrace.mark('socket_open',{transport:0}); clearTimeout(socketOpeningTimer); recorder.add('ws_open', {ready: socket.readyState}); if (ws === socket) socketSend(socket, JSON.stringify({type: 'start', build_id: BUILD_ID, protocol_version: PROTOCOL_VERSION,
       ...callTrace.context(),
       connection_id: connectionId, resume_session: admittedSession,
       capabilities: CAPABILITIES, downstream_transport: transportPreference || 'sse', diagnostic_ws: Number(transportPreference === 'ws')})); };
@@ -1508,11 +1568,14 @@ function connect() {
     recordClose(event?.code || 1006, event?.reason || '');
     connected = false; diagnosticButtons();
     finishDiagnostic(null, event?.code || 1006, event?.reason || ''); closeStream();
+    const canReplay = unackedUtterance && performance.now() - unackedUtterance.at <= 12000 && unackedUtterance.pcm?.byteLength > 0;
+    pendingReplay = canReplay ? unackedUtterance : null;
+    unackedUtterance = null;
     restoreCandidateView(); abortUpload(false); phoneTurns.clear();
     expectedAudio = null; pendingTurn = null;
     connected = false; busy = false; activeTurn = null; clearAudio(); if (vad) vad.reset(); $('connection').textContent = t('连接已断开');
     if (!running || paused) return;
-    retryConnection();
+    retryConnection(pendingReplay ? t('连接中断，正在重连并补发刚才那句') : undefined);
   };
 }
 async function begin() {
@@ -1521,6 +1584,7 @@ async function begin() {
   startAttemptAt = performance.now(); startResult(0);
   selfBusyRetry = !!retiredSession;
   resetView();
+  dialRetries = 0; clearTimeout(dialRetryTimer); clearUnacked();
   const attempt = micPrepare = {sequence: ++micPrepareSequence, stage: 1, started: performance.now()};
   attempt.cancelled = new Promise(resolve => { attempt.cancel = () => resolve(MIC_CANCELLED); });
   armMicWatchdog(attempt);
@@ -1578,12 +1642,20 @@ async function begin() {
     for (const key of ['echoCancellation', 'noiseSuppression', 'autoGainControl']) clientStats['mic_' + key] = typeof settings[key] === 'boolean' ? Number(settings[key]) : -1;
     playbackGain = context.createGain(); playbackGain.gain.value = 1; playbackGain.connect(context.destination);
     running = true; paused = false; mediaEpoch++; source = context.createMediaStreamSource(mic);
+    if (!vad) configureVAD();
     // ScriptProcessor keeps the page dependency-free and works in older webviews.
     processor = context.createScriptProcessor(2048, 1, 1); mute = context.createGain(); mute.gain.value = 0;
     source.connect(processor); processor.connect(mute).connect(context.destination);
     processor.onaudioprocess = e => {
       try {
-      if (userMicMuted || paused || !connected || !vad || pendingTurn || diagMatrix || (downstreamTransport === 'sse' && !streamReady) || context.currentTime < silenceUntil) return;
+      if (userMicMuted || paused || !vad || diagMatrix || context.currentTime < silenceUntil) return;
+      if (!connected || (downstreamTransport === 'sse' && !streamReady)) {
+        if (micPrepare && vad.calibratedMs < vad.config.calibration_ms) {
+          vad.push(e.inputBuffer.getChannelData(0), context.sampleRate, false, false, false, false);
+        }
+        return;
+      }
+      if (pendingTurn) return;
       const now = context.currentTime;
       playbackGuards = playbackGuards.filter(g => g.until > now);
       let suppressed = playbackGuards.some(g => now >= g.at && now < g.until);
@@ -1631,7 +1703,7 @@ async function begin() {
       }
       if((result.started||vad.recording)&&result.rms>=result.exit_threshold)captureStamps.t_voice_end=performance.now();
       if (uploadMode === 'stream' && liveUpload) {
-        for (const frame of result.capture) liveUpload?.queue.push(liveUpload.converter.push(frame));
+        for (const frame of result.capture) pushUploadBytes(liveUpload, liveUpload.converter.push(frame));
       }
       if (result.confirmed && bargeInEnabled && playing) { turnInterrupts.confirmed++; sensitivityMetrics(3); clientStats.confirmed++; stopReply(); uiInterrupted = true; state('recording', t('停顿后会自动发送')); debugStats(true); }
       if (result.cancelled && !result.audio) { abortUpload(); restoreReply(); }
@@ -1683,6 +1755,7 @@ function finish(notify = true, controlSource = 'user_end') {
   if (viewEnabled) { $('mic-level').value = 0; $('mic-level-state').textContent = t('开始聊天后可查看音量'); }
   const provisionalStream = micPrepare?.stream;
   stopMicPrepare(3); micVisualLevel = 0; micRecovery = null; recoveringMic = false; resumingContext = null;
+  dialRetries = 0; clearTimeout(dialRetryTimer); clearUnacked();
   abortUpload(); phoneTurns.clear(); clearInterval(uploadTimer);
   running = false; userMicMuted = false; mediaEpoch++; paused = false; clearTimeout(pauseTimer); clearInterval(healthTimer); clearTimeout(reconnectTimer); clearTimeout(connectionDeadline); clearTimeout(socketOpeningTimer); clearInterval(heartbeat);
   if (notify) send({type: 'end_session', source: controlSource});
@@ -1793,6 +1866,7 @@ function pausePage(kind) {
   if (micPrepare) { finish(true, 'background'); return; }
   if (!running || paused) return;
   paused = true; pausedAt = Date.now();
+  clearTimeout(dialRetryTimer); clearUnacked();
   abortUpload();
   send({type: 'pause'}); clearAudio(); busy = false; activeTurn = pendingTurn = null;
   vad?.reset(); mic?.getTracks().forEach(t => { t.enabled = false; });

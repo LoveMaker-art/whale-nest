@@ -16,8 +16,10 @@
 取消静音|Unmute|取消靜音|ミュート解除|Activar micrófono|음소거 해제
 麦克风已静音|Microphone muted|麥克風已靜音|マイクはミュート中|Micrófono silenciado|마이크가 음소거되었습니다
 字幕|Captions|字幕|字幕|Subtítulos|자막
+记录|Transcript|記錄|履歴|Registro|기록
 查看字幕|View captions|查看字幕|字幕を見る|Ver subtítulos|자막 보기
 这次通话的字幕|Call captions|這次通話的字幕|今回の通話の字幕|Subtítulos de esta llamada|이번 통화 자막
+这次通话的记录|Call transcript|這次通話的記錄|今回の通話の履歴|Registro de esta llamada|이번 통화 기록
 开口打断|Interrupt by speaking|開口打斷|話して割り込む|Interrumpir al hablar|말해서 끼어들기
 {agent}在说话时，你一开口，它就先停下来听你。|When you speak, {agent} stops talking and listens.|{agent}在說話時，你一開口，它就先停下來聽你。|話し始めると、{agent}は返答を止めて聞きます。|Al hablar, {agent} deja de hablar y te escucha.|말을 시작하면 {agent}의 답변이 멈추고 듣습니다.
 {agent}会先把这句话说完，再听你说。|{agent} finishes speaking before listening.|{agent}會先把這句話說完，再聽你說。|{agent}は返答を終えてから話を聞きます。|{agent} termina de hablar antes de escucharte.|{agent}의 답변이 끝난 뒤 말을 듣습니다.
@@ -32,6 +34,7 @@
 更容易听见轻声|Pick up quieter speech|更容易聽見輕聲|小声を拾う|Captar voces bajas|작은 목소리 잘 듣기
 开始通话后可查看音量|See the level once the call starts|開始通話後可查看音量|通話開始後に音量を確認できます|Consulta el nivel al iniciar la llamada|통화가 시작되면 음량을 확인할 수 있습니다
 字幕出现时机|Caption timing|字幕出現時機|字幕の表示タイミング|Cuándo mostrar subtítulos|자막 표시 시점
+记录显示时机|Transcript timing|記錄顯示時機|履歴の表示タイミング|Cuándo mostrar el registro|기록 표시 시점
 跟着声音|With audio|跟著聲音|音声に合わせる|Con el audio|음성에 맞춰
 先看文字|Text first|先看文字|テキストを先に表示|Texto primero|텍스트 먼저
 下一句回复生效。|Applies to the next reply.|下一句回覆生效。|次の返答から適用されます。|Se aplica a la próxima respuesta.|다음 답변부터 적용됩니다.
@@ -40,6 +43,7 @@
 「播放更稳」会先存一小段声音再播放，首句可能稍晚听到。下一条回复生效。|Smoother playback buffers a little audio, so you may hear the first sentence later. Applies to the next reply.|「播放更穩」會先存一小段聲音再播放，首句可能稍晚聽到。下一條回覆生效。|安定再生では音声を少し貯めるため、最初の文が遅れることがあります。次の返答から適用されます。|La reproducción más fluida almacena audio, por lo que la primera frase puede tardar. Se aplica a la próxima respuesta.|안정적인 재생은 음성을 잠시 모았다가 재생하여 첫 문장이 늦어질 수 있습니다. 다음 답변부터 적용됩니다.
 最快播放|Fastest playback|最快播放|最速再生|Reproducción más rápida|가장 빠른 재생
 标准（推荐）|Standard (recommended)|標準（推薦）|標準（推奨）|Estándar (recomendado)|표준(권장)
+播放更稳 · 0.6 秒|Smoother playback · 0.6 s|播放更穩 · 0.6 秒|安定再生 · 0.6 秒|Más fluida · 0,6 s|안정적인 재생 · 0.6초
 播放更稳 · 1 秒|Smoother playback · 1 s|播放更穩 · 1 秒|安定再生 · 1 秒|Más fluida · 1 s|안정적인 재생 · 1초
 播放更稳 · 1.5 秒|Smoother playback · 1.5 s|播放更穩 · 1.5 秒|安定再生 · 1.5 秒|Más fluida · 1,5 s|안정적인 재생 · 1.5초
 播放更稳 · 2.5 秒|Smoother playback · 2.5 s|播放更穩 · 2.5 秒|安定再生 · 2.5 秒|Más fluida · 2,5 s|안정적인 재생 · 2.5초
@@ -155,6 +159,9 @@ KB 为 1024 字节；稳态为 44,100 B/s，上行为 32,768 B/s。抖动排除�
 正在连接~连接中|Connecting|連線中|接続中|Conectando|연결 중
 正在建立语音连接|Connecting voice call|正在建立語音連線|音声通話に接続中|Conectando la llamada|음성 통화 연결 중
 正在重新连接|Reconnecting|正在重新連線|再接続中|Reconectando|다시 연결 중
+连接稍慢，正在重试（1/2）|Slow connection, retrying (1/2)|連線較慢，正在重試（1/2）|接続に時間がかかっています。再試行中 (1/2)|Conexión lenta, reintentando (1/2)|연결이 느려 다시 시도 중 (1/2)
+连接稍慢，正在重试（2/2）|Slow connection, retrying (2/2)|連線較慢，正在重試（2/2）|接続に時間がかかっています。再試行中 (2/2)|Conexión lenta, reintentando (2/2)|연결이 느려 다시 시도 중 (2/2)
+连接中断，正在重连并补发刚才那句|Connection lost; reconnecting and resending your last sentence|連線中斷，正在重連並補發剛才那句|接続が切れました。再接続して直前の発話を再送します|Conexión perdida; reconectando y reenviando tu última frase|연결이 끊겼습니다. 다시 연결 후 방금 말을 재전송합니다
 正在准备麦克风|Preparing microphone|正在準備麥克風|マイクを準備中|Preparando micrófono|마이크 준비 중
 正在开启麦克风，请保持页面在前台|Enabling microphone. Keep this page in the foreground.|正在開啟麥克風，請保持頁面在前景|マイクを有効にしています。この画面を開いたままにしてください。|Activando micrófono. Mantén esta página en primer plano.|마이크를 켜고 있습니다. 이 페이지를 열어 두세요.
 取消准备|Cancel setup|取消準備|準備をキャンセル|Cancelar preparación|준비 취소

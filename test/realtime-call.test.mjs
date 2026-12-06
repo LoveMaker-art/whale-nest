@@ -400,34 +400,55 @@ test('official page and gateway use the verified DSH lane, shared voice, playbac
   const fallback=portrait.match(/data-fallback="([^"]+)"/)?.[1];
   assert.match(fallback,/^default-avatar\.png\?v=[0-9a-f]{12}$/);
   const pageScript=await (await fetch(origin+'/page.js',{headers})).text();
-  const transports=[],notices=[],failures=[];
-  const timers=new Map();let finished=0;
+  const transports=[],notices=[],failures=[],states=[];
+  const timers=new Map();let finished=0,timerId=0;
   const context={
+    WS_OPEN_TIMEOUT_MS:10000,DIAL_NETWORK_MS:15000,MAX_DIAL_RETRIES:2,
+    dialRetries:0,dialRetryTimer:undefined,unackedUtterance:null,pendingReplay:null,
+    armMicWatchdog(){},performance:{now:()=>1000},
     callTrace:{mark(stage,data){if(stage==='startup_failed')failures.push(data);},context(){return {}; }},
     running:true,paused:false,reconnects:0,micPrepare:null,
     ws:undefined,socketOpeningTimer:undefined,connectionDeadline:undefined,
     location:{pathname:'/',protocol:'https:',host:'app-fixture.apps.clawling.io'},t:text=>text,
-    state(){},notice(...args){notices.push(args);},releaseMedia:action=>action(),
-    finish(){finished++;context.running=false;context.ws?.close();context.ws=null;timers.clear();},
+    state(...args){states.push(args);},notice(...args){notices.push(args);},releaseMedia:action=>action(),
+    finish(){finished++;context.running=false;context.ws?.close();context.ws=null;context.micPrepare=null;context.dialRetries=0;timers.clear();},
     recorder:{add(){},upload(){}},failureSnapshot(){},socketSend(){},BUILD_ID:1,PROTOCOL_VERSION:2,
     connectionId:'fixture',admittedSession:null,CAPABILITIES:{},transportPreference:null,
-    setTimeout(callback,ms){timers.set(ms,callback);return ms;},
-    clearTimeout(ms){timers.delete(ms);},
+    setTimeout(callback,ms){const id=++timerId;timers.set(id,{ms,callback});return id;},
+    clearTimeout(id){timers.delete(id);},
     WebSocket:class { constructor(){transports.push('websocket');} close(){} },
     DshHttpVoiceSocket:class { constructor(){transports.push('https');throw Error('HTTP transport must never be selected');} },
   };
+  const findTimer=ms=>[...timers.entries()].find(([,entry])=>entry.ms===ms);
   runInNewContext(pageScript.slice(pageScript.indexOf('function connect()'),pageScript.indexOf('async function begin()'))
     +'\nconnect();',context);
   assert.deepEqual(transports,['websocket']);
-  assert.equal(timers.has(2000),false);assert.ok(timers.has(5000));
-  const opening=timers.get(5000);
-  timers.set(3000,()=>context.ws.onopen());
-  for(const [at,callback]of [...timers].sort((a,b)=>a[0]-b[0]))if(at<=3000){timers.delete(at);callback();}
-  opening();
-  assert.deepEqual(transports,['websocket']);assert.equal(timers.has(5000),false);assert.equal(finished,0);
+  assert.equal(Boolean(findTimer(2000)),false);assert.equal(Boolean(findTimer(5000)),false);
+  const [,openingEntry]=findTimer(10000);assert.ok(openingEntry,'opening wait uses 10s timeout');
+  context.ws.onopen();
+  openingEntry.callback();
+  assert.deepEqual(transports,['websocket']);assert.equal(Boolean(findTimer(10000)),false);assert.equal(finished,0);
+  // During initial dialing (micPrepare active), up to 2 automatic retries keep the mic alive before failing cleanly.
+  transports.length=0;notices.length=0;failures.length=0;states.length=0;timers.clear();
+  context.running=true;context.micPrepare={stage:4};context.dialRetries=0;context.connect();
+  assert.equal(transports.length,1);
+  findTimer(10000)[1].callback(); // timeout #1 -> retry 1/2 after 600ms
+  assert.equal(finished,0);assert.match(states.at(-1)[1],/重试（1\/2）/);
+  const [r1Id,r1]=findTimer(600);assert.ok(r1);timers.delete(r1Id);r1.callback();
+  assert.equal(transports.length,2);
+  context.ws.onerror(); // error #2 -> retry 2/2 after 1200ms
+  assert.equal(finished,0);assert.match(states.at(-1)[1],/重试（2\/2）/);
+  const [r2Id,r2]=findTimer(1200);assert.ok(r2);timers.delete(r2Id);r2.callback();
+  assert.equal(transports.length,3);
+  findTimer(10000)[1].callback(); // timeout #3 -> retries exhausted -> release & prompt retry
+  assert.equal(finished,1);assert.equal(context.running,false);
+  assert.equal(notices.at(-1)[1],'retry');assert.match(notices.at(-1)[0],/语音连接.*重新拨打/);
+  assert.deepEqual(failures.map(x=>x.reason),[2]);
+  // Without micPrepare (or after retries exhausted), timeout/error/close each stop without HTTP fallback.
+  failures.length=0;finished=0;
   for(const trigger of ['timeout','error','close']){
-    transports.length=0;notices.length=0;context.running=true;context.connect();
-    if(trigger==='timeout')timers.get(5000)();
+    transports.length=0;notices.length=0;timers.clear();context.running=true;context.micPrepare=null;context.dialRetries=0;context.connect();
+    if(trigger==='timeout')findTimer(10000)[1].callback();
     else if(trigger==='error')context.ws.onerror();
     else context.ws.onclose({code:1006});
     assert.deepEqual(transports,['websocket']);assert.equal(context.running,false);

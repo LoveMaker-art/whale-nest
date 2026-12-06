@@ -88,8 +88,6 @@ async function callPage(t, viewport) {
   return {page, outbound, traceEvents,send, async subtitle(text) {
     send({type:'subtitle', client_turn_id:turn, text, text_seq:++sequence});
     await page.waitForFunction(expected => document.getElementById('reply').textContent.endsWith(expected), text);
-    // The real page renders its visible captions on the existing UI cadence.
-    await page.waitForFunction(tail => document.getElementById('caption-current').textContent.endsWith(tail), text.slice(-4));
   },async audio(){
     send({type:'segment_start',client_turn_id:turn,segment_id:'trace-segment',text:'主人你好',sample_rate:22050});
     const pcm=Buffer.alloc(4410);
@@ -123,40 +121,86 @@ async function geometry(page) {
       const {top,right,bottom,left} = document.querySelector(selector).getBoundingClientRect();
       return {top,right,bottom,left};
     };
-    const caption = document.getElementById('caption-current');
-    return {portrait:rect('.call-portrait'), mic:rect('#mic-toggle'), hangup:rect('#start'),
-      caption:rect('#caption-current'), clientHeight:caption.clientHeight, scrollHeight:caption.scrollHeight,
-      scrollTop:caption.scrollTop, lineHeight:parseFloat(getComputedStyle(caption).lineHeight),
-      horizontalCaptionOverflow:caption.scrollWidth - caption.clientWidth,
+    const transcript = document.getElementById('transcript');
+    const historyPanel = document.getElementById('call-history');
+    return {portrait:rect('.call-portrait'), mic:rect('#mic-toggle'), hangup:rect('#start'), records:rect('#captions-toggle'),
+      historyVisible:!historyPanel.hidden,
+      panel:historyPanel.hidden ? null : rect('#call-history'),
+      clientHeight:transcript.clientHeight, scrollHeight:transcript.scrollHeight,
+      scrollTop:transcript.scrollTop,
+      horizontalTranscriptOverflow:transcript.scrollWidth - transcript.clientWidth,
       overflow:document.documentElement.scrollWidth - innerWidth};
   });
 }
 
 function stableLayout(actual, baseline, viewport) {
-  assert.ok(actual.clientHeight > 0 && actual.clientHeight <= actual.lineHeight * 3 + 1, 'at most three visible lines');
-  for (const item of ['portrait','mic','hangup']) for (const edge of ['top','right','bottom','left']) {
+  for (const item of ['portrait','mic','hangup','records']) for (const edge of ['top','right','bottom','left']) {
     assert.ok(Math.abs(actual[item][edge] - baseline[item][edge]) <= 1, item + '.' + edge + ' moved');
   }
-  for (const item of ['portrait','mic','hangup']) {
+  for (const item of ['portrait','mic','hangup','records']) {
     assert.ok(actual[item].left >= 0 && actual[item].right <= viewport.width, item + ' must remain in viewport');
     assert.ok(actual[item].top >= 0 && actual[item].bottom <= viewport.height, item + ' must remain in viewport');
   }
-  assert.ok(actual.caption.bottom <= Math.min(actual.mic.top,actual.hangup.top), 'caption must not overlap controls');
+  if (actual.panel) {
+    assert.ok(actual.panel.bottom <= Math.min(actual.mic.top, actual.hangup.top, actual.records.top) + 2, 'record panel must not overlap dock controls');
+    assert.ok(actual.horizontalTranscriptOverflow <= 1, 'long strings must wrap within the record transcript');
+  }
   assert.ok(actual.overflow <= 0, 'no horizontal page overflow');
-  assert.ok(actual.horizontalCaptionOverflow <= 1, 'long strings must wrap within the caption');
 }
 
+test('idle record button toggles empty transcript immediately and settings default to audio sync under 记录', {timeout:25000}, async t => {
+  const browser = await chromium.launch({headless:true});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:390,height:844}, reducedMotion:'reduce', locale:'zh-CN'});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('**/*', async route => {
+    const name = new URL(route.request().url()).pathname.slice(1) || 'page.html';
+    if (['page.html','page.css','i18n.js','voice.js','diagnostic.js','recorder.js','page.js'].includes(name)) {
+      const contentType = name.endsWith('.css') ? 'text/css' : name.endsWith('.js') ? 'text/javascript' : 'text/html';
+      const body = await readFile(new URL(name, assets));
+      await route.fulfill({contentType, body: name === 'page.html' ? body.toString().replaceAll('__VOICE_BUILD_ID__','abcdef012345') : body});
+    } else if (name === 'profile') await route.fulfill({json:{name:'鲸鱼娘', avatar:origin + '/default-avatar.png'}});
+    else if (name === 'default-avatar.png') await route.fulfill({contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="skyblue"/></svg>'});
+    else if (['phone-events','startup-status'].includes(name)) await route.fulfill({json:{}});
+    else throw Error('Unexpected: ' + name);
+  });
+  await page.goto(origin + '/');
+  await page.locator('#agent-avatar').waitFor({state:'visible'});
+  assert.equal(await page.locator('#caption-current').count(), 0, 'legacy 3-line caption bar must be removed');
+  assert.equal(await page.locator('#captions-view').count(), 0, 'redundant 查看字幕 button must be removed');
+  assert.equal((await page.locator('#captions-toggle').textContent()).trim(), '记录');
+  assert.equal((await page.locator('#caption-title').textContent()).trim(), '这次通话的记录');
+  assert.equal(await page.locator('#call-history').isVisible(), false);
+  // Idle click immediately opens the unified record panel with empty-state guidance.
+  await page.locator('#captions-toggle').click();
+  await page.locator('#call-history').waitFor({state:'visible'});
+  await page.locator('#empty-state').waitFor({state:'visible'});
+  assert.equal(await page.locator('#captions-toggle').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#captions-toggle').getAttribute('aria-expanded'), 'true');
+  await page.locator('#captions-close').click();
+  await page.locator('#call-history').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#captions-toggle').getAttribute('aria-pressed'), 'false');
+  // Settings display section uses 记录 and defaults to audio-synced text reveal.
+  await page.locator('#settings-open').click();
+  assert.equal((await page.locator('#section-display > summary').textContent()).trim(), '记录');
+  assert.match(await page.locator('label[for="text-sync"]').textContent(), /记录显示时机/);
+  assert.equal(await page.locator('#text-sync').inputValue(), 'audio');
+  assert.equal(await page.locator('#prebuffer').inputValue(), '350');
+});
+
 for (const viewport of [{width:320,height:568},{width:390,height:844},{width:844,height:390},{width:1280,height:800}]) {
-  test('call caption layout and controls at ' + viewport.width + 'x' + viewport.height, {timeout:25000}, async t => {
+  test('unified record panel layout and controls at ' + viewport.width + 'x' + viewport.height, {timeout:25000}, async t => {
     const f = await callPage(t, viewport);
     const baseline = await geometry(f.page);
     await f.page.locator('#captions-toggle').click();
+    await f.page.locator('#call-history').waitFor({state:'visible'});
     await f.subtitle('海风');
     stableLayout(await geometry(f.page), baseline, viewport);
-    assert.ok((await geometry(f.page)).clientHeight <= baseline.lineHeight + 1, 'one line');
     await f.subtitle('\n浪花\n鲸尾');
     stableLayout(await geometry(f.page), baseline, viewport);
-    assert.ok(Math.abs((await geometry(f.page)).clientHeight - baseline.lineHeight * 3) <= 1, 'three lines');
     let full = '海风\n浪花\n鲸尾';
     for (const text of ['\n' + '海风轻轻吹过，小鲸鱼陪主人看海'.repeat(50),
       '\n' + '每一行都要保留\n'.repeat(20), '\n' + 'WhaleNest'.repeat(150),
@@ -166,35 +210,24 @@ for (const viewport of [{width:320,height:568},{width:390,height:844},{width:844
       const actual = await geometry(f.page);
       stableLayout(actual, baseline, viewport);
       assert.ok(actual.scrollHeight > before.scrollHeight, 'new content must remain in the scroll region');
-      assert.ok(actual.scrollHeight - actual.clientHeight - actual.scrollTop <= 1, 'follow latest caption');
-      assert.equal(await f.page.locator('#caption-current').textContent(), full);
+      assert.ok(actual.scrollHeight - actual.clientHeight - actual.scrollTop <= 2, 'follow latest record');
+      assert.equal(await f.page.locator('#reply').textContent(), full);
       t.diagnostic(JSON.stringify({input:text.startsWith('\nhttps:') ? 'URL' : text.slice(1,12), ...actual}));
     }
-    await f.page.locator('#caption-current').hover();
-    await f.page.mouse.wheel(0,-10000);
-    await f.page.waitForFunction(() => document.getElementById('caption-current').scrollTop === 0);
-    await f.page.waitForTimeout(160); // Cross two existing 80 ms UI ticks.
-    assert.equal((await geometry(f.page)).scrollTop, 0, 'read earlier captions until new content arrives');
-    await f.subtitle('\n最新内容到了。'); full += '\n最新内容到了。';
-    const latest = await geometry(f.page);
-    assert.ok(latest.scrollHeight - latest.clientHeight - latest.scrollTop <= 1, 'new update resumes following');
-    await f.page.locator('#captions-view').click();
-    await f.page.locator('#call-history').waitFor({state:'visible'});
-    assert.equal(await f.page.locator('#reply').textContent(), full, 'existing history holds the complete reply');
-    await f.page.waitForFunction(() => {
-      const e = document.getElementById('transcript');
-      return e.scrollHeight > e.clientHeight && e.scrollHeight - e.clientHeight - e.scrollTop <= 1;
-    });
     await f.page.locator('#transcript').hover();
     await f.page.mouse.wheel(0,-10000);
     await f.page.waitForFunction(() => document.getElementById('transcript').scrollTop === 0);
+    await f.page.waitForTimeout(160);
+    assert.equal((await geometry(f.page)).scrollTop, 0, 'read earlier records until user returns to bottom');
     await f.page.locator('#captions-close').click();
+    await f.page.locator('#call-history').waitFor({state:'hidden'});
+    assert.equal(await f.page.locator('#captions-toggle').getAttribute('aria-pressed'), 'false');
     await f.page.locator('#captions-toggle').click();
-    await f.page.locator('#caption-current').waitFor({state:'hidden'});
-    await f.page.locator('#captions-view').waitFor({state:'hidden'});
-    await f.page.locator('#captions-toggle').click();
-    assert.equal(await f.page.locator('#caption-current').textContent(), full, 'toggle preserves all text');
+    await f.page.locator('#call-history').waitFor({state:'visible'});
+    assert.equal(await f.page.locator('#reply').textContent(), full, 'reopening preserves all text');
     stableLayout(await geometry(f.page), baseline, viewport);
+    await f.page.locator('#captions-toggle').click();
+    await f.page.locator('#call-history').waitFor({state:'hidden'});
     await f.page.locator('#mic-toggle').click();
     assert.equal(await f.page.locator('#mic-toggle').getAttribute('aria-pressed'), 'true');
     await f.page.locator('#mic-toggle').click();
@@ -202,14 +235,17 @@ for (const viewport of [{width:320,height:568},{width:390,height:844},{width:844
     await f.page.locator('#start').click();
     await f.page.waitForFunction(() => document.getElementById('start').dataset.mode === 'start');
     assert.ok(f.outbound.some(frame => frame.type === 'end_session'), 'hangup uses the original gateway action');
-    assert.equal(await f.page.locator('#reply').textContent(), full, 'hangup retains complete subtitles');
+    await f.page.locator('#captions-toggle').click();
+    await f.page.locator('#call-history').waitFor({state:'visible'});
+    assert.equal(await f.page.locator('#reply').textContent(), full, 'hangup retains complete records');
   });
 }
 
-test('caption layout responds to rotation while preserving the complete reply', {timeout:25000}, async t => {
+test('record panel layout responds to rotation while preserving the complete reply', {timeout:25000}, async t => {
   const f = await callPage(t, {width:390,height:844});
   await f.page.locator('#captions-toggle').click();
-  const text = '旋转屏幕后也能看到完整字幕。'.repeat(60);
+  await f.page.locator('#call-history').waitFor({state:'visible'});
+  const text = '旋转屏幕后也能看到完整记录。'.repeat(60);
   await f.subtitle(text);
   await f.page.setViewportSize({width:844,height:390});
   await f.page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--viewport-width') === '844px');
@@ -219,10 +255,79 @@ test('caption layout responds to rotation while preserving the complete reply', 
   assert.equal(await f.page.locator('#reply').textContent(), text + '\n旋转后的最新一句。');
 });
 
-test('multi-line captions keep every sentence and newline while following new content', {timeout:25000}, async t => {
+test('multi-line records keep every sentence and newline while following new content', {timeout:25000}, async t => {
   const f = await callPage(t, {width:390,height:844});
   await f.page.locator('#captions-toggle').click();
+  await f.page.locator('#call-history').waitFor({state:'visible'});
   const text = '第一行海风。\n第二行浪花。\n第三行白饭。\n第四行鲸尾。\n最后一行主人。';
   await f.subtitle(text);
-  assert.equal(await f.page.locator('#caption-current').textContent(), text);
+  assert.equal(await f.page.locator('#reply').textContent(), text);
+});
+
+test('brief mid-call disconnect replays an unaccepted utterance with the same client_turn_id after reconnect', {timeout:25000}, async t => {
+  const browser = await chromium.launch({headless:true});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:390,height:844}, reducedMotion:'reduce', locale:'zh-CN'});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('**/*', async route => {
+    const name = new URL(route.request().url()).pathname.slice(1) || 'page.html';
+    if (['page.html','page.css','i18n.js','voice.js','diagnostic.js','recorder.js','page.js'].includes(name)) {
+      const contentType = name.endsWith('.css') ? 'text/css' : name.endsWith('.js') ? 'text/javascript' : 'text/html';
+      const body = await readFile(new URL(name, assets));
+      await route.fulfill({contentType, body: name === 'page.html' ? body.toString().replaceAll('__VOICE_BUILD_ID__','abcdef012345') : body});
+    } else if (name === 'profile') await route.fulfill({json:{name:'鲸鱼娘', avatar:origin + '/default-avatar.png'}});
+    else if (name === 'default-avatar.png') await route.fulfill({contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="skyblue"/></svg>'});
+    else if (['phone-events','startup-status'].includes(name)) await route.fulfill({json:{}});
+    else throw Error('Unexpected: ' + name);
+  });
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const audio = new AudioContext(), output = audio.createMediaStreamDestination();
+      const oscillator = audio.createOscillator(), gain = audio.createGain();
+      gain.gain.value = 0;
+      oscillator.connect(gain).connect(output); oscillator.start();
+      await audio.resume();
+      window.fixtureMicrophone = active => { gain.gain.value = active ? .2 : 0; };
+      output.stream.getAudioTracks()[0].addEventListener('ended', () => audio.close());
+      return output.stream;
+    };
+  });
+  const ends = [];
+  let connections = 0, resolveReplay;
+  const replayed = new Promise(resolve => { resolveReplay = resolve; });
+  await page.routeWebSocket('**/ws', ws => {
+    const num = ++connections;
+    ws.onMessage(data => {
+      if (typeof data !== 'string') return;
+      const frame = JSON.parse(data);
+      if (frame.type === 'start') {
+        ws.send(JSON.stringify({type:'session', state:'started', session_id:`vs_${String(num).padStart(32,'0')}`,
+          role:'owner', elapsed_seconds:0, session_limit_seconds:600, daily_remaining_seconds:null,
+          input_sample_rate:16000, downstream_transport:'ws', upload_mode:'batch',
+          vad:{calibration_ms:40, attack_ms:40, min_speech_ms:40, hangover_ms:80}, max_utterance_seconds:30}));
+        ws.send(JSON.stringify({type:'call_ready', session_id:`vs_${String(num).padStart(32,'0')}`}));
+      } else if (frame.type === 'utterance_end') {
+        ends.push({connection:num, id:frame.client_turn_id});
+        if (num === 1) ws.close({code:1006, reason:'drop'});
+        else resolveReplay(frame.client_turn_id);
+      }
+    });
+  });
+  await page.goto(origin + '/?text_sync=off');
+  await page.locator('#agent-avatar').waitFor({state:'visible'});
+  await page.locator('#start').click();
+  await page.waitForFunction(() => document.body.dataset.uiState === 'listening');
+  await page.evaluate(() => window.fixtureMicrophone(true));
+  await page.waitForFunction(() => document.body.dataset.uiState === 'user_speaking');
+  await page.evaluate(() => window.fixtureMicrophone(false));
+  const replayedId = await Promise.race([replayed, new Promise((_, reject) => {
+    const timer = setTimeout(() => reject(Error('Unaccepted utterance was not replayed after reconnect')), 8000); timer.unref();
+  })]);
+  assert.equal(ends.length, 2);
+  assert.equal(ends[0].connection, 1);
+  assert.equal(ends[1].connection, 2);
+  assert.equal(replayedId, ends[0].id, 'reconnect replay must preserve the exact client_turn_id for server idempotency');
 });

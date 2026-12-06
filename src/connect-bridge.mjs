@@ -174,7 +174,7 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
   // Exported only inside this trusted Cordis host, never to the model or network.
   ctx.provide('whaleNest', core);
   return {
-    async voiceMode({sessionId,enabled}) {
+    async voiceMode({sessionId,enabled,playback}) {
       assert.ok(options.realtime?.enabled&&same(allowed(sessionId)),'Unverified voice Session');
       assert.equal(typeof enabled,'boolean');
       const agent=handles.get(sessionId)?.agent;
@@ -183,6 +183,10 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
       if(enabled) {
         assert.ok(!voice&&agent.status==='idle'&&!agent.inbox.nextTurn.length&&!agent.inbox.nextStep.length,'Voice Session is busy');
         core.setVoiceSession(sessionId,true);
+        if(playback!==undefined) {
+          try { core.setVoicePlayback(sessionId,playback); }
+          catch(error) { core.setVoiceSession(sessionId,false); throw error; }
+        }
         voiceTurns.set(sessionId,{model:agent.model?.current?.(),settled:Promise.withResolvers()});
       } else if(voice) {
         try {

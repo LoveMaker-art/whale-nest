@@ -40,7 +40,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
       }}});
       assert.ok(official,'Official runtime factory did not register its public provider');
       const startSession=async start=>{
-          let thread=start.runtimeThreadId,session,creating,closingSession,closed=false,generation=0,pendingOperations=0,operation,running=false;
+          let thread=start.runtimeThreadId,session,creating,closingSession,closed=false,generation=0,pendingOperations=0,operation,running=false,preparedKey;
           const assertActive=(version,admitted=false)=>{
             assert.ok(!closed,'Runtime session is closed');
             if(version!==generation&&!admitted)throw Object.assign(Error('Runtime operation was cancelled'),{name:'AbortError'});
@@ -51,8 +51,11 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
             thread=id;await start.onRuntimeThreadId(id);
           }};
           const scope=(input,version,admitted=()=>false)=>({chatId:start.chatId,input,assertActive:()=>assertActive(version,admitted())});
-          const prepare=async input=>{
-            const version=generation;assertActive(version);pendingOperations++;
+          const prepare=async(input,{reuse=false}={})=>{
+            const version=generation;assertActive(version);
+            const rawDir=typeof input.workspace?.workingDirectory==='string'?input.workspace.workingDirectory:null;
+            if(reuse&&thread&&rawDir&&preparedKey===thread+'\0'+rawDir)return thread;
+            pendingOperations++;
             try {
               await official.prepare?.();assertActive(version);
               assert.ok(typeof input.workspace?.workingDirectory==='string','Native Session needs a workspace');
@@ -68,7 +71,9 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
                 assertActive(version);
                 assert.equal(result.header.cwd,cwd,'Native Session workspace changed');
                 if(!thread){thread=result.sessionId;await start.onRuntimeThreadId(thread);assertActive(version);}
-                assert.equal(result.sessionId,thread,'Native Session identity changed');return thread;
+                assert.equal(result.sessionId,thread,'Native Session identity changed');
+                preparedKey=thread+'\0'+rawDir;
+                return thread;
               });
             } finally {pendingOperations--;}
           };
@@ -95,7 +100,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
               let lease;
               try {
                 lease=await serial.acquire(signal);
-                signal.throwIfAborted();await lease.run(()=>prepare(input));
+                signal.throwIfAborted();await lease.run(()=>prepare(input,{reuse:input.metadata?.whalenestSource==='realtime-call'}));
                 const active=await lease.run(ensure);assertActive(version);running=true;
                 // Once native admission is confirmed, preserve the official
                 // cancellation acknowledgement and terminal activity stream.
@@ -114,7 +119,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
               } finally {running=false;if(operation===controller)operation=undefined;pendingOperations--;lease?.release();}
             },
             prepareVoice:prepare,
-            voiceMode:enabled=>rpc('companionVoiceMode',{enabled}),
+            voiceMode:Object.assign((enabled,playback)=>rpc('companionVoiceMode',{enabled,...(playback?{playback}:{})}),{acceptsPlayback:true}),
             voicePlayback:playback=>rpc('companionVoicePlayback',{playback}),
             voiceSpeech:params=>rpc('companionVoiceSpeech',params,60000),
             cancelVoiceSpeech:()=>rpc('cancelCompanionVoiceSpeech'),
@@ -125,7 +130,7 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
               const pending=pendingOperations>0;generation++;operation?.abort();
               return (running?Boolean(await session?.cancel?.()):false)||pending;
             },
-            async close(){if(closed)return;closed=true;generation++;operation?.abort();if(running)await session?.cancel?.();await creating?.catch(()=>{});await closeNative();},
+            async close(){if(closed)return;closed=true;preparedKey=undefined;generation++;operation?.abort();if(running)await session?.cancel?.();await creating?.catch(()=>{});await closeNative();},
           };
         };
       const getCall=()=>{

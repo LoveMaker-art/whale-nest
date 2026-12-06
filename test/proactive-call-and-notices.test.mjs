@@ -7,6 +7,7 @@ import {createServer} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {callStateFile} from '../src/call-state.mjs';
+import {isProactiveVoiceInput,isVoiceInput,visibleChatEvents} from '../src/voice-history.mjs';
 import {writeState} from '../src/state.mjs';
 import {enablePlatformSpeech} from '../src/runtime-upgrade.mjs';
 import {startPlatformVoiceLiveware} from '../src/platform-voice-liveware.mjs';
@@ -104,6 +105,19 @@ test('proactive call store: natural marker parsing without keyword filtering, da
   assert.equal(supersedeCallInviteByText(options,{now:day3 + 5000}),true);
   assert.equal(claimCallInvite(options,'vs_' + 'd'.repeat(32),{now:day3 + 6000}),null);
   assert.equal(peekCallInvite(options,{now:day3 + 6000})?.status,'superseded_by_text');
+
+  // Verify proactive call input IDs pass real connect-bridge voiceInputSource & visibleChatEvents checks.
+  const proId = 'whalenest-call-proactive-9477de8c-5e98-4436-a677-90b7acd864f5';
+  assert.equal(isVoiceInput(proId),true);
+  assert.equal(isProactiveVoiceInput(proId),true);
+  assert.equal(isProactiveVoiceInput('whalenest-call-9477de8c-5e98-4436-a677-90b7acd864f5'),false);
+  const projected = visibleChatEvents([
+    {type:'turn/start',data:{turn:1}},
+    {type:'user/message',data:{source:{kind:'user',connectInputId:proId}}},
+    {type:'assistant/message',data:{turn:1,message:{content:[{type:'text',text:'先开口打招呼'}]}}},
+    {type:'turn/end',data:{turn:1}},
+  ]);
+  assert.deepEqual(projected,[]);
 });
 
 test('liveware-notices 3-state invariants: idle deduplication vs active-call full suppression', async t => {

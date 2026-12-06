@@ -9,7 +9,7 @@ import { createNativeAurabot } from './aurabot-native.mjs';
 import { BUILTINS } from '../vendor/aurabot/src/modules/index.js';
 import { normalizeInput, routeKey, senderKey, hash, chatFor } from './routing.mjs';
 import { readState, writeState } from './state.mjs';
-import {callPlaybackContext,isVoiceInput,voiceLabel} from './voice-history.mjs';
+import {callPlaybackContext,isProactiveVoiceInput,isVoiceInput,voiceLabel} from './voice-history.mjs';
 import { importLegacy, rollbackLegacy } from './migration.mjs';
 import { deliverIntent } from './delivery.mjs';
 import { mediaTools,createMediaSender } from './media-delivery.mjs';
@@ -598,7 +598,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           return structuredClone(previous.content);
         }
         const userText = humanMessageText(text);
-        const proactiveVoice = typeof inputId === 'string' && inputId.startsWith('whalenest-call-proactive-');
+        const proactiveVoice = isProactiveVoiceInput(inputId);
         if(turn.owner&&!proactiveVoice){
           policy.input(userText,{id:inputId,route:state.externalRoutes[id]});
           if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn()});

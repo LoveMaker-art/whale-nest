@@ -1,8 +1,9 @@
 import {join} from 'node:path';
 import {readState} from './state.mjs';
 
-const voiceInput = /^whalenest-call-([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
+const voiceInput = /^whalenest-call-(?:proactive-)?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
 export const isVoiceInput = value => typeof value === 'string' && voiceInput.test(value);
+export const isProactiveVoiceInput = value => typeof value === 'string' && value.startsWith('whalenest-call-proactive-') && voiceInput.test(value);
 export const voiceLabel = '【实时通话】';
 
 function voiceMessageId(event) {

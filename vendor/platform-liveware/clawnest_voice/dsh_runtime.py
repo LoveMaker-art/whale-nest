@@ -205,7 +205,7 @@ async def main(settings):
         # Warm cached profile & DSH bridge right after startup so the very first
         # page open already embeds name + avatar with zero secondary round-trip.
         async def startup_warm():
-            for wait in (0.2, 2.5, 6.0):
+            for wait in (0.5, 2.5, 5.0, 8.0, 12.0, 15.0, 20.0):
                 await asyncio.sleep(wait)
                 if stop.is_set():
                     return

@@ -51,3 +51,16 @@
 每个测试使用不同的合法Q谱速确保分析缓存未命中；原版本夹具预置磁盘score metadata，避免 score() 的可选分析提前预热缓存。无效可信配置和取消信号确实阻止分析，也构成缓存未命中的运行证据。最初夹具使用尾部注释、非空T头不符合固定解析器格式，已改为合法谱速变化，并在基线重新确认红灯后固定当前测试，未修改解析器。
 
 本轮仓库检查及指定六文件50/50通过；完整 npm test共674项，670通过、4个既有Linux专用安装场景跳过、0失败，耗时542.029秒。本轮全部必跑校验已实际执行；定向与完整报告均为新源码生成、指纹一致，Node v24.22.2/macOS，未复用旧报告。报告快照为 `.whale-nest/song-optimization/round3-selected-report.json` 和 `round3-core-report.json`，源码报告原入口仍为 verification 下的 selected-0e4e4de30bfd.json 与 core-latest.json。没有运行发行打包测试，等待工作流重新审查。原始证据保存于 `.whale-nest/song-optimization/round3-*.log`，回退基线4dd420d记于 round3-baseline.txt。仍只交付本地源码和检查点，不连接41180，不进行真实付费生歌、打包、推送或发行；无规格矛盾。
+
+## 44982 测试机无付费实机验收（2026-12-06）
+
+用户提供测试机最新 SSH 端口 `44982`（原源实例 `whale-nest-owner`，`cas-370049818e3ce92cc8e072b6f614ca81`）。只读核验确认当前已激活的源码候选 `/home/node/.local/share/whale-nest/candidates/call-phase1-20261206T030827Z-ea64354b95ea`（manifest SHA-256 `ea64354b95ea629cbf3af0a1390f245b07e591359fa1e9ef4d71899a91aa0e71`）已逐字节包含本地 `main@4f2f78b` 的全部 8 份 `src/song-*.mjs` 及 `src/companion.mjs` 改动，无需重复切换或覆盖 `e75c53b`。
+
+- **Linux 同构歌曲回归**：在活动候选目录（Node v24.22.2 / Python 3.11.2）执行 6 个歌曲核心测试文件（`song-adapter`、`song-client`、`song-melody-flow`、`song-studio`、`song-playback`、`song-native`），**50/50 通过**（0 失败、0 跳过，耗时 26.33 秒）。
+- **无付费真实模型自测**：通过独立运维自测会话（`whalenest-selftest-44982-20261206-song-opt`）和实际配置模型 `clawling/deepseek-v4.1-flash` 执行 3 轮对话，均取得官方原通道确认回执，全程 `sing_song` 调用为 0、新增歌曲付费请求为 0：
+  1. `运维自测，写歌` → 未触发硬短路，以鲸鱼娘人格自然追问主题（`msg-01M94NPM36MYBQ3GCTJS4W2EG1`，`tools: []`）；
+  2. `运维自测，先帮我只写四句关于夏天海风的歌词，千万先别唱也别生成歌曲` → 仅返回歌词，未误调 `sing_song`（`msg-01M94NPSPQ5WNHE84X7BJNN848`，`tools: []`）；
+  3. `运维自测，帮我查一下我们现在曲库里有哪些歌曲` → 真实调用 `companion_songs {"action":"list"}` 并自然汇报空曲库（`msg-01M94NQ0C5NQZ51WKG9S8ZVGDC`）。
+- **恢复与新鲜健康**：自测结束自动恢复原服务，新鲜检查确认 Core 在线空闲、`runtimeReady=true`、唯一 SDK、通话（8897）与歌曲（8898）Liveware HTTP 200、安装登记仍 `1.2.3/113`、`song-requests` 为 0、OOM/OOM kill 为 0。
+
+白名单证据保存于 `.whale-nest/verification/song-optimization-44982-20261206/`（`selected-0e4e4de30bfd.json`、`ops-dialogue-result.json`、`final-health.json`）。真实付费生成新歌、手机端听感与客户端入站体验、以及打包和公开发行均保留为未执行边界。

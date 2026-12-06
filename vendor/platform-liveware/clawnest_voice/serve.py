@@ -6,9 +6,11 @@ import errno
 import base64
 import gzip
 import hashlib
+import html
 import json
 import logging
 import os
+import secrets
 import struct
 import sys
 import time
@@ -308,10 +310,29 @@ class Server:
             b'<script src="recorder.js?v=__VOICE_BUILD_ID__" defer></script>'
             b'<script src="page.js?v=__VOICE_BUILD_ID__" defer></script>'
         )
-        self.assets['page.html'] = self.assets['page.html'].replace(
+        raw_page = self.assets['page.html']
+        self.assets['page.html'] = raw_page.replace(
             legacy_scripts, b'<script src="app.js?v=__VOICE_BUILD_ID__" defer></script>')
         for name in ('page.html', 'classic.html'):
             self.assets[name] = self.assets[name].replace(b'__VOICE_BUILD_ID__', self.build_id.encode())
+        # Single-RTT inlined HTML: CSS + bundled JS + optional cached profile ride inside GET /,
+        # so controls become clickable immediately on arrival without a second relay round-trip.
+        safe_css = self.assets['page.css'].replace(b'</style', b'<\\/style')
+        safe_js = self.assets['app.js'].replace(b'</script', b'<\\/script')
+        inline_page = raw_page.replace(
+            b'<meta name="voice-visit-id" content="__VOICE_VISIT_ID__">',
+            b'<meta name="voice-visit-id" content="__VOICE_VISIT_ID__">\n<meta name="voice-profile" content="__VOICE_PROFILE__">',
+        )
+        inline_page = inline_page.replace(
+            b'<link rel="stylesheet" href="page.css?v=__VOICE_BUILD_ID__">',
+            b'<style>' + safe_css + b'</style>',
+        )
+        inline_page = inline_page.replace(legacy_scripts, b'')
+        inline_page = inline_page.replace(
+            b'</body></html>',
+            b'<script nonce="__VOICE_NONCE__">' + safe_js + b'</script></body></html>',
+        )
+        self.inline_page_html = inline_page.replace(b'__VOICE_BUILD_ID__', self.build_id.encode())
         self.etags = {name: '"' + hashlib.sha256(body).hexdigest() + '"'
             for name, body in self.assets.items() if name.endswith(('.js', '.css'))}
         self.gzip_assets = {name: gzip.compress(body, compresslevel=6)
@@ -349,8 +370,9 @@ class Server:
         for writer in list(self.clients):
             writer.close()
 
-    async def response(self, writer, status, body, content_type='application/json', cache_control='no-store', etag=None, content_encoding=None, vary=None):
+    async def response(self, writer, status, body, content_type='application/json', cache_control='no-store', etag=None, content_encoding=None, vary=None, script_nonce=None):
         reasons = {200: 'OK', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 429: 'Too Many Requests', 500: 'Internal Server Error', 503: 'Service Unavailable'}
+        script_src = f"'self' 'nonce-{script_nonce}'" if script_nonce else "'self'"
         writer.write((f'HTTP/1.1 {status} {reasons.get(status, "Error")}\r\n'
             f'Content-Type: {content_type}\r\n'
             + (f'Content-Encoding: {content_encoding}\r\n' if content_encoding and status != 304 else '')
@@ -359,7 +381,7 @@ class Server:
             + f'Cache-Control: {cache_control}\r\n'
             + (f'ETag: {etag}\r\n' if etag else '') + 'X-Content-Type-Options: nosniff\r\n'
             "Referrer-Policy: no-referrer\r\nPermissions-Policy: microphone=(self)\r\n"
-            "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' https:; media-src 'self' blob:; object-src 'none'; base-uri 'self'\r\n"
+            f"Content-Security-Policy: default-src 'self'; script-src {script_src}; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' https:; media-src 'self' blob:; object-src 'none'; base-uri 'self'\r\n"
             'Connection: close\r\n\r\n').encode() + body)
         await asyncio.wait_for(writer.drain(), self.config.write_timeout)
 
@@ -521,9 +543,19 @@ class Server:
                 query = parse_qs(urlsplit(target).query)
                 accepts_gzip = 'gzip' in headers.get('accept-encoding', '').lower()
                 body = self.assets[filename]
+                script_nonce = None
                 if filename == 'page.html':
                     visit_id = str(uuid.uuid4())
-                    body = body.replace(b'__VOICE_VISIT_ID__', visit_id.encode())
+                    script_nonce = secrets.token_hex(16)
+                    cached_prof = self.manager.cached_profile() if hasattr(self.manager, 'cached_profile') else None
+                    prof_attr = b''
+                    if isinstance(cached_prof, dict) and (cached_prof.get('name') or cached_prof.get('avatar')):
+                        boot = {k: cached_prof[k] for k in ('name', 'avatar', 'pending') if k in cached_prof}
+                        prof_attr = html.escape(json.dumps(boot, ensure_ascii=False), quote=True).encode()
+                    body = (self.inline_page_html
+                        .replace(b'__VOICE_VISIT_ID__', visit_id.encode())
+                        .replace(b'__VOICE_NONCE__', script_nonce.encode())
+                        .replace(b'__VOICE_PROFILE__', prof_attr))
                     if self.telemetry is not None:
                         self.telemetry.server('page_requested', visit_id=visit_id)
                     if hasattr(self.manager, 'prewarm'):
@@ -539,11 +571,11 @@ class Server:
                 if accepts_gzip:
                     gz_body = self.gzip_assets.get(filename)
                     if gz_body is None:
-                        gz_body = gzip.compress(body, compresslevel=6)
+                        gz_body = gzip.compress(body, compresslevel=4)
                     await self.response(writer, 200, gz_body, kind, cache_control=cache_control, etag=etag,
-                        content_encoding='gzip', vary='Accept-Encoding')
+                        content_encoding='gzip', vary='Accept-Encoding', script_nonce=script_nonce)
                     return
-                await self.response(writer, 200, body, kind, cache_control=cache_control, etag=etag, vary='Accept-Encoding')
+                await self.response(writer, 200, body, kind, cache_control=cache_control, etag=etag, vary='Accept-Encoding', script_nonce=script_nonce)
                 return
             user = headers.get('x-clawchat-user-id', '').strip() or self.fake_user
             if not user or len(user) > 128 or not all(c.isalnum() or c in '_-' for c in user):

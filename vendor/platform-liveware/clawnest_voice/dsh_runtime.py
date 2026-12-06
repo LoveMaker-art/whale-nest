@@ -24,6 +24,17 @@ class DshVoiceManager(Manager):
         self.hub_key = ''
         self._last_prewarm = float('-inf')
         self._prewarm_task = None
+        self._cached_profile = None
+
+    def cached_profile(self):
+        return self._cached_profile
+
+    async def _run_prewarm(self):
+        try:
+            await self.plugin.prewarm()
+        except Exception:
+            pass
+        await self.profile()
 
     def prewarm(self):
         now = time.monotonic()
@@ -32,16 +43,19 @@ class DshVoiceManager(Manager):
         if now - self._last_prewarm < 3.0:
             return
         self._last_prewarm = now
-        self._prewarm_task = asyncio.create_task(self.plugin.prewarm())
+        self._prewarm_task = asyncio.create_task(self._run_prewarm())
 
     async def profile(self):
         try:
             async with self.plugin.http.request('GET', '/voice/v1/profile', self.plugin.headers()) as response:
                 if response.status == 200:
-                    return await response.json()
+                    data = await response.json()
+                    if isinstance(data, dict) and (data.get('name') or data.get('avatar')):
+                        self._cached_profile = data
+                    return data
         except (VoiceError, OSError, TimeoutError):
             pass
-        return {}
+        return self._cached_profile or {}
 
     async def prepare(self, session):
         started = time.monotonic()

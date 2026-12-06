@@ -886,6 +886,28 @@ async function loadAgentProfile() {
   avatar.addEventListener('error', () => {
     if (avatar.src !== fallback) avatar.src = fallback;
   });
+  let bootAvatar = '';
+  if (typeof document !== 'undefined') {
+    try {
+      const raw = document.querySelector?.('meta[name="voice-profile"]')?.content;
+      if (raw) {
+        const boot = JSON.parse(raw);
+        if (boot?.name && boot.name !== agentDisplayName) {
+          agentDisplayName = boot.name;
+          viewText('agent-name', agentDisplayName);
+          $('agent-name')?.removeAttribute?.('data-loading');
+          if (typeof updateHistorySpeakerNames === 'function') updateHistorySpeakerNames();
+          viewText('mic-sensitivity-title', t('让{agent}更容易听到你').replace('{agent}', () => agentDisplayName));
+          updateMicSettings();
+        }
+        if (boot?.avatar) {
+          bootAvatar = boot.avatar;
+          avatar.src = boot.avatar;
+          if (!boot.pending) { callTrace.once('profile_ready'); return; }
+        }
+      }
+    } catch (_) {}
+  }
   for (let attempt = 0; attempt < 12; attempt++) {
     try {
       const response = await fetch(basePath() + 'profile', {credentials:'same-origin',cache:'no-store'});
@@ -900,7 +922,7 @@ async function loadAgentProfile() {
         viewText('mic-sensitivity-title', t('让{agent}更容易听到你').replace('{agent}', () => agentDisplayName));
         updateMicSettings();
       }
-      if (profile.avatar) { avatar.src = profile.avatar; return; }
+      if (profile.avatar) { if (avatar.src !== profile.avatar) avatar.src = profile.avatar; return; }
       if (!profile.pending) break;
     } catch (_) { break; }
     if (attempt < 11) await new Promise(resolve => setTimeout(resolve,750));
@@ -909,7 +931,7 @@ async function loadAgentProfile() {
     viewText('agent-name', t('语音通话'));
     $('agent-name')?.removeAttribute?.('data-loading');
   }
-  avatar.src = fallback;
+  if (!bootAvatar) avatar.src = fallback;
 }
 function showCaptionHistory(show, {focus = false} = {}) {
   captionsEnabled = Boolean(show);

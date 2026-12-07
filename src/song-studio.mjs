@@ -3,6 +3,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {join} from 'node:path';
 import {sniffMedia} from './media.mjs';
 import {readState,writeState} from './state.mjs';
+import {removeLifeEventByRef} from './life-events.mjs';
 import {analyzeSongMelody} from './song-melody.mjs';
 
 export const songIdPattern = /^whalenest-song-[a-f0-9]{64}$/;
@@ -215,6 +216,7 @@ export function createSongStudio(dataDir, listRecords, inspection={}) {
         state.archived[record.requestId] = Date.now();
         delete state.shares[record.requestId];
       }
+      try { removeLifeEventByRef(dataDir, 'song', affected.map(record => record.requestId)); } catch {}
     } else return null;
     writeState(studioPath(dataDir),state);
     return {ok:true,data:true};

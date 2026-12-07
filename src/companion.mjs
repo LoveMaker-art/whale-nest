@@ -27,6 +27,8 @@ import {createStickers} from './stickers.mjs';
 import {blocksAutomaticSticker,createStickerSelection} from './sticker-selection.mjs';
 import {createImageAdapter} from './image-adapter.mjs';
 import {createSongAdapter} from './song-adapter.mjs';
+import {createLifeEvents} from './life-events.mjs';
+import {createCallSummaryService} from './call-summary.mjs';
 import {songGuide} from './song-guidance.mjs';
 import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
 import {canInviteCall,formatCallInviteMessage,parseCallInviteReply,proactiveCallContextHint,stripCallInviteMarkers,supersedeCallInviteByText} from './proactive-call.mjs';
@@ -168,12 +170,15 @@ export async function createCompanion(ctx, options, ports = {}) {
     const stickerSelection=createStickerSelection(options,{getConfig,settings:expressionSettings,policy,
       mood:()=>modules?.use('mood')?.effects()??{sticker:1},store:()=>modules?.use('stickers'),random:ports.random,now:ports.now});
     const stickers=createStickers(options,{getConfig,getNative:()=>native,selection:stickerSelection});
-    const image=createImageAdapter(ctx,options,{getConfig,getNative:()=>native,getRoute(sessionId,chat){
+    const nowFn = () => (ports.now ?? Date.now)();
+    const lifeEvents = createLifeEvents(options, { now: nowFn });
+    let callSummary;
+    const image=createImageAdapter(ctx,options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,getRoute(sessionId,chat){
       if(state.externalRoutes?.[sessionId])return state.externalRoutes[sessionId];
       const id=native?.hub.chatOfSession(sessionId)??chat?.chatId;if(!id)return null;const [kind,conversation]=id.split(':');
       return {channel:'qq',account:getConfig().botQQ,kind,conversation,sender:getConfig().ownerQQ};
     }});
-    singing=createSongAdapter(options,{getConfig,getNative:()=>native,queueNotice:notice=>{
+    singing=createSongAdapter(options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,queueNotice:notice=>{
       if(state.outbox[notice.id])return;
       state.outbox[notice.id]={id:notice.id,route:structuredClone(notice.route),sessionId:notice.sessionId,text:notice.text,replyNotice:notice.replyNotice,source:'song-notice',state:'pending'};
       save();ports.notificationQueued?.();
@@ -197,16 +202,16 @@ export async function createCompanion(ctx, options, ports = {}) {
     if(cfg.bili.cookie){biliAccount.adoptCookie(cfg.bili.cookie);cfg=saveConfig({...cfg,bili:{...cfg.bili,cookie:''}});}
     const subtitleArchive=createSubtitleArchive(biliOptions,{now:ports.now});
     const biliHttp=createBiliHttp({getCookie:biliAccount.getCookie,getDeviceId:biliAccount.getDeviceId,getAccountGeneration:biliAccount.generation,subtitleArchive,now:ports.now});
-    const activities=createActivities(biliOptions,policyRoute,{subtitleArchive,getCookie:biliAccount.getCookie,searcher:biliHttp.search,getFilters:biliRules.settings,now:ports.now,reader:(link,context)=>biliAdapter.read(link,context)});
-    const nowFn = () => (ports.now ?? Date.now)();
-    const discovery=createBiliDiscovery({policy,activities,memory:()=>({ownerId,items:modules?.use('memory')?.list('')??[]}),
+    const activities=createActivities(biliOptions,policyRoute,{subtitleArchive,getCookie:biliAccount.getCookie,searcher:biliHttp.search,getFilters:biliRules.settings,now:ports.now,reader:(link,context)=>biliAdapter.read(link,context),lifeEvents});
+    const discovery=createBiliDiscovery({policy,activities,lifeEvents,now:nowFn,memory:()=>({ownerId,items:modules?.use('memory')?.list('')??[]}),
       ownerInputs:async()=>{await memoryAdapter.refresh();return memoryAdapter.recentOwnerInputs();},
       canInviteCall:()=>{
         const target=policy.target();
         return target.ok&&canInviteCall(options,{now:nowFn(),route:target.route,enabled:policy.status().settings.callInviteEnabled!==false});
       }});
     speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
-      contactPrompt:discovery.contactPrompt,contactText:discovery.contactText});
+      contactPrompt:discovery.contactPrompt,prepareContactPrompt:discovery.prepareContactPrompt,contactText:discovery.contactText,
+      onContactConfirmed:job=>{if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());}});
     const companion=createCompanionService(options,policyRoute,{activities,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),publicationNotice:notice=>{if(state.outbox[notice.id])return;state.outbox[notice.id]={...notice,route:policyRoute,source:'publication-result',state:'pending'};save();ports.notificationQueued?.();}});
     const queueGenerated=job=>enqueue(()=>{const isDiary=job.kind==='diary',id=(isDiary?'whalenest-diary-notice-':'whalenest-bili-share-')+hash(job.id);
       state.outbox[id]??={id,route:structuredClone(job.route),text:job.reply,source:isDiary?'diary-notice':'bili-browse',companionJobId:job.id,state:'pending'};save();});
@@ -264,6 +269,11 @@ export async function createCompanion(ctx, options, ports = {}) {
       }};
       return def;
     }).concat({id:'companion-management',name:'主人对话管理',version:'1.0.0',setup(api){
+      api.context(({chat,sessionId})=>{
+        if(chat?.kind!=='private'||String(chat.userId)!==String(api.config().ownerQQ))return '';
+        const sessionKey=sessionId&&state.externalRoutes?.[String(sessionId)]?'clawchat:'+String(sessionId):(chat.chatId??null);
+        return lifeEvents.formatDailyContext({now:nowFn(),sessionKey});
+      });
       api.tool(({chat,level})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?pluginUpdates.tool({channel:'qq',account:api.config().botQQ,kind:'private',conversation:chat.userId,sender:chat.userId}):[]);
       api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
@@ -278,6 +288,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     if(options.singing?.enabled)assert.ok(modules.use('song'),'Platform song module failed to start');
     const memory = modules.use('memory');
     memoryAdapter.attach(memory);
+    callSummary = createCallSummaryService({ctx,options,policy,lifeEvents,getConfig,getMood:()=>modules?.use('mood'),now:nowFn});
     const originalSpeech={synthesize:(text,requestId,context)=>modules.use('voice').speak(text,{...context,requestId})};
     expressions=await createExpressions(ctx,options,{getConfig,mood:modules.use('mood'),policy,settings:expressionSettings,stickers,store:modules.use('stickers'),speech:originalSpeech,stickerSelection});
 
@@ -550,7 +561,13 @@ export async function createCompanion(ctx, options, ports = {}) {
           const blocked=source.delivery(intent.biliNoticeId);if(blocked)return blocked;
           const gate=companion.policy.noticeDelivery(intent.biliNoticeId,settings);if(gate)return gate;
           return settings.begin?source.delivery(intent.biliNoticeId,settings):null;
-        }return intent.companionJobId?policy.delivery(intent.companionJobId,settings):null;
+        }
+        const deliveryResult=intent.companionJobId?policy.delivery(intent.companionJobId,settings):null;
+        if(intent.companionJobId&&settings.confirmed){
+          const confirmedJob=policy.getJob(intent.companionJobId);
+          if(confirmedJob?.kind==='contact'&&confirmedJob.cueEventId)lifeEvents.markProactiveMentioned(confirmedJob.cueEventId,nowFn());
+        }
+        return deliveryResult;
       },
       suppressDelivery(id){const intent=state.outbox[id];assert.ok(intent,'Unknown delivery');if(intent.state==='pending'){intent.state='suppressed';save();}},
       // Management-only APIs; a channel must check authenticated instance-owner
@@ -601,7 +618,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         const proactiveVoice = isProactiveVoiceInput(inputId);
         if(turn.owner&&!proactiveVoice){
           policy.input(userText,{id:inputId,route:state.externalRoutes[id]});
-          if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn()});
+          if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents});
         }
         if (!proactiveVoice && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
           direct: turn.chat.kind === 'private', owner: turn.chat.userId === ownerId, chatId: turn.chat.chatId });
@@ -644,6 +661,11 @@ export async function createCompanion(ctx, options, ports = {}) {
         });
       },
       memory,
+      lifeEvents,
+      callSummary,
+      onVoiceCallStarting:callId=>callSummary?.onCallStarting(callId),
+      onVoiceCallClosed:snapshot=>callSummary?.onCallClosed(snapshot),
+      voiceInviteHooks:()=>({lifeEvents,mood:modules?.use('mood')}),
       speech: originalSpeech,
       voiceActive: id => voiceSessions.has(id),
       setVoiceSession(id,enabled){assert.ok(turns.has(id),'Unknown voice Session');if(enabled)voiceSessions.add(id);else {voiceSessions.delete(id);voicePlayback.delete(id);}},
@@ -675,6 +697,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         closed = true;
         await tail;
         await qqConnection?.close();
+        await callSummary?.dispose();
         await singing.close();
         diaryAdapter.close();
         biliAdapter.close();
@@ -691,6 +714,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     };
   } catch (error) {
     await qqConnection?.close();
+    await callSummary?.dispose();
     await singing?.close();
     diaryAdapter?.close();
     biliAdapter?.close();

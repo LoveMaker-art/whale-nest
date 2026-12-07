@@ -15,7 +15,14 @@ export function localClock(at,zone='Asia/Shanghai') {
 }
 const terminal=new Set(['confirmed','failed','cancelled','suppressed']);
 const CONTACT_STALE_MS=15*60*1000;
+const DEFAULT_SAFETY_CEILING=20;
+const LEGACY_SHARED_CEILING=5;
+const emptyByKind=()=>({contact:0,browse:0,diary:0,memory:0,call_summary:0,reply_notice:0,qq_social:0});
 export function createCompanionPolicy(options,route,{now=Date.now,available=()=>true,memoryPressure=instanceMemoryPressure}={}) {
+ const rawLimit=options?.activities?.maxDailyBackgroundModelCalls;
+ const rawCeiling=options?.activities?.backgroundSafetyCeiling;
+ if(rawLimit!==undefined)assert.ok(Number.isInteger(rawLimit)&&rawLimit>=0&&rawLimit<=100,'Invalid background request ceiling');
+ if(rawCeiling!==undefined)assert.ok(Number.isInteger(rawCeiling)&&rawCeiling>=0&&rawCeiling<=100,'Invalid background safety ceiling');
  options=withCompanionDefaults(options);
  const scope=ownerScope(options),legacyScope=hash([options.instanceId,routeKey(route),senderKey(route)]),file=join(resolve(options.dataDir),'companion-policy.json');
  const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,callInviteEnabled:true,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:22,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
@@ -25,14 +32,16 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  if(!state.contact){
   const legacy=readState(join(resolve(options.dataDir),'aurabot','speakup.json'),{});
   if(legacy.count>0){
-   const date=localClock(legacy.last||now()).date,bucket=state.days[date]??={modelRequests:0,automaticMessages:0,inputTokens:0,outputTokens:0};
+   const date=localClock(legacy.last||now()).date,bucket=state.days[date]??={modelRequests:0,automaticMessages:0,inputTokens:0,outputTokens:0,byKind:emptyByKind()};
    assert.equal(bucket.automaticMessages,0,'Existing QQ and ClawChat contact counts require explicit reconciliation');
    bucket.automaticMessages=legacy.count;
    state.lastAutomaticAt=Math.max(state.lastAutomaticAt,legacy.last||0);
   }
   state.contact={nextAt:legacy.nextAt||0,last:legacy.last||0,sequence:0};
  }
- const limit=options.activities.maxDailyBackgroundModelCalls;assert.ok(Number.isInteger(limit)&&limit>=0&&limit<=100,'Invalid background request ceiling');
+ const perTaskMode=rawLimit===0?false:(rawCeiling!==undefined||rawLimit===undefined||rawLimit===LEGACY_SHARED_CEILING||rawLimit>=DEFAULT_SAFETY_CEILING);
+ const limit=rawLimit===0?0:(rawCeiling!==undefined?rawCeiling:(rawLimit===undefined||rawLimit===LEGACY_SHARED_CEILING?DEFAULT_SAFETY_CEILING:rawLimit));
+ assert.ok(Number.isInteger(limit)&&limit>=0&&limit<=100,'Invalid background request ceiling');
  const save=()=>writeState(file,state),clock=()=>localClock(now(),state.settings.timezone);
  for(const job of Object.values(state.jobs))if(job.state==='running')job.state='uncertain';
  for(const job of Object.values(state.jobs))if(job.kind==='share'&&!terminal.has(job.state)&&!job.deliveryHeld&&job.state!=='uncertain'){
@@ -51,7 +60,30 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    return status.ready===true&&status.deferBackground===true&&age>=0&&age<=20000;
   }catch{return false;}
  }
- function day(date=clock().date){return state.days[date]??= {modelRequests:0,automaticMessages:0,inputTokens:0,outputTokens:0};}
+ function day(date=clock().date){
+  const bucket=state.days[date]??={modelRequests:0,automaticMessages:0,inputTokens:0,outputTokens:0,byKind:emptyByKind()};
+  bucket.byKind={...emptyByKind(),...(bucket.byKind??{})};
+  return bucket;
+ }
+ function kindLimit(kind){
+  const s=state.settings;
+  if(kind==='contact')return s.maxProactivePerDay<=0?0:s.maxProactivePerDay*2;
+  if(kind==='browse')return s.maxBrowsePerDay*2;
+  if(kind==='diary')return 1;
+  if(kind==='memory')return 1;
+  if(kind==='call_summary')return 3;
+  if(kind==='reply_notice')return 6;
+  if(kind==='qq_social')return 2;
+  return limit;
+ }
+ function budgetBlocked(kind){
+  if(limit===0)return 'background-model-disabled';
+  const bucket=day();
+  if(bucket.modelRequests>=limit)return 'daily-model-limit';
+  if(kind==='call_summary'&&bucket.byKind.call_summary>=3)return 'daily-call-summary-limit';
+  if(perTaskMode&&kind&&Object.hasOwn(bucket.byKind,kind)&&bucket.byKind[kind]>=kindLimit(kind))return 'daily-'+kind.replace(/_/g,'-')+'-limit';
+  return null;
+ }
  const target=()=>resolveDeliveryTarget(options,{automatic:true,preferred:state.settings.proactivePlatform,available});
  function reason({message=false,externalNotice=false,kind,continuing=false}={}) {
   const s=state.settings,c=clock();
@@ -63,7 +95,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    if(now()-state.lastOwnerAt<s.idleMinutes*60000)return 'owner-recently-active';
    if(!continuing&&now()-state.lastAutomaticAt<s.cooldownMinutes*60000)return 'cooldown';
    if(day().automaticMessages>s.maxProactivePerDay||!continuing&&day().automaticMessages>=s.maxProactivePerDay)return 'daily-message-limit';
-  }else if(day().modelRequests>=limit)return limit===0?'background-model-disabled':'daily-model-limit';
+  }else{
+   const blocked=budgetBlocked(kind);
+   if(blocked)return blocked;
+  }
   return null;
  }
  function configure(patch){
@@ -88,7 +123,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }
   save();return status();
  }
- function status(){const c=clock();return {settings:structuredClone(state.settings),date:c.date,dailyModelRequestLimit:limit,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
+ function status(){const c=clock();return {settings:structuredClone(state.settings),date:c.date,dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
  function input(text,{id,route:origin,source='user'}={}){if(source!=='user'||text.includes('运维自测'))return;
   if(origin)assert.ok(origin.kind==='private'&&options.owners?.some(o=>senderKey(o)===senderKey(origin)),'Verified owner interaction required');
   if(id){state.ownerInputs??={};const key=hash([origin?routeKey(origin):'',id]);if(state.ownerInputs[key])return;state.ownerInputs[key]=now();const keys=Object.keys(state.ownerInputs);for(const k of keys.slice(0,Math.max(0,keys.length-256)))delete state.ownerInputs[k];}
@@ -107,34 +142,53 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }return null;
  }
  function reserve(jobId){const job=state.jobs[jobId];assert.ok(job&&job.state==='running'&&!job.cancelRequested,'Background job is not active');
-  const blocked=reason({kind:job.kind});assert.equal(blocked,null,'Background request blocked: '+blocked);const date=clock().date,id=randomUUID();day(date).modelRequests++;
-  state.reservations[id]={jobId,date,state:'uncertain',createdAt:now()};save();return id;
+  const blocked=reason({kind:job.kind});assert.equal(blocked,null,'Background request blocked: '+blocked);const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;
+  if(Object.hasOwn(bucket.byKind,job.kind))bucket.byKind[job.kind]++;
+  state.reservations[id]={jobId,kind:job.kind,date,state:'uncertain',createdAt:now()};save();return id;
  }
- function maintenanceReason(){
+ function maintenanceReason(kind=null){
   const s=state.settings,c=clock();
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(backgroundPressure())return 'memory-pressure';
   if(s.paused)return 'paused';
   if(c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60)return 'quiet-hours';
-  if(day().modelRequests>=limit)return limit===0?'background-model-disabled':'daily-model-limit';
+  const blocked=budgetBlocked(kind);
+  if(blocked)return blocked;
   return null;
+ }
+ function callSummaryReason(){
+  const s=state.settings;
+  if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
+  if(backgroundPressure())return 'memory-pressure';
+  if(s.paused)return 'paused';
+  if(activeCall(options))return 'active-call';
+  return budgetBlocked('call_summary');
  }
  function reserveMaintenance(context){
   assert.ok(context?.kind==='memory'&&typeof context.runId==='string'&&context.allowed(),'Invalid memory maintenance context');
-  assert.equal(maintenanceReason(),null,'Memory request blocked: '+maintenanceReason());
-  const date=clock().date,id=randomUUID();day(date).modelRequests++;
+  const blocked=maintenanceReason('memory');
+  assert.equal(blocked,null,'Memory request blocked: '+blocked);
+  const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.memory++;
   state.reservations[id]={kind:'memory',runId:context.runId,date,state:'uncertain',createdAt:now()};save();return id;
  }
  function reserveSocial(context){
   assert.ok(context?.kind==='qq-social'&&typeof context.runId==='string'&&context.allowed(),'Invalid QQ social context');
-  assert.equal(maintenanceReason(),null,'QQ social request blocked: '+maintenanceReason());
-  const date=clock().date,id=randomUUID();day(date).modelRequests++;
+  const blocked=maintenanceReason('qq_social');
+  assert.equal(blocked,null,'QQ social request blocked: '+blocked);
+  const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.qq_social++;
   state.reservations[id]={kind:'qq-social',runId:context.runId,date,state:'uncertain',createdAt:now()};save();return id;
  }
  function reserveNotice(){
-  assert.equal(maintenanceReason(),null,'Notice model request blocked');
-  const date=clock().date,id=randomUUID();day(date).modelRequests++;
+  const blocked=maintenanceReason('reply_notice');
+  assert.equal(blocked,null,'Notice model request blocked: '+blocked);
+  const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.reply_notice++;
   state.reservations[id]={kind:'reply-notice',date,state:'uncertain',createdAt:now()};save();return id;
+ }
+ function reserveCallSummary(callId=''){
+  const blocked=callSummaryReason();
+  assert.equal(blocked,null,'Call summary request blocked: '+blocked);
+  const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.call_summary++;
+  state.reservations[id]={kind:'call_summary',callId:String(callId||''),date,state:'uncertain',createdAt:now()};save();return id;
  }
  function settle(id,{complete,usage}={}){const r=state.reservations[id];assert.ok(r,'Unknown budget reservation');if(r.state==='confirmed')return;
   if(complete)r.state='confirmed';
@@ -209,9 +263,9 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  }
  function contactState(){return {...state.contact,day:clock().date,count:day().automaticMessages};}
  function saveContact(value){for(const key of ['nextAt','last','nudgedFor'])if(Number.isFinite(value[key]))state.contact[key]=value[key];save();}
- function queueContact(prompt){assert.equal(contactReason(),null,'Contact blocked: '+contactReason());
+ function queueContact(prompt,{cueEventId=null}={}){assert.equal(contactReason(),null,'Contact blocked: '+contactReason());
   const resolved=target(),date=clock().date,index=state.contact.sequence++,id='whalenest-job-'+hash([scope,date,'contact',index]);
-  const job=state.jobs[id]={id,date,kind:'contact',state:'queued',startedAt:now(),prompt,route:resolved.route,targetBasis:resolved.basis};save();return structuredClone(job);
+  const job=state.jobs[id]={id,date,kind:'contact',state:'queued',startedAt:now(),prompt,...(cueEventId?{cueEventId:String(cueEventId)}:{}),route:resolved.route,targetBasis:resolved.basis};save();return structuredClone(job);
  }
  async function dispatchJob(id,dispatch){const job=state.jobs[id];assert.ok(job&&['queued','deferred'].includes(job.state),'Job cannot dispatch');
   if(job.kind==='contact'){
@@ -237,7 +291,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }
   save();return structuredClone(job);
  }
- return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,reserveMaintenance,reserveSocial,reserveNotice,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
+ return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
 }
 
 export async function* budgetedStream(policy,request,next,maintenance,background){

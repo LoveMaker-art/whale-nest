@@ -17,7 +17,7 @@ export function createReplyNarrator(ctx, {policy, getConfig, getPersona, firstBi
     const fallback = () => append(notice.fallback);
     let reservation, usage, complete = false;
     try {
-      if (!current() || !llm || (firstBinding ? policy.backgroundPressure() : policy.maintenanceReason())) return fallback();
+      if (!current() || !llm || (firstBinding ? policy.backgroundPressure() : policy.maintenanceReason('reply_notice'))) return fallback();
       const model = defaultModel(ctx, getConfig());
       if (!model) return fallback();
       const persona = getPersona();

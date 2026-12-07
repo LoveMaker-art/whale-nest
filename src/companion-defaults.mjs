@@ -2,7 +2,7 @@
  * account authentication and publication permissions are managed separately. */
 export function withCompanionDefaults(options) {
   return {...options,
-    activities:{enabled:true,automatic:true,maxDailyBackgroundModelCalls:5,...options.activities},
+    activities:{enabled:true,automatic:true,maxDailyBackgroundModelCalls:20,...options.activities},
     memory:{automatic:true,extractIdleMinutes:0,consolidateTimes:['21:00'],...options.memory},
     expressions:{enabled:true,stickerChance:0.5,...options.expressions},
   };

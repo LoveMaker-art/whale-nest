@@ -19,7 +19,7 @@ import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 /** One replacement for Aurabot's song slot. QQ and ClawChat share this module,
  * its original completion hooks and one MusicHub archive; no RVC studio runs. */
 export function createSongAdapter(options,{getConfig,getNative,getRoute,client=createSongClient(options),
- senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:options.singing?.maxBytes??32*1024*1024}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now}={}){
+ senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:options.singing?.maxBytes??32*1024*1024}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now,lifeEvents}={}){
  let api,stopped=false,timer,creating=false,lastTickId;const workers=new Map(),controller=new AbortController();
  const view=r=>({ok:!['failed','uncertain','submitting'].includes(r.state),operationId:r.requestId,title:r.parameters.title,state:r.state,jobId:r.jobId??null,saved:!!r.artifact,
   projectId:r.projectId??r.requestId,version:r.version??1,page:songProjectUrl(options,r),
@@ -115,7 +115,21 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
  function completed(r){
   if(r.noted)return;r.noted=true;client.save(r);
   if(r.selftest)return;
-  api?.lazy('mood').nudge?.(8,'唱完了「'+r.parameters.title+'」');
+  const createdAt=Date.parse(r.createdAt??'');
+  const recent=!Number.isFinite(createdAt)||now()-createdAt<=24*60*60*1000;
+  let shouldNudge=recent;
+  try{
+   if(lifeEvents){
+    const tags=Array.isArray(r.parameters?.tags)?r.parameters.tags.filter(Boolean).slice(0,3).join('、'):'';
+    const style=typeof r.parameters?.style==='string'?r.parameters.style.trim().slice(0,24):'';
+    const detail=[style,tags].filter(Boolean).join('/');
+    const sessionKey=r.route?.channel==='qq'?('private:'+r.route.sender):(r.sessionId?'clawchat:'+r.sessionId:null);
+    const rec=lifeEvents.record({id:'song:'+r.requestId,at:now(),kind:'song',visibility:'private_only',
+     summary:'一起写了歌《'+r.parameters.title+'》'+(detail?'（'+detail+'）':''),refId:r.requestId,sessionKey,summaryState:'local'});
+    if(!rec.inserted)shouldNudge=false;
+   }
+  }catch{}
+  if(shouldNudge)api?.lazy('mood').nudge?.(8,'唱完了「'+r.parameters.title+'」');
   api?.lazy('memory').addEvent?.({text:'给主人唱了《'+r.parameters.title+'》',about:getConfig().ownerQQ,tags:['唱歌'],importance:0.5});
   api?.emit('song/sung',{title:r.parameters.title,chatId:'private:'+getConfig().ownerQQ});
  }

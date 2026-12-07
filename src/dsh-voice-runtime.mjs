@@ -343,10 +343,17 @@ export async function startDshVoiceRuntime({ctx, configPath, handles, methods, b
         void refreshBackground();
         void listModels().catch(() => {});
       },
-      onCallClosed() {
+      onCallStarting(callId) {
+        business?.onVoiceCallStarting?.(callId);
+      },
+      onCallClosed(snapshot) {
         pinnedThread = null;
         pinnedSessionRef = null;
         cachedSession = null;
+        business?.onVoiceCallClosed?.(snapshot);
+      },
+      onInviteDismissed() {
+        return business?.voiceInviteHooks?.() ?? {};
       },
       port,
     });

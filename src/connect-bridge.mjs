@@ -291,6 +291,9 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
       ctx.permissionPresets.set(agent.session, 'danger-full-access');
       await ctx.sessions.flush(agent.session);
     },
+    onVoiceCallStarting: callId => core.onVoiceCallStarting?.(callId),
+    onVoiceCallClosed: snapshot => core.onVoiceCallClosed?.(snapshot),
+    voiceInviteHooks: () => core.voiceInviteHooks?.() ?? {},
     settled: () => tail,
     dispose,
   };

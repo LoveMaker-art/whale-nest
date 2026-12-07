@@ -14,7 +14,7 @@ import {defineTool,str} from '../vendor/aurabot/src/tools/tools.js';
 import {createHash} from 'node:crypto';
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
-export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,client=createImageClient(options),senderFor=(route,id)=>createMediaSender(options,route,{sessionId:id})}){
+export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,client=createImageClient(options),senderFor=(route,id)=>createMediaSender(options,route,{sessionId:id}),lifeEvents,now=Date.now}){
  const directory=join(options.dataDir,'media/image-operations'),scope=ownerScope(options),flights=new Map();
  const recordFile=id=>{assert.match(id,/^whalenest-image-[a-f0-9]{64}$/);return join(directory,id+'.json');};
  function actor(where,exec,routeOverride){
@@ -64,6 +64,19 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
  }
  function saved(call,path,bytes){
   assert.ok(path,'图像已生成但作品保存失败，请恢复原请求，不重新生成');call.record.file=basename(path);call.record.sha256=digest(bytes);call.record.state='saved';writeState(recordFile(call.id),call.record);
+  try{
+   const route=call.record.route;
+   const text=String(call.turn?.text??'');
+   const prompt=String(call.record.parameters?.prompt??'').split('\n')[0].trim().slice(0,80);
+   if(lifeEvents&&route?.kind==='private'&&!text.includes('运维自测')&&prompt){
+    const createdAt=Date.parse(call.record.createdAt??'');
+    const recent=!Number.isFinite(createdAt)||now()-createdAt<=24*60*60*1000;
+    const sessionKey=route.channel==='qq'?('private:'+route.sender):(call.record.sessionId?'clawchat:'+call.record.sessionId:null);
+    const rec=lifeEvents.record({id:'painting:'+call.id,at:now(),kind:'painting',visibility:'private_only',
+     summary:'一起画了图：'+prompt,refId:call.id,sessionKey,summaryState:'local'});
+    if(rec.inserted&&recent)getNative()?.modules?.use?.('mood')?.nudge?.(4,'画完了「'+prompt.slice(0,16)+'」');
+   }
+  }catch{}
  }
  async function deliver(route,sessionId,file,id,signal){
   const path=checkedPainting(file);

@@ -16,7 +16,7 @@ const videoUrl=(bvid,page=1)=>'https://www.bilibili.com/video/'+bvid+(page>1?'?p
 const text=(value,message,max)=>{assert.ok(typeof value==='string'&&value.trim()&&value.length<=max,message);return value.trim();};
 
 /** One experience ledger. Video reading belongs to the original Bili module. */
-export function createActivities(options,route,{api,getCookie=()=>'',searcher,getFilters=()=>({minViews:0,minAgeDays:0}),reader,now=Date.now,subtitleArchive}={}){
+export function createActivities(options,route,{api,getCookie=()=>'',searcher,getFilters=()=>({minViews:0,minAgeDays:0}),reader,now=Date.now,subtitleArchive,lifeEvents}={}){
  assert.ok(options.activities?.enabled,'Activities are not enabled');
  const directory=join(resolve(options.dataDir),'activities');mkdirSync(directory,{recursive:true,mode:0o700});
  const index=loadBiliOwnerState(options,route,join(directory,'index.json'),{}),{scope,scopedId}=index;index.save();
@@ -82,7 +82,15 @@ export function createActivities(options,route,{api,getCookie=()=>'',searcher,ge
   record.coverage={metadata:true,subtitle:!!record.subtitle,comments:read.coverage?.comments===true,vision:read.coverage?.vision===true};
   record.message=`已读取并保存真实资料，经历编号：${record.id}\n`+clean(read.digest,32000).replace('（没有字幕，只能看标题、简介和评论）','（本次未取得字幕；仅依据实际取得的标题、简介及评论资料）')
    +'\n'+videoUrl(raw.bvid,raw.page)+'\n'+(record.coverage.vision?'本次仅分析抽帧，未完整播放视频。':'本次未分析画面，未完整播放视频。')+(record.coverage.comments?'':' 热评资料暂未取得。');
-  record.state='completed';record.finishedAt=now();writeState(pathFor(record.id),record);return result(record);
+  record.state='completed';record.finishedAt=now();writeState(pathFor(record.id),record);
+  try {
+   if(lifeEvents&&record.video?.bvid&&record.trigger!=='legacy'){
+    const digestLine=clean(read.digest,120).split('\n')[0]?.trim()??'';
+    const summary=('看了B站《'+record.video.title+'》'+(digestLine&&!digestLine.includes(record.video.title)?'：'+digestLine:'')).slice(0,120);
+    lifeEvents.record({id:'bili:'+record.id,at:record.finishedAt,kind:'bili',visibility:'public_safe',summary,refId:record.video.bvid,sessionKey:record.sessionId?'clawchat:'+record.sessionId:null,summaryState:'local'});
+   }
+  }catch{}
+  return result(record);
  }
  function recordRead(read,context){
   const id=identity(context),old=readState(pathFor(id),null);if(old?.state==='completed')return {...result(old),duplicate:true};

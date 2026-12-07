@@ -141,7 +141,7 @@ test('fresh companion starts contact, discovery, diary and memory with the share
  const options={instanceId:'defaults',dataDir,owners:[route],clawchat:{route}};
  const policy=createCompanionPolicy(options,route,{now:()=>at});
  const s=policy.status();assert.equal(s.settings.automatic,true);assert.equal(s.settings.contactEnabled,true);
- assert.equal(s.dailyModelRequestLimit,5);assert.ok(s.settings.interests.length>0);
+ assert.equal(s.dailyModelRequestLimit,20);assert.ok(s.perTaskLimits);assert.equal(s.perTaskLimits.call_summary,3);assert.ok(s.settings.interests.length>0);
  assert.equal(policy.contactReason(),'owner-recently-active');
  at+=2*60*60*1000;
  const browse=await policy.tick({dispatch:job=>{policy.accept(job.id,'native','input');return true;}});

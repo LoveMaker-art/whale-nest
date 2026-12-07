@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {activeCall} from './call-state.mjs';
 import {realtimeCallUrl} from './chat-liveware.mjs';
 import {readState,writeState} from './state.mjs';
+import {createLifeEvents} from './life-events.mjs';
 
 export const PROACTIVE_CALL_TTL_MS = 30 * 60 * 1000;
 export const MAX_DAILY_CALL_INVITES = 1;
@@ -71,12 +72,43 @@ function applyMissedOutcome(state, status, at, inviteId) {
   state.lastOutcome = {status, at, inviteId: inviteId ?? null};
 }
 
-function reconcileState(state, now) {
+function recordInviteTerminal(options, invite, status, at, {lifeEvents, mood} = {}) {
+  try {
+    if (!invite?.id) return;
+    const store = lifeEvents ?? (options?.dataDir && options?.owners?.length ? createLifeEvents(options, {now: () => at}) : null);
+    if (!store) return;
+    const memo = String(invite.memo ?? '').trim().slice(0, 60);
+    const label = status === 'dismissed'
+      ? '主动约电话时主人暂时点了忽略'
+      : status === 'expired'
+        ? '主动约电话超时未接通'
+        : '主动约电话后改为文字继续聊';
+    const rec = store.record({
+      id: 'call-invite:' + invite.id,
+      at,
+      kind: 'call_invite',
+      visibility: 'private_only',
+      summary: memo ? `${label}（${memo}）` : label,
+      refId: invite.id,
+      summaryState: 'local',
+    });
+    if (status === 'dismissed' && rec.inserted && !store.hasDailyInvitePenalty(at)) {
+      store.recordDailyInvitePenalty(at);
+      mood?.nudge?.(-2, '约电话被暂时拒绝');
+    }
+  } catch {
+    // Best-effort life event & mood recording never breaks invite transitions.
+  }
+}
+
+function reconcileState(state, now, options = null, hooks = {}) {
   let changed = false;
   if (state.pending && state.pending.status === 'pending' && now > state.pending.expiresAt) {
     const expiredAt = state.pending.expiresAt;
+    const expiredInvite = {...state.pending};
     state.pending = {...state.pending, status:'expired', missedCounted:true};
     applyMissedOutcome(state, 'expired', expiredAt, state.pending.id);
+    recordInviteTerminal(options, expiredInvite, 'expired', expiredAt, {lifeEvents: hooks.lifeEvents});
     changed = true;
   }
   if (state.cooldownUntil > 0 && now >= state.cooldownUntil) {
@@ -127,7 +159,7 @@ export function canInviteCall(options, {now = Date.now(), route = options.clawch
   if (!realtimeCallUrl(options, route)) return false;
   if (activeCall(options)) return false;
   const state = loadState(options);
-  if (reconcileState(state, now)) writeState(proactiveCallFile(options), state);
+  if (reconcileState(state, now, options)) writeState(proactiveCallFile(options), state);
   const today = shanghaiDay(now);
   if ((state.daily[today] ?? 0) >= MAX_DAILY_CALL_INVITES) return false;
   if (state.lastContactWasInvite && (!state.lastInviteDay || state.lastInviteDay === today)) return false;
@@ -139,7 +171,7 @@ export function canInviteCall(options, {now = Date.now(), route = options.clawch
 export function recordNormalContact(options, {now = Date.now()} = {}) {
   if (!options?.dataDir) return;
   const state = loadState(options);
-  reconcileState(state, now);
+  reconcileState(state, now, options);
   state.lastContactWasInvite = false;
   state.daily = pruneDaily(state.daily, now);
   writeState(proactiveCallFile(options), state);
@@ -148,7 +180,7 @@ export function recordNormalContact(options, {now = Date.now()} = {}) {
 export function registerCallInvite(options, {jobId, memo = '', message = '', now = Date.now(), ttlMs = PROACTIVE_CALL_TTL_MS} = {}) {
   if (!options?.dataDir) return null;
   const state = loadState(options);
-  reconcileState(state, now);
+  reconcileState(state, now, options);
   if (jobId && state.pending?.jobId === jobId) return {...state.pending};
   const today = shanghaiDay(now);
   const cleanMessage = String(message ?? '').replace(urlPattern,'').trim().slice(0,800);
@@ -180,14 +212,15 @@ export function registerCallInvite(options, {jobId, memo = '', message = '', now
  * When the owner explicitly taps "暂不接听" in Liveware, immediately clear the
  * pending incoming state without sending any DM noise, and count toward polite backoff.
  */
-export function dismissCallInvite(options, {now = Date.now()} = {}) {
+export function dismissCallInvite(options, {now = Date.now(), lifeEvents, mood} = {}) {
   if (!options?.dataDir) return {dismissed:false};
   const state = loadState(options);
-  const changed = reconcileState(state, now);
+  const changed = reconcileState(state, now, options, {lifeEvents});
   if (!state.pending || state.pending.status !== 'pending') {
     if (changed) writeState(proactiveCallFile(options), state);
     return {dismissed:false};
   }
+  const dismissedInvite = {...state.pending};
   const id = state.pending.id;
   state.pending = {
     ...state.pending,
@@ -197,6 +230,7 @@ export function dismissCallInvite(options, {now = Date.now()} = {}) {
   };
   applyMissedOutcome(state, 'dismissed', now, id);
   writeState(proactiveCallFile(options), state);
+  recordInviteTerminal(options, dismissedInvite, 'dismissed', now, {lifeEvents, mood});
   return {dismissed:true, id};
 }
 
@@ -204,16 +238,18 @@ export function dismissCallInvite(options, {now = Date.now()} = {}) {
  * When the owner chooses to reply by text in DM, unlock the consecutive-invite lock
  * and supersede any active pending invite so a later unrelated call does not replay an old opener.
  */
-export function supersedeCallInviteByText(options, {now = Date.now()} = {}) {
+export function supersedeCallInviteByText(options, {now = Date.now(), lifeEvents} = {}) {
   if (!options?.dataDir) return false;
   const state = loadState(options);
-  let changed = reconcileState(state, now);
+  let changed = reconcileState(state, now, options, {lifeEvents});
   if (state.lastContactWasInvite) {
     state.lastContactWasInvite = false;
     changed = true;
   }
   let superseded = false;
+  let supersededInvite = null;
   if (state.pending && state.pending.status === 'pending' && now > state.pending.createdAt) {
+    supersededInvite = {...state.pending};
     state.pending = {
       ...state.pending,
       status:'superseded_by_text',
@@ -224,6 +260,7 @@ export function supersedeCallInviteByText(options, {now = Date.now()} = {}) {
     changed = true;
   }
   if (changed) writeState(proactiveCallFile(options), state);
+  if (supersededInvite) recordInviteTerminal(options, supersededInvite, 'superseded_by_text', now, {lifeEvents});
   return superseded;
 }
 
@@ -282,7 +319,7 @@ export function claimCallInvite(options, callId, {now = Date.now()} = {}) {
 export function activePendingInvite(options, {now = Date.now()} = {}) {
   if (!options?.dataDir) return null;
   const state = loadState(options);
-  if (reconcileState(state, now)) writeState(proactiveCallFile(options), state);
+  if (reconcileState(state, now, options)) writeState(proactiveCallFile(options), state);
   const pending = state.pending;
   if (!pending || pending.status !== 'pending' || now > pending.expiresAt) return null;
   return {
@@ -296,7 +333,7 @@ export function activePendingInvite(options, {now = Date.now()} = {}) {
 export function peekCallInvite(options, {now = Date.now()} = {}) {
   if (!options?.dataDir) return null;
   const state = loadState(options);
-  if (reconcileState(state, now)) writeState(proactiveCallFile(options), state);
+  if (reconcileState(state, now, options)) writeState(proactiveCallFile(options), state);
   if (!state.pending) return null;
   return {
     ...state.pending,
@@ -315,7 +352,7 @@ export function peekCallInvite(options, {now = Date.now()} = {}) {
 export function proactiveCallContextHint(options, {now = Date.now()} = {}) {
   if (!options?.dataDir) return '';
   const state = loadState(options);
-  if (reconcileState(state, now)) writeState(proactiveCallFile(options), state);
+  if (reconcileState(state, now, options)) writeState(proactiveCallFile(options), state);
   const outcome = state.lastOutcome;
   if (!outcome || !['expired','dismissed'].includes(outcome.status)) return '';
   if (!Number.isFinite(outcome.at) || now - outcome.at > OUTCOME_CONTEXT_TTL_MS || now < outcome.at) return '';

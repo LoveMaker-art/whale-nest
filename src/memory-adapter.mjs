@@ -115,7 +115,7 @@ export function createMemoryAdapter(ctx, options, policy) {
   }
   async function run(fn) {
     if (!automatic) return { ok: false, state: 'blocked', reason: 'memory-automatic-disabled' };
-    const blocked = policy.maintenanceReason();
+    const blocked = policy.maintenanceReason('memory');
     if (blocked) return { ok: false, state: 'blocked', reason: blocked };
     return exclusive(async () => {
       await refresh();
@@ -124,7 +124,7 @@ export function createMemoryAdapter(ctx, options, policy) {
     });
   }
   const status = () => ({ automatic, historyDays: days(), pendingInputs: Object.keys(state.pending).length,
-    blockedReason: !automatic ? 'memory-automatic-disabled' : policy.maintenanceReason(),
+    blockedReason: !automatic ? 'memory-automatic-disabled' : policy.maintenanceReason('memory'),
     dailyModelRequestLimit: policy.status().dailyModelRequestLimit, usage: policy.status().usage,
     ...(lastError ? { lastError } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });

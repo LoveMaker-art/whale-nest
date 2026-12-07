@@ -4,7 +4,7 @@ import {localClock} from './companion-policy.mjs';
 import originalSpeakUp from './aurabot-speakup.generated.mjs';
 
 /** Original topic/timing strategy with shared state and two dispatch adapters. */
-export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,contactText=t=>t,now=Date.now,random=Math.random}) {
+export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,prepareContactPrompt=null,contactText=t=>t,onContactConfirmed=null,now=Date.now,random=Math.random}) {
   const sending=new Set(),flights=new Set();let stopped=false;
   const ownerChat=()=>`private:${getConfig().ownerQQ}`;
   function track(promise){flights.add(promise);promise.finally(()=>flights.delete(promise)).catch(()=>{});return promise;}
@@ -24,8 +24,9 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     return true;
   }
   async function queue(content){
-    const prompt=contactPrompt(content.filter(b=>b.type==='text').map(b=>b.text).join('\n'));
-    const job=policy.queueContact(prompt);
+    const raw=content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
+    const prepared=prepareContactPrompt?prepareContactPrompt(raw):{prompt:contactPrompt(raw),cueEventId:null};
+    const job=policy.queueContact(prepared.prompt,{cueEventId:prepared.cueEventId});
     return policy.dispatchJob(job.id,dispatchContact);
   }
   function wrapModule(){return {...originalSpeakUp,setup(api){
@@ -42,7 +43,11 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     if(stopped||job.state!=='awaiting-delivery'||job.deliveryHeld||sending.has(job.id))return;
     sending.add(job.id);
     try{await send();}catch(error){if(policy.getJob(job.id).deliveryHeld)policy.nativeReceipt(job.id,{error:true});throw error;}
-    finally{policy.nativeReceipt(job.id,{done:true});sending.delete(job.id);}
+    finally{
+      const updated=policy.nativeReceipt(job.id,{done:true});
+      if(updated?.state==='confirmed'&&updated.cueEventId)onContactConfirmed?.(updated);
+      sending.delete(job.id);
+    }
   }
   const background={
     admit({jobId,sessionId,inputId,chat}){

@@ -25,7 +25,7 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString() || '{}');
 }
 
-export async function startPlatformVoiceBridge(options,{secret,withCallSession,listModels,readProfile,onPrewarm,onCallClosed,port=0}) {
+export async function startPlatformVoiceBridge(options,{secret,withCallSession,listModels,readProfile,onPrewarm,onCallStarting,onCallClosed,onInviteDismissed,port=0}) {
   const route = options.clawchat.route;
   if (typeof withCallSession !== 'function') throw Error('Shared voice runtime is unavailable');
   const ownerSession = {chatId:route.conversation,ownerId:route.sender};
@@ -158,7 +158,8 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
     if (stopping || closedCalls.has(id)) throw fault(409,'call_closed');
     if (call && call.id !== id) throw fault(409,'session_busy');
     if (!call) {
-      call = {id, byClient:new Map(), preparing:new AbortController()};activity(true);
+      onCallStarting?.(id);
+      call = {id, startedAt:Date.now(), byClient:new Map(), preparing:new AbortController()};activity(true);
       const current = call;
       current.sessionPromise=(async()=>{
         // Catalog lookup can start in parallel with preparing the original DSH thread.
@@ -241,8 +242,23 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
         await current.sessionPromise.catch(()=>{});
         if (current.latest) await cancel(current.latest,current.latest.played);
       } finally {
+        const snapshot = {
+          callId: current.id,
+          sessionId: current.sessionId ?? null,
+          sessionKey: current.sessionId ? 'clawchat:' + current.sessionId : null,
+          startedAt: current.startedAt ?? Date.now(),
+          endedAt: Date.now(),
+          turns: [...current.byClient.values()].map(t => ({
+            id: t.id,
+            kind: t.kind,
+            heard: t.heard,
+            generated: t.generated,
+            played: t.played,
+            state: t.state,
+          })),
+        };
         for (const turn of current.byClient.values()) turns.delete(turn.id);
-        if (call===current){call=undefined;activity(false);onCallClosed?.();}
+        if (call===current){call=undefined;activity(false);onCallClosed?.(snapshot);}
       }
     })();
     return current.closing;
@@ -282,7 +298,7 @@ export async function startPlatformVoiceBridge(options,{secret,withCallSession,l
       }
       if (req.method === 'POST' && path === '/voice/v1/invite/dismiss') {
         await readBody(req);
-        return json(200,dismissCallInvite(options));
+        return json(200,dismissCallInvite(options, onInviteDismissed?.()));
       }
       if (req.method === 'POST' && path === '/voice/v1/prewarm') {
         await readBody(req);

@@ -162,17 +162,15 @@ test('Liveware shares the selected native text Session, retains tools/playback/c
   const afterRestart=JSON.parse((await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').at(-1));
   assert.match(JSON.stringify(afterRestart.messages),/周五五点在东门见/);
   assert.equal(JSON.parse(await readFile(join(sessions,voiceRows[0]),'utf8')).sessions['original-private'].thread,callNativeId);
-  for(const [id,request,expectLink] of [
-    ['call-card','请给我通话入口',true],
-    ['call-declined','不要发起通话',false],
-    ['voice-message','请发语音消息',false],
+  for(const [id,request] of [
+    ['call-card','请给我通话入口'],
+    ['call-natural','来连麦吧，想听你声音'],
   ]){
     const prompt=request+'\nFOUNDATION_TOOL {"name":"open_realtime_call"}';
     await Array.fromAsync(textSession.prompt({...textInput(id),prompt}));
     const trace=JSON.parse((await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').at(-1));
     const result=JSON.stringify(trace.messages.filter(message=>message.role==='tool').at(-1));
-    assert.ok(result.includes(expectLink?privateCallUrl:'仅主人当前要求时提供通话入口'));
-    if(!expectLink)assert.ok(!result.includes(privateCallUrl));
+    assert.ok(result.includes(privateCallUrl));
   }
   const draft=await Array.fromAsync(textSession.prompt({...textInput('write-song'),prompt:'【运维自测】写歌'}));
   assert.ok(draft.some(activity=>activity.kind==='assistant'));

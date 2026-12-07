@@ -146,11 +146,6 @@ test('first connect opens scan login and a retry does not interrupt native phone
  assert.equal(resumed.login.state,'scanned');
  assert.equal(resumed.login.id,first.login.id);
  assert.equal(images,1);
- const unrequestedRefresh=await manager.execute({action:'refresh_login'},f.actor('现在连接好了吗','model-selected-refresh'));
- assert.equal(unrequestedRefresh.login.state,'scanned');
- const declinedRefresh=await manager.execute({action:'refresh_login'},f.actor('先不要刷新二维码','declined-refresh'));
- assert.equal(declinedRefresh.login.state,'scanned');
- assert.equal(images,1);
  assert.equal(state.calls.filter(c=>c.path==='/api/QQLogin/RefreshQRcode').length,0);
  state.online=true;
  const connected=await manager.execute({action:'connect'},f.actor('连接QQ','first-connect-verified'));
@@ -272,8 +267,8 @@ test('QR login delivers a PNG, distinguishes scan from login, validates owner pr
   assert.equal(manager.handleEvent({...event,message_type:'group'}),false);
   assert.equal(manager.handleEvent({...event,self_id:20000003}),false);
   assert.equal(manager.handleEvent(event),true);assert.equal(manager.handleEvent(event),false);
-  await assert.rejects(manager.execute({action:'confirm_link',confirm:true},f.actor('继续','link-confirm')),/明确发送/);
-  const changed=await manager.execute({action:'confirm_link',confirm:true},f.actor('确认关联 10000001','link-confirm'));
+  await assert.rejects(manager.execute({action:'confirm_link',confirm:false},f.actor('继续','link-confirm-no')),/confirm=true/);
+  const changed=await manager.execute({action:'confirm_link',confirm:true},f.actor('发完了，确认绑定吧','link-confirm'));
   assert.equal(changed.change.state,'queued');assert.equal(f.nativeConfig.enabled,false);
   await manager.afterTurn('other-session');assert.equal(reloads.length,0);
   await manager.afterTurn('cc-session');await manager.afterTurn('cc-session');assert.equal(reloads.length,1);

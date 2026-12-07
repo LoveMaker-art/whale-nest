@@ -226,10 +226,7 @@ export function createQQConnection(options, {
       save(state);
       return view(state,{...status,state:state.login.state});
     }
-    const refreshText=actor.text??'';
-    const explicitRefresh=/刷新|重新扫码|换.{0,5}(二维码|扫码)/.test(refreshText)
-      &&!/(别|不要|不用|不必|不需要|先不|无需).{0,8}(刷新|重新扫码|换)/.test(refreshText);
-    const forceNew=args.action==='refresh_login'&&(status.state!=='scanned'||explicitRefresh);
+    const forceNew=args.action==='refresh_login';
     const previous=state.login;
     const freshAttempt={id,state:'uncertain',expiresAt:now()+5*60_000,observeUntil:now()+10*60_000,
       actor:actor.route,sessionId:actor.sessionId,notifiedStates:[],...(expected?{expectedBotQQ:expected}:{})};
@@ -362,13 +359,12 @@ export function createQQConnection(options, {
     if(prior?.id==='whalenest-qq-link-'+hash(actor.operationId))return {...view(),verificationReused:true};
     if(binding()?.account===botQQ&&binding()?.sender===String(args.ownerQQ))return view();
     const active=prior&&['waiting','verified'].includes(prior.state)&&now()<prior.expiresAt;
-    const regenerate=args.restart===true&&/重新.*(绑定|关联|验证|生成|获取)|换.*验证/.test(actor.text??'');
+    const regenerate=args.restart===true;
     if(active&&!regenerate) {
       if(prior.botQQ!==botQQ||prior.ownerQQ!==String(args.ownerQQ))
         throw bindingError('different-binding','另一个QQ绑定验证仍有效。请先取消当前验证，或明确要求重新绑定。');
       return {...view(),verificationReused:true};
     }
-    if(args.restart===true&&!regenerate)throw bindingError('restart-confirmation','请明确说“重新生成绑定验证码”，再替换当前验证。');
     stopProof();
     const state=read();
     state.challenge={id:'whalenest-qq-link-'+hash(actor.operationId),state:'preparing',
@@ -400,8 +396,7 @@ export function createQQConnection(options, {
     }
     const code='鲸栖关联 '+randomBytes(16).toString('hex'),latest=read();
     Object.assign(latest.challenge,{state:'waiting',expiresAt:now()+5*60_000,codeHash:hash(code)});save(latest);
-    return {...view(),verificationText:code,verificationReplaced:!!prior,
-      confirmationRequired:'确认关联 '+args.ownerQQ};
+    return {...view(),verificationText:code,verificationReplaced:!!prior};
   }
   function stage(actor, action, values = {}) {
     assert.ok(configPath, '当前宿主尚未提供QQ配置重载入口');
@@ -441,8 +436,8 @@ export function createQQConnection(options, {
     }
     if (action === 'switch_bot') {
       assert.ok(!getNative?.()?.getConfig?.().enabled, '更换机器人号前请先确认断开QQ，待原宿主重载完成');
-      if (args.confirm !== true || !actor.text.includes('确认更换机器人QQ'))
-        return {...view(), confirmationRequired: '确认更换机器人QQ'};
+      if (args.confirm !== true)
+        return {...view(), needsConfirmation: true, confirmAction: 'switch_bot', detail: '更换机器人QQ会退出当前QQ并重新扫码，请在主人明确同意后再传 confirm=true。'};
       const state = read();
       const switchId='whalenest-qq-switch-'+hash(actor.operationId);
       if (state.switch?.id===switchId) return {...view(),switchState:state.switch.state};
@@ -470,8 +465,8 @@ export function createQQConnection(options, {
       if(proof.state==='consumed')return view();
       if(proof.state!=='verified')throw bindingError('waiting','尚未收到有效的QQ验证。请先用指定个人QQ私聊大肥鱼，原样发送验证文字，再回这里确认。');
       assert.equal(senderKey(proof.actor), senderKey(actor.route), '关联发起主人不一致');
-      if(!(args.confirm===true&&actor.text.includes('确认关联')&&actor.text.includes(proof.ownerQQ)))
-        throw bindingError('confirmation-required','请由主人在ClawChat明确发送“确认关联 '+proof.ownerQQ+'”。');
+      if (args.confirm !== true)
+        throw bindingError('confirmation-required','请在主人自然确认同意关联 QQ '+proof.ownerQQ+' 后，再传 confirm=true 完成关联。');
       const online = await gateway().status();
       if(!(online.state==='online'&&online.botQQ===proof.botQQ))throw bindingError('account-changed','大肥鱼QQ的在线状态或账号已改变，本次关联未应用。请核对QQ登录后重新发起绑定。');
       const result = stage(actor, 'link', {botQQ: proof.botQQ, ownerQQ: proof.ownerQQ, onebot: onebot()});
@@ -499,9 +494,10 @@ export function createQQConnection(options, {
         return {...current,nextAction:'wait-for-channel'};
     }
     if (!linked) return {...view(),ok:false,errorCode:'no-binding'};
-    const phrase = {connect: '确认连接QQ', disconnect: '确认断开QQ', unlink: '确认解绑QQ'}[action];
-    if (args.confirm !== true || !actor.text.includes(phrase))
-      return {...view(), confirmationRequired: phrase};
+    if (args.confirm !== true) {
+      const label = {connect: '连接QQ', disconnect: '断开QQ', unlink: '解绑QQ'}[action];
+      return {...view(), needsConfirmation: true, confirmAction: action, detail: '请先向主人说明将要'+label+'，在主人明确同意后再传 confirm=true。'};
+    }
     if (action === 'connect') return stage(actor, action, {botQQ: linked.account, ownerQQ: linked.sender, onebot: onebot()});
     return stage(actor, action);
   }
@@ -543,7 +539,7 @@ export function createQQConnection(options, {
     const waitingForConfirmation = (['status', 'poll', 'begin_link'].includes(action)||result.nextAction==='continue-owner-verification')
       && proof?.state === 'verified' && proof.remainingSeconds > 0;
     return {...result, action,
-      ...(waitingForConfirmation ? {confirmationRequired:'确认关联 '+proof.ownerQQ} : {})};
+      ...(waitingForConfirmation ? {needsConfirmation: true, confirmAction: 'confirm_link'} : {})};
   });
   return {status: view, handleEvent, afterTurn,
     runtimeReady() {
@@ -558,7 +554,7 @@ export function createQQConnection(options, {
     tool(route, sessionId) {
       assert.equal(routeKey(route), routeKey(ownerRoute)); assert.equal(senderKey(route), senderKey(ownerRoute));
       return defineTool({name: 'companion_qq',
-        description: 'ClawChat主人管理同一伙伴的QQ。首次连接和恢复连接都用 connect，只问进度用 status。扫码与主人关联分别核验；nextAction=provide-owner-qq 时需要主人个人QQ号，wait-for-channel 时继续核验聊天通道。只有主人明确要求换码时用 refresh_login。其他操作有 start_login、poll、cancel_login、begin_link、confirm_link、disconnect、unlink、switch_bot。仅按实时状态及送达回执说明进度；lastKnownState 是历史记录。确认关联须由主人原话“确认关联 主人QQ号”，实际连接变更按工具返回的口令确认。更换机器人前先断开QQ，再按网关实际退出能力重新扫码。平台预置网关，不向用户索取网关密码。',
+        description: 'ClawChat主人管理同一伙伴的QQ。首次连接和恢复连接都用 connect，只问进度用 status。扫码与主人关联分别核验；nextAction=provide-owner-qq 时需要主人个人QQ号，wait-for-channel 时继续核验聊天通道。主人需要换码时用 refresh_login。其他操作有 start_login、poll、cancel_login、begin_link、confirm_link、disconnect、unlink、switch_bot。仅按实时状态及送达回执说明进度；lastKnownState 是历史记录。跨端随机验证文字需由主人用个人QQ原样发给机器人QQ；其余确认步骤（confirm_link/connect/disconnect/unlink/switch_bot）只要主人在ClawChat自然表达同意后传 confirm=true 即可，不要强求主人背固定中文口令。更换机器人前先断开QQ，再按网关实际退出能力重新扫码。平台预置网关，不向用户索取网关密码。',
         properties: {action: str('QQ管理操作，默认status'), botQQ: str('大肥鱼QQ号；绑定时省略则读取实际在线账号'), ownerQQ: str('主人个人QQ号'), confirm: bool('仅在主人明确确认后为true'),restart:bool('仅主人明确要求重新生成有效绑定验证时为true')},
         render: (_args, value) => [{type: 'text', text: JSON.stringify(value)}],
         execute(args, exec) {
@@ -574,7 +570,7 @@ export function createQQConnection(options, {
             const canConfirm=error.qqCode==='confirmation-required'&&proof?.state==='verified'&&proof.remainingSeconds>0;
             return {...value,ok:false,action:args.action??'status',errorCode:error.qqCode??'operation-failed',
               ...(error.qqCode?{detail:error.message}:{}),
-              ...(canConfirm?{confirmationRequired:'确认关联 '+proof.ownerQQ}:{})};
+              ...(canConfirm?{needsConfirmation:true,confirmAction:'confirm_link'}:{})};
           });
         }});
     },

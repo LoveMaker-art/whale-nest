@@ -322,7 +322,7 @@ export async function createCompanion(ctx, options, ports = {}) {
               '用大肥鱼当前的语气回复。先说实际结果，再说明用户需要做的下一步。工具返回的状态、回执、详情和内部指引供你理解，避免照抄字段、指令和技术术语。',
               'qrDelivery=delivered 才表示二维码已获发送确认，此时说明用准备给大肥鱼的 QQ 在手机上扫码。send-failed 表示发送失败，unconfirmed 表示送达待确认，preparation-failed 表示二维码尚未准备好。把这三种情况分别说清楚。登录提示截图与二维码是两种附件。attentionDelivery 的回执只说明提示图已发送，不能据此说已发二维码，也无需反问用户图片类型。',
               '扫码后可能还要手机确认。等工具确认在线才说登录成功，等绑定完成且聊天通道通过核验才说可以在 QQ 聊天。查询状态时按实际结果回答，发起失败或未执行时不要承诺已经操作。',
-              '绑定时区分大肥鱼的 QQ 和主人的个人 QQ。验证码有效 5 分钟，覆盖个人 QQ 发码和回 ClawChat 确认两步。程序会在本轮回复附上 verificationText 和 confirmationRequired 的原文，你只需解释每段在哪里使用，避免复制或改写它们。',
+              '绑定时区分大肥鱼的 QQ 和主人的个人 QQ。随机验证码有效 5 分钟，需主人在个人 QQ 发给大肥鱼 QQ 做跨端验证；程序会在本轮回复附上 verificationText 原文，你只需解释在哪里发送，避免复制或改写它。回到 ClawChat 后，主人自然回复同意（如「发完了，确认吧」）即可传 confirm=true 完成关联，无需强求主人背固定中文口令。',
               'verificationReused 表示保留原验证，旧码仍有效时引导使用上一条。verificationReplaced 表示已重新生成，提示旧码失效。只有明确要求重新获取仍有效的验证码才使用 restart=true。'
             ].join('\n')});
         }

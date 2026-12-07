@@ -24,7 +24,7 @@ export function realtimeCallUrl(options, route = options.clawchat?.route) {
 export function realtimeCallTool(options, route, sessionId) {
   return defineTool({
     name:'open_realtime_call',
-    description:'主人在当前 ClawChat 私聊明确要求打电话、语音通话或打开通话入口时，获取该实例已登记的私有通话卡片链接。返回后把原链接放在最终消息的独立一行，让主人点击进入并开始通话。普通语音消息用 send_voice。',
+    description:'主人在当前 ClawChat 私聊想打电话、连麦、语音聊聊或打开通话入口时，获取该实例已登记的私有通话卡片链接（若主人只是聊起电话话题或明确说不想打则不要调用）。返回后把原链接放在最终消息的独立一行，让主人点击进入并开始通话。普通语音消息用 send_voice。',
     properties:{},
     render:(_args,result)=>[{type:'text',text:result.url?result.message+'\n'+result.url:result.message}],
     execute(_args, exec) {
@@ -32,11 +32,7 @@ export function realtimeCallTool(options, route, sessionId) {
       requireManualOwnerTurn(exec);
       assert.equal(String(exec.agent.id),String(sessionId),'通话入口需要当前私聊');
       const turn = stickerTurn(exec,options,route,sessionId);
-      const text = turn.text.replace(/\x60\x60\x60[\s\S]*?\x60\x60\x60/g,'');
-      assert.ok(!isVoiceInput(turn.message.source?.connectInputId)
-        && !/(?:不要|不用|别|先不)[^，。！？\n]{0,10}(?:通话|打电话|打个电话|呼叫)|\b(?:don't|do not) (?:call|start)\b/i.test(text)
-        && /(?:^|[。！？：\n])\s*(?:语音通话|实时通话|通话|打电话)\s*(?:$|[。！？!?])|打个电话|通话入口|(?:开始|打开|发起|想|来|能|可以).{0,6}(?:通话|打电话)|\b(?:voice call|call me)\b/i.test(text),
-        '仅主人当前要求时提供通话入口');
+      assert.ok(!isVoiceInput(turn.message.source?.connectInputId),'当前已在实时通话中');
       if(options.realtime?.sessionEnabled===false)return {ok:false,message:'实时通话暂时维护中，聊天和普通语音消息仍可使用。'};
       const url = realtimeCallUrl(options,route);
       return url ? {ok:true,url,message:'点开鲸栖通话卡片后，按页面里的通话按钮。'}

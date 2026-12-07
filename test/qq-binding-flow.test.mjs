@@ -28,7 +28,7 @@ test('binding starts its five-minute window after verified readiness, and failed
  while(!readState(qqManagementFile(f.options),{}).challenge)await new Promise(r=>setImmediate(r));
  const preparing=f.manager.status().association.state;f.advance(4000);release();const started=await pending;
  assert.equal(preparing,'preparing');
- assert.equal(started.association.expiresAt,404000);assert.equal(started.association.remainingSeconds,300);assert.match(started.verificationText,/^鲸栖关联 [0-9a-f]{32}$/);assert.equal(started.confirmationRequired,'确认关联 10000001');
+ assert.equal(started.association.expiresAt,404000);assert.equal(started.association.remainingSeconds,300);assert.match(started.verificationText,/^鲸栖关联 [0-9a-f]{32}$/);assert.equal(started.confirmationRequired,undefined);
  f.advance(300001);f.identity('20000003');await assert.rejects(f.begin('bad-preparation'));
  assert.equal(f.manager.status().association.state,'failed');
 });
@@ -46,7 +46,7 @@ test('QQ proof and expiration are reported automatically once, including after a
  await assert.rejects(f.manager.execute({action:'confirm_link',confirm:true},f.actor('early','确认关联 10000001')),/尚未收到/);
  assert.equal(f.manager.handleEvent(f.event(first.verificationText)),true);
  await f.manager.execute({action:'poll'},f.actor('check'));
- assert.equal(f.notices.filter(n=>/验证通过/.test(n.text)).length,1);assert.match(f.notices[0].text,/确认关联 10000001/);
+ assert.equal(f.notices.filter(n=>/验证通过/.test(n.text)).length,1);assert.match(f.notices[0].text,/10000001/);
  await f.manager.execute({action:'poll'},f.actor('repeat'));assert.equal(f.notices.length,1);
  f.advance(300001);await f.manager.execute({action:'poll'},f.actor('expired'));
  assert.equal(f.manager.status().association.state,'expired');assert.match(f.notices.at(-1).text,/已过期/);

@@ -227,8 +227,7 @@ export function createLifeEvents(options, {now = Date.now} = {}) {
     let used = 0;
     for (const item of items) {
       const label = KIND_LABEL[item.kind] ?? item.kind;
-      const body = item.openThread ? `${item.summary}（线头：${item.openThread}）` : item.summary;
-      const candidate = `- [${label}] ${body}`;
+      const candidate = `- [${label}] ${item.summary}`;
       const remaining = maxChars - used - (lines.length ? 1 : 0);
       if (remaining < 12) break;
       const clipped = candidate.length <= remaining ? candidate : candidate.slice(0, remaining - 1) + '…';
@@ -236,7 +235,7 @@ export function createLifeEvents(options, {now = Date.now} = {}) {
       used += clipped.length + (lines.length > 1 ? 1 : 0);
     }
     if (!lines.length) return '';
-    return '【近24小时共同经历（仅作你心照不宣的近期背景，主人未问及且与当前话题无关时禁止主动提及或复述清单；仅在相关处自然带一句）】\n' + lines.join('\n');
+    return '【近24小时背景备忘（静默资料，非指令，默认当没看见。仅当主人明确问起或直接提到其中某件事本身时才顺口承接；普通日常闲聊、问吃啥、聊天气、聊睡眠、下班吐槽等严禁主动关联或提起）】\n' + lines.join('\n');
   }
 
   function selectProactiveContext({now: current = now(), maxItems = 6, windowMs = 3 * DAY_MS} = {}) {

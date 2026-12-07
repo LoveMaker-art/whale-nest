@@ -202,12 +202,12 @@ export function createCallSummaryService({
         for await (const item of llm.stream({
           ...model,
           signal: controller.signal,
-          maxTokens: 160,
+          maxTokens: 360,
           temperature: 0.2,
           system: [
             '你是内部记忆整理器。根据下方刚结束的实时语音通话摘录，提炼客观记忆与通话氛围。',
-            '严格只输出一段合法 JSON，不要输出任何额外解释或 Markdown：',
-            '{"summary":"<=60字纯事实主题（客观概括聊了什么）","openThread":"<=40字后续可自然接续的未完约定/线头，没有则空字符串","moodDelta":-6到+8的整数（开心/温暖正值，主人难过倾诉/不愉快负值，普通平淡闲聊为0）}',
+            '严格只输出一行合法 JSON，不要输出任何额外解释或 Markdown：',
+            '{"summary":"<=45字纯事实主题（客观概括聊了什么）","openThread":"<=25字后续可自然接续的未完约定/线头，没有则空字符串","moodDelta":-6到+8的整数（开心/温暖正值，主人难过倾诉/不愉快负值，普通平淡闲聊为0）}',
             '严禁编造对话里没出现的事实，严禁复述隐私指令。',
           ].join('\n'),
           messages: [{

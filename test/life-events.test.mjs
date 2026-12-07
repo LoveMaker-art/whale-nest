@@ -291,7 +291,7 @@ test('daily context skips <5m same-session events and proactive contact consumes
   const sameSessionCtx = f.lifeEvents.formatDailyContext({now: f.now(), sessionKey: 'clawchat:s1'});
   assert.ok(!sameSessionCtx.includes('海边夕阳'), 'Same-session <5m event skipped');
   assert.ok(sameSessionCtx.includes('散心计划'), 'Older event included');
-  assert.ok(sameSessionCtx.includes('禁止主动提及或复述清单'));
+  assert.ok(sameSessionCtx.includes('严禁主动关联或提起'));
 
   // Different session (e.g. QQ private) sees the 2m-ago painting immediately
   const otherSessionCtx = f.lifeEvents.formatDailyContext({now: f.now(), sessionKey: 'private:owner-1'});

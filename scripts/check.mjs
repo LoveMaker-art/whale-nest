@@ -32,7 +32,9 @@ async function markdownFiles(directory) {
   return files;
 }
 const files = [join(root, 'README.md'), join(root, 'GLOSSARY.md')];
-for (const directory of ['docs', 'deploy', 'integration']) files.push(...await markdownFiles(join(root, directory)));
+for (const directory of ['docs', 'deploy']) files.push(...await markdownFiles(join(root, directory)));
+const publicFiles = new Set(files);
+files.push(...await markdownFiles(join(root, 'integration')));
 const contents = new Map(await Promise.all(files.map(async path => [path, await read(path)])));
 const withoutFences = text => text.replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, '');
 function anchors(text) {
@@ -45,8 +47,18 @@ function anchors(text) {
   return ids;
 }
 const errors = [];
+const navigationPath = join(root, 'docs', 'README.md');
+const version = JSON.parse(await read(join(root, 'package.json'))).version;
+const releasePath = join(root, 'docs', 'releases', `${version}.md`);
+const navigationReleases = new Set();
 let localLinks = 0, sourceLinks = 0, snapshotLinks = 0;
 for (const [path, full] of contents) {
+  if (publicFiles.has(path)) {
+    for (const [index, line] of full.split('\n').entries()) {
+      const localPaths = [...new Set(line.match(/specs\/(?:active|archive)\/|product\/|CONTEXT\.md/g) ?? [])];
+      if (localPaths.length) errors.push(`${relative(root, path)}:${index + 1}: 公开文档引用本机隔离路径 ${localPaths.join('、')}；请改引 README.md 或 docs/ 中的公开文档。`);
+    }
+  }
   const text = withoutFences(full);
   const links = [
     ...[...text.matchAll(/\]\((<[^>\n]+>|[^\s)]+)(?:\s+["'][^\n]*["'])?\)/g)].map(m => m[1]),
@@ -57,6 +69,7 @@ for (const [path, full] of contents) {
     if (/^[a-zA-Z][\w+.-]*:/.test(url) || url.startsWith('/')) { sourceLinks++; continue; }
     const [raw, fragment] = url.split('#');
     const target = raw ? resolve(dirname(path), decodeURIComponent(raw)) : path;
+    if (path === navigationPath && relative(root, target).startsWith('docs/releases/')) navigationReleases.add(target);
     if (relative(root, target).startsWith('..')) continue;
     // Historical source citations point into optional, ignored research caches.
     // A clean checkout must not require those private local snapshots.
@@ -75,11 +88,15 @@ for (const [path, full] of contents) {
     } catch (error) { errors.push(`${relative(root, path)} -> ${url}: ${error.code ?? error.message}`); }
   }
 }
+if (navigationReleases.size !== 1 || !navigationReleases.has(releasePath)) {
+  errors.push(`docs/README.md: 版本说明链接必须与 package.json.version (${version}) 一致；请更新为 [版本说明](releases/${version}.md)，并保留对应的公开发行说明。`);
+}
 if (errors.length) {
   console.error(errors.join('\n'));
   process.exitCode = 1;
 } else {
   console.log(`检查通过：${contents.size} 份 Markdown，${localLinks} 个仓库内链接与锚点；上游来源锁、Aurabot 许可及原始人格哈希一致。`);
+  console.log(`公开文档无本机隔离路径引用，文档导航版本说明与 package.json (${version}) 一致。`);
   console.log(`另有 ${sourceLinks} 个外部链接；本检查不请求网络，也不执行 Agent 或部署脚本。`);
   console.log(`${snapshotLinks} 个可选本地源码快照引用保留为历史证据，不计入分发文件链接检查。`);
 }

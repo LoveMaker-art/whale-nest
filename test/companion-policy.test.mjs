@@ -44,13 +44,13 @@ test('each model stream reserves budget before dispatch and uncertain requests r
 test('original contact, browsing and diary share quiet hours, idle, cooldown and the same daily message limit',async t=>{
  const f=await fixture(t,10);f.policy.configure({contactEnabled:true,interests:['鲸鱼']});const dispatch=job=>{f.policy.accept(job.id,'native',job.id+'-input');return true;};
  assert.equal((await f.policy.tick({dispatch})).state,'idle');
- f.setTime('2026-11-14T03:00:00Z');const one=await f.policy.tick({dispatch});f.policy.finish([one.jobId+'-input'],{text:'实际资料',completed:true});
+ f.setTime('2026-11-14T04:00:00Z');const one=await f.policy.tick({dispatch});f.policy.finish([one.jobId+'-input'],{text:'实际资料',completed:true});
  assert.equal(f.policy.delivery(one.jobId,{begin:true}),null);assert.equal(f.policy.delivery(one.jobId),'held');f.policy.delivery(one.jobId,{confirmed:true});
  assert.equal((await f.policy.tick({dispatch,hasDiarySources:()=>true})).state,'idle');
- f.setTime('2026-11-14T07:00:00Z');assert.equal((await f.policy.tick({dispatch,hasDiarySources:()=>true})).state,'idle','Old ordinary share does not create another strategy');
+ f.setTime('2026-11-14T08:01:00Z');assert.equal((await f.policy.tick({dispatch,hasDiarySources:()=>true})).state,'idle','Old ordinary share does not create another strategy');
  const contact=f.policy.queueContact('原主动问候'),two=await f.policy.dispatchJob(contact.id,dispatch);f.policy.finish([two.jobId+'-input'],{text:'问候',completed:true});f.policy.delivery(two.jobId,{begin:true});f.policy.delivery(two.jobId,{confirmed:true});
  assert.equal(f.policy.status().usage.automaticMessages,2);
- f.setTime('2026-11-14T13:00:00Z');const diary=await f.policy.tick({dispatch,hasDiarySources:()=>true});assert.equal(f.policy.getJob(diary.jobId).kind,'diary');f.policy.finish([diary.jobId+'-input'],{text:'日记已保存',completed:true});
+ f.setTime('2026-11-14T13:45:00Z');const diary=await f.policy.tick({dispatch,hasDiarySources:()=>true});assert.equal(f.policy.getJob(diary.jobId).kind,'diary');f.policy.finish([diary.jobId+'-input'],{text:'日记已保存',completed:true});
  assert.equal(f.policy.delivery(diary.jobId),'daily-message-limit');
  f.policy.configure({paused:true});assert.equal(f.policy.getJob(diary.jobId).state,'cancelled');f.policy.configure({paused:false});assert.equal(f.policy.delivery(diary.jobId),'suppressed');
 });
@@ -143,13 +143,13 @@ test('fresh companion starts contact, discovery, diary and memory with the share
  const s=policy.status();assert.equal(s.settings.automatic,true);assert.equal(s.settings.contactEnabled,true);
  assert.equal(s.dailyModelRequestLimit,20);assert.ok(s.perTaskLimits);assert.equal(s.perTaskLimits.call_summary,3);assert.ok(s.settings.interests.length>0);
  assert.equal(policy.contactReason(),'owner-recently-active');
- at+=2*60*60*1000;
+ at+=3*60*60*1000;
  const browse=await policy.tick({dispatch:job=>{policy.accept(job.id,'native','input');return true;}});
  assert.equal(policy.getJob(browse.jobId).kind,'browse');
  assert.equal(policy.getJob(browse.jobId).interest,'音乐');
  policy.finish(['input'],{text:'已记录真实浏览资料',completed:true});
  policy.delivery(browse.jobId,{begin:true});policy.delivery(browse.jobId,{confirmed:true});
- at=Date.parse('2026-11-26T13:00:00Z');
+ at=Date.parse('2026-11-26T13:45:00Z');
  const diary=await policy.tick({hasDiarySources:()=>true,dispatch:job=>{policy.accept(job.id,'native','diary-input');return true;}});
  assert.equal(policy.getJob(diary.jobId).kind,'diary');
  const memory=createMemoryAdapter({},options,policy);t.after(()=>memory.close());
@@ -197,4 +197,38 @@ test('memory admission distinguishes file cache, resident pressure and sustained
 test('unlimited or unavailable cgroups leave platform-independent foreground behavior intact',()=>{
  assert.equal(createMemoryPressure({read:path=>path.endsWith('memory.max')?'max':'0'})(),false);
  assert.equal(createMemoryPressure({read:()=>{throw Error('not supported');}})(),false);
+});
+test('daily jitter prevents mechanical 09:00 and 21:00 clock-punching while staying deterministic across restarts',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-jitter-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let at=Date.parse('2026-11-25T13:00:00Z');
+ const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+ const options={instanceId:'jitter-test',dataDir,owners:[route],clawchat:{route}};
+ const make=()=>createCompanionPolicy(options,route,{now:()=>at});
+ const policy=make();
+ at=Date.parse('2026-11-26T01:00:00Z');
+ const offsets=policy.status().todayOffsets;
+ assert.ok(offsets.contact>=15&&offsets.contact<=90);
+ assert.ok(offsets.browse>=30&&offsets.browse<=180);
+ assert.ok(offsets.diary>=5&&offsets.diary<=40);
+ assert.equal(policy.contactReason(),'morning-jitter','Must not fire contact on the dot at 09:00');
+ assert.equal((await policy.tick({dispatch:()=>{throw Error('should not browse at 09:00 sharp');}})).state,'idle');
+ assert.deepEqual(make().status().todayOffsets,offsets);
+ at=Date.parse('2026-11-26T01:00:00Z')+(offsets.contact-1)*60_000;
+ assert.equal(policy.contactReason(),'morning-jitter');
+ at=Date.parse('2026-11-26T01:00:00Z')+offsets.contact*60_000;
+ assert.equal(policy.contactReason(),null);
+ at=Date.parse('2026-11-26T01:00:00Z')+(offsets.browse-1)*60_000;
+ assert.equal((await policy.tick({dispatch:()=>true})).state,'idle');
+ at=Date.parse('2026-11-26T01:00:00Z')+offsets.browse*60_000;
+ const b=await policy.tick({dispatch:job=>{policy.accept(job.id,'s','in-b');return true;}});
+ assert.equal(policy.getJob(b.jobId).kind,'browse');
+ policy.finish(['in-b'],{text:'看完了',completed:true});policy.delivery(b.jobId,{begin:true});policy.delivery(b.jobId,{confirmed:true});
+ at=Date.parse('2026-11-26T13:00:00Z');
+ assert.equal((await policy.tick({hasDiarySources:()=>true,dispatch:()=>true})).state,'idle');
+ at=Date.parse('2026-11-26T13:00:00Z')+offsets.diary*60_000;
+ const d=await policy.tick({hasDiarySources:()=>true,dispatch:job=>{policy.accept(job.id,'s','in-d');return true;}});
+ assert.equal(policy.getJob(d.jobId).kind,'diary');
+ const seen=new Set();
+ for(let i=0;i<7;i++){at=Date.parse('2026-11-26T01:00:00Z')+i*86400_000;seen.add(policy.status().todayOffsets.contact);}
+ assert.ok(seen.size>=4,'Offsets vary naturally across days');
 });

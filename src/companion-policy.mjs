@@ -123,7 +123,18 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }
   save();return status();
  }
- function status(){const c=clock();return {settings:structuredClone(state.settings),date:c.date,dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
+ function dailyOffset(date,kind,min,max){
+  const span=Math.max(0,max-min),n=parseInt(hash([scope,date,kind]).slice(0,8),16);
+  return min+(span?n%(span+1):0);
+ }
+ function dailyOffsets(date){
+  const s=state.settings,hasQuietHours=s.awakeFrom>0||s.awakeTo<24,awakeSpan=Math.max(0,(s.awakeTo-s.awakeFrom)*60);
+  const contact=hasQuietHours&&s.idleMinutes>0?Math.min(dailyOffset(date,'contact-morning',15,90),Math.max(0,awakeSpan-60)):0;
+  const browse=hasQuietHours&&s.idleMinutes>0?Math.min(dailyOffset(date,'browse-morning',30,180),Math.max(0,awakeSpan-60)):0;
+  const diary=s.diaryHour>0&&hasQuietHours?Math.min(dailyOffset(date,'diary-evening',5,40),Math.max(0,s.awakeTo*60-s.diaryHour*60-15)):0;
+  return {contact,browse,diary};
+ }
+ function status(){const c=clock();return {settings:structuredClone(state.settings),date:c.date,todayOffsets:dailyOffsets(c.date),dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
  function input(text,{id,route:origin,source='user'}={}){if(source!=='user'||text.includes('运维自测'))return;
   if(origin)assert.ok(origin.kind==='private'&&options.owners?.some(o=>senderKey(o)===senderKey(origin)),'Verified owner interaction required');
   if(id){state.ownerInputs??={};const key=hash([origin?routeKey(origin):'',id]);if(state.ownerInputs[key])return;state.ownerInputs[key]=now();const keys=Object.keys(state.ownerInputs);for(const k of keys.slice(0,Math.max(0,keys.length-256)))delete state.ownerInputs[k];}
@@ -230,9 +241,9 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    const c=clock(),s=state.settings;
    let job=Object.values(state.jobs).find(j=>['queued','deferred'].includes(j.state)&&j.date===c.date&&!j.cancelRequested);
    if(!job){
-    const today=Object.values(state.jobs).filter(j=>j.date===c.date);
-    let kind;if(c.minutes>=s.diaryHour*60&&!diaryExists(c.date)&&hasDiarySources(c.date)&&!today.some(j=>j.kind==='diary'))kind='diary';
-    else if(!reason({message:true})&&s.interests.length&&today.filter(j=>j.kind==='browse'&&(j.inputId||!['queued','deferred','cancelled'].includes(j.state))).length<s.maxBrowsePerDay)kind='browse';
+    const today=Object.values(state.jobs).filter(j=>j.date===c.date),offsets=dailyOffsets(c.date);
+    let kind;if(c.minutes>=s.diaryHour*60+offsets.diary&&!diaryExists(c.date)&&hasDiarySources(c.date)&&!today.some(j=>j.kind==='diary'))kind='diary';
+    else if(c.minutes>=s.awakeFrom*60+offsets.browse&&!reason({message:true})&&s.interests.length&&today.filter(j=>j.kind==='browse'&&(j.inputId||!['queued','deferred','cancelled'].includes(j.state))).length<s.maxBrowsePerDay)kind='browse';
     if(!kind)return {state:'idle'};
     const index=today.filter(j=>j.kind===kind).length,id='whalenest-job-'+hash([scope,c.date,kind,index]);
     job=state.jobs[id]={id,date:c.date,kind,state:'queued',startedAt:now(),interest:s.interests[index%s.interests.length]??''};save();
@@ -258,6 +269,8 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(activeCall(options))return 'active-call';
   if(backgroundPressure())return 'memory-pressure';
   const blocked=reason({kind:'contact',message:true})??reason({kind:'contact'});if(blocked)return blocked;
+  const c=clock(),offsets=dailyOffsets(c.date);
+  if(offsets.contact>0&&c.minutes<state.settings.awakeFrom*60+offsets.contact)return 'morning-jitter';
   if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
   const resolved=target();return resolved.ok?null:resolved.reason;
  }

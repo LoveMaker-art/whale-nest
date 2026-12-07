@@ -355,8 +355,8 @@ test('per-task quotas prevent starvation on busy days, smoothly upgrade legacy l
   for (let i = 0; i < 3; i++) f.policy.settle(f.policy.reserveCallSummary('vs_' + i), {complete: true});
   assert.equal(f.policy.callSummaryReason(), 'daily-call-summary-limit');
 
-  // 3) At 21:00 Asia/Shanghai (13:00Z), BOTH memory (1) and diary (1) STILL pass!
-  f.setTime('2026-12-07T13:00:00Z');
+  // 3) At 21:45 Asia/Shanghai (13:45Z, past evening diary jitter), BOTH memory (1) and diary (1) STILL pass!
+  f.setTime('2026-12-07T13:45:00Z');
   assert.equal(f.policy.maintenanceReason('memory'), null);
   const memCtx = {kind: 'memory', runId: 'mem-1', allowed: () => true};
   await Array.fromAsync(budgetedStream(f.policy, {messages: []}, async function*() { yield {type: 'finish'}; }, memCtx));

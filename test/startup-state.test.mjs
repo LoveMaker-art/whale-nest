@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {readState,writeState} from '../src/state.mjs';
 import {startupStatus} from '../src/startup-state.mjs';
 import {reloadBinding} from '../src/binding-reload.mjs';
+
 export function fixture(t){
   const dataDir=mkdtempSync(join(tmpdir(),'whalenest-startup-'));
   const old=process.env.CLAWNEST_INSTANCE_ID;process.env.CLAWNEST_INSTANCE_ID='new-instance';
@@ -82,4 +83,17 @@ test('a healthy QQ survives a Core-only restart but copied identity or stale rea
  assert.equal(startupStatus(options).backgroundAllowed,true);
  writeState(file,{ready:true,platformInstanceId:'source-instance',identity,at:Date.now()});assert.equal(startupStatus(options).backgroundAllowed,false);
  writeState(file,{ready:true,platformInstanceId:'new-instance',identity,at:Date.now()-30000});assert.equal(startupStatus(options).backgroundAllowed,false);
+});
+
+test('an unobserved Core preparation remains pending without submitting restarts',async t=>{
+  const dataDir=mkdtempSync(join(tmpdir(),'whalenest-binding-reload-'));
+  t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
+  const identity={account:'dsh',agent:'new',owner:'owner',conversation:'new-dm'};
+  const options={instanceId:'reload',dataDir,cwd:dataDir,clawchat:{firstBinding:true,route:{account:'dsh',sender:'owner',conversation:'new-dm'}}};
+  const configPath=join(dataDir,'instance.json'),job=join(dataDir,'binding-reload.json');
+  writeState(configPath,options);writeState(job,{instanceId:'reload',identity,state:'pending'});
+  writeState(join(dataDir,'first-binding.json'),{identity,platformInstanceId:'new'});
+  const host={identity:async()=>({accountId:'new',idle:true})};
+  const result=await reloadBinding(configPath,{host,probe:async()=>false,wait:async()=>{},activate:()=>assert.fail('No first-binding restart')});
+  assert.equal(result.state,'pending');assert.equal(readState(job).state,'pending');
 });

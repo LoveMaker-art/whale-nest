@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {sharedCall,currentCallSession} from '../src/shared-call.mjs';
 import {runtimeSerial} from '../src/runtime-serial.mjs';
+import {startPausedCall} from '../src/paused-call.mjs';
 
 async function fixture(t){
  const root=await mkdtemp(join(tmpdir(),'whalenest-shared-call-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -92,4 +93,13 @@ test('the official lookup validates the complete owner/session result and propag
  result.sessionKey='private-other:a';await assert.rejects(read(new AbortController().signal),/Unverified/);
  const missing=currentCallSession(f.options,{run:async()=>{throw Object.assign(Error('tool rejected'),{stdout:JSON.stringify({status:'failed',error:'no_current_session'})});}});
  await assert.rejects(missing(new AbortController().signal),{code:'chat_session_not_started'});
+});
+
+test('paused call card stays reachable without starting voice services or exposing settings',async t=>{
+  const server=await startPausedCall({},{port:0});t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.port;
+  assert.deepEqual(await (await fetch(base+'/health')).json(),{ok:true,maintenance:true,available:false});
+  const page=await fetch(base+'/');assert.match(await page.text(),/通话暂时维护中/);
+  assert.equal((await fetch(base+'/voice/v1/settings')).status,404);
+  assert.equal((await fetch(base+'/',{method:'POST'})).status,404);
 });

@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm,mkdir,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {prepareRuntimeInput,sniffMedia} from '../src/media.mjs';
 import {createSpeechClient} from '../src/speech.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
+import {hash} from '../src/routing.mjs';
+import {mp4Fixture} from './mp4-helper.mjs';
+import {spawnSync} from 'node:child_process';
+import {prepareOutgoingFormat,wavDuration} from '../src/media-format.mjs';
 
 const wav=await readFile(new URL('./fixtures/media/audio.wav',import.meta.url));
 async function fixture(t){
@@ -99,4 +103,109 @@ test('completed input rejects a same-size change to a preserved attachment',asyn
  const receipt=JSON.parse(await readFile(join(f.root,'media/incoming',entries[0],'input.json')));
  await writeFile(receipt.files[0].path,Buffer.alloc(wav.length,42));
  await assert.rejects(prepareRuntimeInput(input,f.context,f.options,{}),/已接收附件发生变化/);
+});
+
+// Keep this group's fixture separate from the other media scenarios.
+{
+async function fixture(t){
+ const root=await mkdtemp(join(tmpdir(),'whalenest-inbound-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const options={dataDir:root,speech:{enabled:true,asrModel:'existing-asr'},clawchat:{route:{account:'dsh',conversation:'owner-chat'}}};
+ await mkdir(join(root,'companion/aurabot-v1'),{recursive:true});
+ await writeFile(join(root,'companion/aurabot-v1/instance.json'),JSON.stringify(options));
+ const context={bindingId:'dsh',chatId:'owner-chat',sessionId:'same-session',cacheMedia:async media=>join(root,media.name)};
+ for(const name of ['audio.wav','image.png','document.txt','video.mp4'])await writeFile(join(root,name),await readFile(new URL('./fixtures/media/'+name,import.meta.url)));
+ return {root,options,context};
+}
+test('an unavailable optional ASR does not block receipt or rebill a repeated audio turn',async t=>{
+ const f=await fixture(t);let calls=0;
+ const input={turnId:'asr-down',prompt:'身份前缀\n收到请回复',media:[{kind:'audio',name:'audio.wav'}]};
+ const speech={transcribe:async()=>{calls++;throw Error('HTTP 503');}};
+ const first=await prepareRuntimeInput(input,f.context,f.options,speech);
+ assert.ok(first.prompt.startsWith(input.prompt));assert.match(first.prompt,/未完成转写/);assert.deepEqual(first.media,[]);
+ const again=await prepareRuntimeInput(input,f.context,f.options,speech);assert.equal(again.prompt,first.prompt);assert.equal(calls,1);
+ const dirs=await readdir(join(f.root,'media/incoming'));
+ const receipt=JSON.parse(await readFile(join(f.root,'media/incoming',dirs[0],'input.json')));
+ assert.equal(receipt.state,'completed');assert.equal(receipt.files.length,1);
+ assert.equal(receipt.transcription[0].state,'uncertain');
+});
+test('an interrupted old transcription journal resumes attachment receipt without another ASR call',async t=>{
+ const f=await fixture(t),input={turnId:'interrupted',prompt:'语音',media:[{kind:'audio',name:'audio.wav'},{kind:'file',name:'document.txt',mime:'text/plain'}]};
+ const key=hash([f.context.bindingId,f.context.chatId,f.context.sessionId,input.turnId]);
+ const directory=join(f.root,'media/incoming',key);await mkdir(directory,{recursive:true});
+ await writeFile(join(directory,'input.json'),JSON.stringify({state:'transcribing',fingerprint:hash({text:input.prompt,media:input.media}),files:[{kind:'audio'}],images:[],transcripts:{}}));
+ let calls=0;const result=await prepareRuntimeInput(input,f.context,f.options,{transcribe:async()=>{calls++;throw Error('must not retry');}});
+ assert.equal(calls,0);assert.match(result.prompt,/未完成转写/);assert.match(result.prompt,/document.txt/);
+ const receipt=JSON.parse(await readFile(join(directory,'input.json')));assert.equal(receipt.state,'completed');assert.equal(receipt.files.length,2);
+});
+async function adapter(f,models){
+ let provider;
+ const base={activate:async ctx=>ctx.hostCapabilities.get('runtime-provider').register({create:()=>({listModels:async()=>structuredClone(models),start:async()=>({async *prompt(input){yield input;},close:async()=>{}})})})};
+ await extendRuntimeEntry(base).activate({hostCapabilities:{get:()=>({register:p=>{provider=p;}})}});
+ return provider.create({homePath:f.root},{});
+}
+test('the runtime advertises attachment receipt but keeps text-only models free of image input',async t=>{
+ const f=await fixture(t),models=[{id:'provider:text',selection:{provider:'provider',model:'text'},isDefault:true,inputModalities:['text'],turnSubmissionCapability:{prompt:{allowed:true,required:true},attachments:{allowedKinds:[],allowedMediaTypes:[]}}}];
+ const a=await adapter(f,models),catalog=await a.listModels();
+ assert.deepEqual(catalog[0].turnSubmissionCapability.attachments.allowedKinds,['image','audio','file','video']);assert.deepEqual(catalog[0].inputModalities,['text']);
+ const s=await a.start(f.context);
+ const input={turnId:'text-model-image',prompt:'帮我看看',model:models[0].selection,media:[{kind:'image',mime:'image/png',name:'image.png'}]};
+ const [result]=await Array.fromAsync(s.prompt(input));assert.deepEqual(result.media,[]);assert.match(result.prompt,/image.png/);assert.match(result.prompt,/当前模型.*图片/);
+ const [text]=await Array.fromAsync(s.prompt({turnId:'next-text',prompt:'继续聊天'}));assert.equal(text.prompt,'继续聊天');await s.close();
+});
+test('verified vision input remains enabled; an unknown model receives only cached attachment metadata',async t=>{
+ const f=await fixture(t),models=[{id:'provider:vision',selection:{provider:'provider',model:'vision'},isDefault:true,inputModalities:['text','image'],turnSubmissionCapability:{prompt:{allowed:true,required:true},attachments:{allowedKinds:['image'],allowedMediaTypes:['image/png'],maxCount:1,maxBytesEach:10000,maxBytesTotal:10000}}}];
+ const a=await adapter(f,models),s=await a.start(f.context),media=[{kind:'image',mime:'image/png',name:'image.png'}];
+ const [vision]=await Array.fromAsync(s.prompt({turnId:'vision',prompt:'看图',model:models[0].selection,media}));assert.equal(vision.media.length,1);
+ const [unknown]=await Array.fromAsync(s.prompt({turnId:'unknown',prompt:'看图',model:{provider:'provider',model:'missing'},media}));assert.deepEqual(unknown.media,[]);assert.match(unknown.prompt,/当前模型.*图片/);await s.close();
+});
+}
+
+test('MP4 track handlers distinguish audio-only mp42 recordings from video, independent of declared MIME',()=>{
+ assert.equal(sniffMedia(mp4Fixture(),'audio/mp4'),'audio/mp4');
+ assert.equal(sniffMedia(mp4Fixture({brand:'isom',extended:false}),'video/mp4'),'audio/mp4');
+ assert.equal(sniffMedia(mp4Fixture({handlers:['soun','vide']}),'audio/mp4'),'video/mp4');
+ assert.equal(sniffMedia(mp4Fixture({brand:'M4A ',handlers:['vide']}),'audio/mp4'),'video/mp4');
+});
+
+test('late moov audio survives the real input preparation boundary and replays without a second ASR',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-mp4-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ const bytes=mp4Fixture(),source=join(dataDir,'voice.m4a');await writeFile(source,bytes);let calls=0;
+ const options={dataDir,speech:{enabled:true,asrModel:'configured'}},context={bindingId:'dsh',chatId:'owner',sessionId:'original',cacheMedia:async()=>source};
+ const input={turnId:'native-mp42',prompt:'运维自测',media:[{kind:'audio',mime:'audio/mp4',size:bytes.length,name:'voice.m4a'}]};
+ const speech={transcribe:async(file,mime)=>{calls++;assert.equal(mime,'audio/mp4');assert.deepEqual(await readFile(file),bytes);return '收到真实音频';}};
+ const first=await prepareRuntimeInput(input,context,options,speech);assert.equal(calls,1);assert.match(first.prompt,/收到真实音频/);assert.deepEqual(first.media,[]);
+ assert.deepEqual(await prepareRuntimeInput(input,context,options,speech),first);assert.equal(calls,1);
+});
+
+test('video tracks declared as audio remain rejected before ASR even under an m4a name',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-mp4-video-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ const source=join(dataDir,'voice.m4a');await writeFile(source,mp4Fixture({handlers:['soun','vide']}));let calls=0;
+ await assert.rejects(prepareRuntimeInput({turnId:'mislabeled',media:[{kind:'audio',mime:'audio/mp4',name:'voice.m4a'}]},{bindingId:'dsh',chatId:'owner',sessionId:'original',cacheMedia:async()=>source},{dataDir,speech:{enabled:true,asrModel:'configured'}},{transcribe:async()=>{calls++;return 'must not transcribe video';}}),/附件内容与媒体类型不符/);
+ assert.equal(calls,0);
+});
+
+test('truncated or invalid boxes and handler text inside mdat cannot masquerade as an audio track',()=>{
+ const bytes=mp4Fixture();assert.equal(sniffMedia(bytes.subarray(0,8192),'audio/mp4'),'video/mp4');
+ const corrupt=Buffer.from(bytes);corrupt.writeUInt32BE(0xffffffff,24);assert.equal(sniffMedia(corrupt,'audio/mp4'),'video/mp4');
+ const noTrack=mp4Fixture({handlers:[]});noTrack.write('hdlrxxxxsoun',80);assert.equal(sniffMedia(noTrack,'audio/mp4'),'video/mp4');
+});
+
+test('media format preserves PNG/GIF/WAV content and obtains WAV duration from actual chunks',async()=>{
+ for(const [name,kind]of [['image.png','image'],['animation.gif','image'],['audio.wav','audio'],['document.txt','file']]){
+  const bytes=await readFile(new URL('./fixtures/media/'+name,import.meta.url));
+  const result=await prepareOutgoingFormat(bytes,{name,maxBytes:1024*1024});assert.equal(result.kind,kind);assert.equal(result.bytes,bytes);
+  if(kind==='audio')assert.ok(result.duration>0);
+ }
+});
+test('FLAC can be decoded for voice without resampling, artifacts on disk, or overwriting the original',async t=>{
+ const bytes=await readFile(new URL('./fixtures/media/audio.wav',import.meta.url));
+ const encoded=spawnSync('ffmpeg',['-nostdin','-loglevel','error','-i','pipe:0','-c:a','flac','-f','flac','pipe:1'],{input:bytes,maxBuffer:1024*1024});
+ if(encoded.error?.code==='ENOENT'){t.skip('ffmpeg is not installed; deployment preflight must verify it');return;}
+ assert.equal(encoded.status,0,encoded.stderr?.toString());const flac=encoded.stdout,original=Buffer.from(flac);
+ const result=await prepareOutgoingFormat(flac,{name:'song.flac',maxBytes:1024*1024});
+ assert.equal(result.kind,'audio');assert.equal(result.mime,'audio/wav');assert.equal(result.name,'song.wav');assert.equal(result.converted,true);
+ assert.equal(result.duration,wavDuration(bytes));assert.deepEqual(flac,original);
+ const preserved=await prepareOutgoingFormat(flac,{name:'song.flac',maxBytes:1024*1024,allowFileFallback:true});assert.equal(preserved.bytes,flac);
+ await assert.rejects(prepareOutgoingFormat(flac,{name:'song.flac',maxBytes:50}),/超过附件大小限制/);
+ await assert.rejects(prepareOutgoingFormat(flac,{name:'song.flac',maxBytes:1024*1024,ffmpeg:'/missing/ffmpeg'}),/ENOENT/);
 });

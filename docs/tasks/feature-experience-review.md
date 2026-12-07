@@ -2,7 +2,7 @@
 
 以下用例用于复查用户能完成的操作。已覆盖的实际场景见[验收状态](../STATUS.md)。
 
-QQ、B站、歌曲版本精修及跨平台行为按[平台专项体验范围](platform-feature-experience-audit.md)逐项核对；通话当前按STATUS中的独立会话范围验收。
+QQ、B站、歌曲版本精修及跨平台行为按[平台专项体验范围](platform-feature-experience-audit.md)逐项核对；实时通话按现行共享原私聊口径验收（见下方第 7 节与 [STATUS](../STATUS.md)）。
 
 ## 1 表情包
 

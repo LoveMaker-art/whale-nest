@@ -40,7 +40,7 @@
 | I10 | 安装/回退直接写官方runtime配置、override及lock代际/retainedVersions；[update-m2](../../scripts/update-m2.mjs) | G6官方install/replace/configure/select/agent add；既有配对迁移契约 | 重写安装与回退事务，不手写lock；首装和已有实例分别走受支持路线 | 首装/replace/升级/失败回退/重装无私有文件写入，新增数据保留 |
 | I11 | 解析官方integration state/release/receipt/schema；connector-cutover（历史文件已退役，原文保存在Git记录）、[official-updater](../../src/official-connector-update.mjs) | G7官方候选准备/状态/升级/回退 | 只消费受支持结果，不重建官方私有安装模型 | 安装路径变化不影响预检和组合恢复 |
 | I12 | 读host.json后在内存替换传给main的agent启动目标、动态import官方host私有路径；[serve-media](../../deploy/serve-media.mjs) | G7原版宿主与标准启动 | 撤入口覆盖；自己的SDK准备/租约动作归自身迁移或插件生命周期 | 实际进程是原版官方入口，无内存启动覆盖或宿主文件改写 |
-| I13 | 复制Core/Runtime/Skills和specialcmd分流shim；connector-extension（历史文件已退役，原文保存在Git记录）、[send-media脚本](../../scripts/send-media.mjs) | G1/G2/G6/G7稳定公开入口 | 删除自有Core、Skills配套和二进制分流；特定状态/owner/usage调用使用官方支持入口 | 发布包和活跃入口不再含旧补丁/shim；无旧命令兜底 |
+| I13 | 复制Core/Runtime/Skills和specialcmd分流shim；connector-extension、send-media脚本（历史文件均已退役，原文保存在Git记录） | G1/G2/G6/G7稳定公开入口 | 删除自有Core、Skills配套和二进制分流；特定状态/owner/usage调用使用官方支持入口 | 发布包和活跃入口不再含旧补丁/shim；无旧命令兜底 |
 | I14 | 原样官方factory/4个helpers、Bridge协议2、Exposure发布保留规则；[runtime-provider](../../src/runtime-provider.mjs)、[liveware-managed](../../src/liveware-managed.mjs) | G7声明SDK/factory/协议/资源生命周期兼容 | 保留合法原样依赖；解除与定制Core版本/安装布局的绑定 | 只升级官方连接器后原插件、原App/卡片URL继续工作 |
 
 I08 同时包括管理端口/请求头的使用：不能默认它永久稳定或默认它是私有。优先用官方 CLI/宿主授予的公开入口，或取得明确受支持契约。

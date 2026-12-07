@@ -2,7 +2,7 @@
 
 需求文档定义用户行为及验收条件，技术文档定义实现和数据归属，部署与启用事实统一见[STATUS](../STATUS.md)。两端共用陪伴核心，各通道通过适配入口处理平台差异。
 
-本目录中的实现步骤、接线顺序及回归条件描述现有功能契约，不自动成为新任务。后续只按[当前开发队列](../MIGRATION.md#首版收尾的开发安排)及对应已确认范围实施；已完成能力沿现有实现维护。
+本目录中的实现步骤、接线顺序及回归条件描述现有功能契约，不自动成为新任务。后续只按[当前开发队列](../MIGRATION.md)及对应已确认范围实施；已完成能力沿现有实现维护。
 
 ## 基础能力
 
@@ -19,7 +19,7 @@
 | 功能 | 需求 | 技术设计 |
 | --- | --- | --- |
 | 主动联系 | [规则与对话操作](../requirements/active-contact.md) | [原speakup及共同计时](active-contact.md) |
-| B站 | [账号、经历与操作](../requirements/bili.md) | [原读取主体与补充适配](bili.md) |
+| B站 | [账号、经历与操作](../requirements/bili.md) | [原读取主体与补充适配](bili.md)、[字幕语言内容适配](bili-subtitles.md) |
 | 私人日记 | [取材、归档与发布](../requirements/diary.md) | [原compose及共同档案](diary.md) |
 | 语音 | [识别、回复与音色](../requirements/voice.md) | [原voice与平台ASR/TTS](voice.md) |
 | 表情 | [收录、管理及发送](../requirements/stickers.md) | [原store与两端操作](stickers.md) |
@@ -27,17 +27,18 @@
 
 ## 平台扩展与专属能力
 
-[ClawChat 连接器与业务接口](clawchat-integration.md)说明鲸栖当前接线；对外的[无侵入集成通用契约](clawchat-connector-platform-handoff.md)规定完整替代所需语义，不要求平台照搬专属接口。内部[彻底解耦方案](clawchat-decoupling-plan.md)将全部已识别依赖逐项对应通用能力、鲸栖改造和退出验收，包含安装、回退、独立服务与启动。
+[ClawChat 连接器与业务接口](clawchat-integration.md)说明鲸栖现行接线边界；历史参考（已被 0.2.26/0.2.27 公开接口与 11-30 共享通话替代）：[无侵入集成通用契约](clawchat-connector-platform-handoff.md)与[彻底解耦方案](clawchat-decoupling-plan.md)。
 
 | 范围 | 入口 |
 | --- | --- |
 | 平台唱歌 | [需求](../requirements/singing.md)、[单一任务与作品设计](singing.md) |
 | QQ专属模块 | [上游固定能力](../AURABOT-CAPABILITIES.md)、[实现归属](../IMPLEMENTATION-INVENTORY.md)、[真实联调任务](../tasks/M4-qq-dual-platform.md) |
 | QQ接入与主人关联/解除 | [管理接线及M4验收](../tasks/M4-qq-dual-platform.md#接入范围与真实验收条件) |
-| 自有插件云端更新 | [已确认的聊天更新流程](../tasks/plugin-updates.md#已确认的云端聊天更新流程)、[发行与实例配置](../tasks/plugin-updates.md#发行与实例配置) |
+| 自有插件云端更新 | [已确认的聊天更新流程](../tasks/plugin-updates.md#已确认的云端聊天更新流程)、[发行与实例配置](../tasks/plugin-updates.md#发行与实例配置)、[最低版本更新协调](platform-minimum-update.md) |
 | Liveware实时通话 | [通话与原私聊接续](../tasks/realtime-call.md)、[架构边界](../ARCHITECTURE.md#clawchat-独有实时通话扩展) |
+| 实例内存优化 | [整机内存分析与已实施减负](instance-memory-optimization.md) |
 
-后续开发顺序、管理入口候选及是否纳入首版统一见[首版收尾安排](../MIGRATION.md#首版收尾的开发安排)，未确认候选不修改既有功能规格。
+后续开发顺序与待确认候选统一见[开发计划](../MIGRATION.md)，未确认候选不修改既有功能规格。
 
 ## 实施与验证
 

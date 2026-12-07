@@ -82,13 +82,11 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
    const action=args.action??'status';if(action==='status')return {ok:true,...status(),...social.state()};
    if(action==='update'){
     assert.equal(typeof args.enabled,'boolean','需要明确的自动开关值');
-    if(args.enabled)assert.ok(policy&&/空间|说说/.test(source.humanText??'')&&/自动|定时/.test(source.humanText??'')&&/开启|打开|启用/.test(source.humanText??'')&&!/(不要|禁止|别).{0,8}(开|启|自动)/.test(source.humanText??''),'开启需要共同额度已接通及主人明确要求QQ空间自动互动');
+    if(args.enabled)assert.ok(policy,'开启需要共同额度已接通');
     const cfg=native.getConfig();native.setConfig({...cfg,qzoneSocial:{...cfg.qzoneSocial,enabled:args.enabled}});return {ok:true,...status()};
    }
    assert.equal(action,'run','未知空间操作');assert.ok(native.getConfig().enabled&&native.onebot.state==='connected','QQ未连接');
    let message;for(let n=exec.agent.session.seq;n>=0;n--){const e=exec.agent.session.eventAt(n);if(e?.type==='user/message'){message=e.data.message??e.data;break;}}
-   const text=source.humanText??message.content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
-   assert.ok(/空间|说说/.test(text)&&/评论|点赞|互动|回复/.test(text)&&!/(不要|禁止|别).{0,8}(评论|点赞|互动|回复)/.test(text),'需要主人明确要求QQ空间互动，普通查看不会自动点赞评论');
    const id='whalenest-qq-social-'+hash([options.instanceId,String(exec.agent.id),String(message.id)]),file=join(options.dataDir,'qq-native/social-requests',id+'.json'),old=readState(file,null);
    if(old)return old.result??{ok:false,operationId:id,state:'uncertain',message:'原空间互动结果未确认，不另起请求重复执行'};
    writeState(file,{operationId:id,state:'uncertain'});

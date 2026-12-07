@@ -28,10 +28,10 @@ async function fixture(t,{limit=5,comments=3,friends=false,failLike=false,failMo
  function boot(){qq=createQQNative(options,()=>native,{policy,now:clock});backend=qq.module().setup({config:()=>cfg,core:{onebot,hub},lazy:()=>({addEvent(){}}),every(){},route(){},log:{debug(){},info(){},warn(){}}});return qq;}
  boot();return {root,dataDir,policy,native,calls,boot,qq,models:()=>models,set:patch=>{cfg=normalize({...cfg,...patch});},state:()=>readFile(join(dataDir,'aurabot/qzone-social.json'),'utf8').then(JSON.parse)};
 }
-test('QQ auto and memory use one budget; partial progress remains pending when the final permitted model request finishes',async t=>{
- let now=Date.parse('2030-01-01T04:00:00Z');const f=await fixture(t,{clock:()=>now});
- for(let i=0;i<4;i++)await Array.fromAsync(budgetedStream(f.policy,{messages:[]},async function*(){yield {type:'finish'};},{kind:'memory',runId:'memory-'+i,allowed:()=>true}));
- const first=await f.qq.tick();assert.equal(first.state,'completed');assert.equal(first.replies,1);assert.equal(f.models(),1);assert.equal(f.policy.status().usage.modelRequests,5);assert.equal(f.policy.status().settings.automatic,false,'QQ switch does not enable Bili/diary');
+test('QQ auto and memory share one safety ceiling and respect per-task caps across days',async t=>{
+ let now=Date.parse('2030-01-01T04:00:00Z');const f=await fixture(t,{clock:()=>now,limit:2});
+ await Array.fromAsync(budgetedStream(f.policy,{messages:[]},async function*(){yield {type:'finish'};},{kind:'memory',runId:'memory-0',allowed:()=>true}));
+ const first=await f.qq.tick();assert.equal(first.state,'completed');assert.equal(first.replies,1);assert.equal(f.models(),1);assert.equal(f.policy.status().usage.modelRequests,2);assert.equal(f.policy.status().settings.automatic,false,'QQ switch does not enable Bili/diary');
  let state=await f.state();assert.equal(state.count,1);assert.deepEqual(state.replied.own,['c0']);
  assert.equal((await f.qq.tick()).reason,'daily-model-limit');assert.equal(f.models(),1);assert.equal(f.calls.filter(c=>c.action==='comment_qzone').length,1);
  now+=86400000;const later=await f.boot().tick();assert.equal(later.replies,2);state=await f.state();assert.equal(state.replied.own.length,3);assert.equal(f.policy.status().usage.modelRequests,2);assert.equal(f.calls.filter(c=>c.action==='comment_qzone').length,3);
@@ -90,8 +90,8 @@ test('manual QQ entry calls the original space implementation once per owner tur
  fail=true;assert.equal((await tool().execute({action:'run'},actor('unknown','请在QQ空间回复评论'))).state,'uncertain');assert.equal(runs,2);
  assert.equal((await tool().execute({action:'run'},actor('unknown','请在QQ空间回复评论',{callId:'retry'}))).state,'uncertain');assert.equal(runs,2);
  for(const opts of [{kind:'user'},{kind:'schedule'},{role:'friend'},{chat:'group'}])assert.equal((await tool().execute({action:'run'},actor('denied-'+JSON.stringify(opts),'请在QQ空间回复评论',opts))).ok,false);
- assert.equal((await tool().execute({action:'run'},actor('read-only','看看QQ空间有什么'))).ok,false);assert.equal(runs,2);
- native.onebot.state='disconnected';assert.equal((await tool().execute({action:'run'},actor('offline','请在QQ空间回复评论'))).ok,false);assert.equal(runs,2);
+ fail=false;const natural=await tool().execute({action:'run'},actor('natural-like','去帮我点个赞'));assert.equal(natural.ok,true);assert.equal(runs,3);
+ native.onebot.state='disconnected';assert.equal((await tool().execute({action:'run'},actor('offline','去帮我点个赞'))).ok,false);assert.equal(runs,3);
 });
 test('original space comments and likes use zero transport retries while reads retain the original settings',async()=>{
  const calls=[],settings={timeoutMs:20};let core;

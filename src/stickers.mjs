@@ -20,29 +20,15 @@ export function createStickers(options,{getConfig,getNative,store:providedStore,
  function authorize(route,exec){
   assert.ok(route.kind==='private'&&options.owners.some(o=>senderKey(o)===senderKey(route)),'表情管理仅限已关联主人私聊');requireManualOwnerTurn(exec);
  }
- function intent(action,exec,route,sessionId){
-  const text=stickerTurn(exec,options,route,sessionId).text.replace(/```[\s\S]*?```/g,'').replace(/\{[^\n]*\}/g,'');
-  if(action==='add'){
-   assert.ok(!/(?:不要|不用|别|不需要|禁止)(?:再|自动)?(?:收录|收藏|收图|收为|存图|保存|添加|导入)/.test(text),'主人本轮未授权收录');
-   assert.ok(/收录|收[为进下].{0,12}(?:表情|图库)|(?:存|保存|收藏|添加|导入).{0,30}(?:这|那|图|表情)|(?:这|那|图|表情).{0,30}(?:收为|收进|收下|存下|保存|收藏)|做成表情/.test(text),'需要主人明确要求把图片收为表情，普通图片和模型自行调用不构成授权');
-  }
-  if(action==='send')assert.ok(!/(?:别|不要|不用|禁止).{0,8}(?:发|配).{0,8}(?:图|表情)/.test(text),'本轮要求不发图片');
-  if(action==='importQQ')assert.ok(/(?:导入|同步).{0,16}(?:QQ|qq|收藏)|(?:QQ|qq|收藏).{0,16}(?:导入|同步)/.test(text)&&!/(不要|别|禁止).{0,10}(导入|同步)/.test(text),'需要主人明确要求导入QQ收藏');
-  if(action==='delete')assert.ok(/删除|删掉|移除|删去/.test(text)&&!/(不要|别|禁止).{0,6}(?:删除|删掉|移除)/.test(text),'需要主人明确要求删除表情');
-  if(action==='update')assert.ok(/改名|命名|取名|重命名|标签|这张.{0,10}适合|以后.{0,20}用|只.{0,6}(?:手动|点名)|允许.{0,6}自动|可以.{0,6}自动/.test(text),'需要主人明确要求修改名字、标签或使用方式');
-  return text;
- }
  function metadata(args){
   assert.ok(args.name===undefined||typeof args.name==='string'&&args.name.trim()&&args.name.length<=12,'表情名字需为1–12字');
   assert.ok(args.automatic===undefined||typeof args.automatic==='boolean','自动使用需为布尔值');
   assert.ok(args.tags===undefined||Array.isArray(args.tags)&&args.tags.length<=5&&args.tags.every(t=>typeof t==='string'&&t.trim()&&t.length<=8),'标签最多5个，每个1–8字');
  }
- function tagsFor(args,item,text){
+ function tagsFor(args,item){
   if(args.tags===undefined&&args.automatic===undefined)return undefined;
   const tags=(args.tags??item?.tags??[]).map(tag=>tag.trim().replace(/^#/,'')).filter(Boolean);
-  const explicitManual=/(?:只|仅).{0,6}(?:手动|点名)|(?:别|不要|禁止|不许|不能|不用).{0,6}自动/.test(text);
-  if(args.automatic===true)assert.ok(!explicitManual&&/(?:允许|可以|能).{0,6}自动|取消.{0,6}只手动/.test(text),'需明确允许这张图自动发送');
-  const manual=args.automatic===false||explicitManual||args.tags?.includes(NEVER_RANDOM)||args.automatic!==true&&item?.tags?.includes(NEVER_RANDOM);
+  const manual=args.automatic===false||args.tags?.includes(NEVER_RANDOM)||args.automatic!==true&&item?.tags?.includes(NEVER_RANDOM);
   const clean=[...new Set(tags.filter(tag=>tag!==NEVER_RANDOM))];
   return manual?[NEVER_RANDOM,...clean].slice(0,5):clean;
  }
@@ -74,7 +60,7 @@ export function createStickers(options,{getConfig,getNative,store:providedStore,
    }
    return r.result??{ok:false,state:'uncertain',operationId:args.requestId,message:'发送结果不确定，保留原请求，禁止换编号重发'};
   }
-  const text=intent(operation,exec,route,sessionId);metadata(args);
+  metadata(args);
   if(operation==='update')assert.ok(args.name!==undefined||args.tags!==undefined||args.automatic!==undefined,'需要指定新名字、标签或使用方式');
   const id='whalenest-sticker-'+hash([options.instanceId,sessionId,nativeOperationId(exec)]),file=join(directory,id+'.json'),fingerprint=hash(args);
   const old=readState(file,null);if(old){assert.equal(old.scope,scope,'表情请求归属冲突');assert.equal(old.fingerprint,fingerprint,'表情请求内容冲突');return old.result??{ok:false,state:'uncertain',operationId:id,message:'原操作结果不确定，请核对，不能重复收录或发送'};}
@@ -83,7 +69,7 @@ export function createStickers(options,{getConfig,getNative,store:providedStore,
    let bytes,item;
    if(operation==='add')bytes=await stickerMaterial(options,route,sessionId,args,exec,getNative?.());else item=find(args);
    if(operation==='send')assert.ok(getConfig().stickers.enabled,'表情发送已关闭');
-   const tags=['add','update'].includes(operation)?tagsFor(args,item,text):undefined;
+   const tags=['add','update'].includes(operation)?tagsFor(args,item):undefined;
    const identity={scope,fingerprint,operationId:id,action:operation,...(item?{itemId:item.md5}:{})};
    writeState(file,{...identity,state:'uncertain'});
    let result;
@@ -127,7 +113,7 @@ export function createStickers(options,{getConfig,getNative,store:providedStore,
      if(t.name==='qq_send_sticker'&&(where.chat.kind!=='private'||where.chat.userId!==cfg.ownerQQ))return getNative().hub.sendSticker(where.chat.chatId,args.name,undefined,undefined,{requestId:'whalenest-sticker-'+hash([options.instanceId,String(where.sessionId),nativeOperationId(exec)])});
      return action(aliases[t.name](args),exec,route,String(where.sessionId));}});
    if(t.name==='qq_import_qq_stickers')return defineTool({name:t.name,description:t.description,properties:t.parameters.properties,required:t.parameters.required,
-    render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],execute(args,exec){const cfg=getConfig(),route={channel:'qq',account:cfg.botQQ,sender:where.chat.userId,kind:where.chat.kind,conversation:where.chat.userId};authorize(route,exec);intent('importQQ',exec);assert.ok(cfg.enabled&&!cfg.dryRun&&getNative().onebot.state==='connected','需要已登录QQ网关');return t.execute(args,exec);}});
+    render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],execute(args,exec){const cfg=getConfig(),route={channel:'qq',account:cfg.botQQ,sender:where.chat.userId,kind:where.chat.kind,conversation:where.chat.userId};authorize(route,exec);assert.ok(cfg.enabled&&!cfg.dryRun&&getNative().onebot.state==='connected','需要已登录QQ网关');return t.execute(args,exec);}});
    return t;
   }));}
  });}};}

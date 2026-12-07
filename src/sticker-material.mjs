@@ -36,7 +36,6 @@ export async function stickerMaterial(options,route,sessionId,args,exec,native){
  const turn=stickerTurn(exec,options,route,sessionId),source=args.filePath??args.source;
  if(args.painting){
   assert.ok(/^#?\d{1,2}$/.test(args.painting)||/^[^/\\]+\.(png|jpe?g|gif|webp)$/i.test(args.painting)&&turn.text.includes(args.painting),'请明确指定画作编号或完整文件名，不能猜测另一会话的最新画作');
-  assert.ok(/画|作品|#\d/.test(turn.text),'本轮没有明确收录画作的要求');
   const painting=resolvePainting(route.channel==='qq'?'private:'+route.sender:'clawchat:'+sessionId,args.painting);assert.ok(painting,'当前会话找不到这幅画，请提供图片或完整文件名');
   return localBytes(painting.path,[join(options.dataDir,'aurabot/imagegen')]);
  }

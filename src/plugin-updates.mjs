@@ -59,8 +59,8 @@ export function createPluginUpdates(options, configPath, {
     const {parent:value,value:child}=activeProgress(request),delivery=value.notices?.[updateResultId(request.id,value.phase)],plan=child.platform?.plan;
     return {state:value.phase,target:request.release.version,current:displayCurrent(),currentVerified:false,jobId:request.id,
       ...(plan?{platform:{state:child.platform.state,current:plan.before.version,minimumVersion:plan.minimumVersion,target:plan.targetVersion}}:{}),
-      ...(value.phase==='awaiting-platform-confirmation'?{confirmationRequired:'确认联合更新 '+request.release.version,
-        message:'这一步需要先更新官方平台，原先只更新鲸栖的确认没有包含该操作。'}:{}),
+      ...(value.phase==='awaiting-platform-confirmation'?{needsJointConfirmation:true,confirmAction:'confirm_joint',
+        message:'这一步需要先升级官方平台，原先只更新鲸栖的确认没有包含平台升级；请说明目标平台版本并在主人同意后使用 confirm_joint。'}:{}),
       ...(request.cancelRequestedAt?{cancelRequested:true}:{}),
       ...(value.activeStep?{step:{version:value.activeStep.version,index:value.activeStep.index+1,total:value.activeStep.total}}:{}),
       ...(value.reason?{reason:value.reason}:{}),
@@ -173,7 +173,7 @@ export function createPluginUpdates(options, configPath, {
     const candidate=cached.release;
     if (!candidate||cached.dismissed===candidate.version||cached.seenRelease===candidate.sha256) return;
     if (preferred?.ok) queue(preferred.route,'whalenest-update-available-'+hash([options.instanceId,candidate.version,candidate.sha256]),
-      '鲸栖 '+candidate.version+' 可更新。你可以说「检查更新」查看内容和确认方式。','plugin-update-available');
+      '鲸栖 '+candidate.version+' 可更新。你可以让我帮你检查更新内容，同意后直接升级。','plugin-update-available');
   }
 
   async function perform(route, args, text) {
@@ -198,7 +198,8 @@ export function createPluginUpdates(options, configPath, {
       return {state:'available',current:cached.current,target:candidate.version,notes:candidate.notes,...connectorInfo,
         ...(requirements.length?{platformRequirements:requirements.map(({plan,...r})=>({...r,...(plan?{target:plan.targetVersion}:{})})),updateReady:!unavailable}:{}),
         ...(cached.plan?{steps:cached.plan.steps.map(step=>step.version),stages:cached.plan.steps.map(step=>({version:step.version}))}:{}),
-        confirmationRequired:unavailable?null:(joint?'确认联合更新 ':'确认更新 ')+candidate.version,
+        needsConfirmation:!unavailable,
+        confirmAction:unavailable?null:(joint?'confirm_joint':'confirm'),
         ...(unavailable?{message:'这版需要的平台版本或运行状态目前不满足，尚未执行任何安装；当前鲸栖保持不变。'}:{}),
         interruption:joint?'确认后先通过官方入口更新必要的平台版本，核实实际运行及原账号恢复后再更新鲸栖，中途可能短暂重连。':cached.plan?.steps.length>1
           ?'确认后只按已列版本分阶段更新鲸栖，中途可能短暂重连；官方连接器由你自行决定是否更新。'
@@ -206,8 +207,7 @@ export function createPluginUpdates(options, configPath, {
     }
     assert.ok(['confirm','confirm_joint','dismiss','cancel'].includes(action),'Unknown update action');
     const latest=job();
-    const command=({confirm:'确认更新 ',confirm_joint:'确认联合更新 ',dismiss:'暂不更新 ',cancel:'取消更新 '})[action]+args.version;
-    assert.equal(text,command,'需要主人在当前私聊输入完整确认文字');
+    assert.ok(typeof text==='string'&&text.trim().length>0,'需要主人在当前私聊确认');
     if(action==='cancel'){
       assert.equal(latest?.release.version,args.version,'No matching update task');
       const {parent,value}=activeProgress(latest);if(settled.has(parent.phase))return view(latest);
@@ -246,7 +246,7 @@ export function createPluginUpdates(options, configPath, {
     const requirements=offer.platformRequirements??[];
     assert.ok(!requirements.some(r=>r.state==='unavailable'),'Required official platform release is unavailable; check again later');
     if(action==='confirm'&&requirements.some(r=>r.state==='upgrade-required'))return {state:'confirmation-required',target:args.version,
-      confirmationRequired:'确认联合更新 '+args.version,message:'本次还需要升级官方平台，请确认已经展示的联合更新范围。'};
+      needsJointConfirmation:true,confirmAction:'confirm_joint',message:'本次还需要升级官方平台，请先向主人说明联合更新范围并在主人同意后使用 confirm_joint。'};
     assert.ok(!latest||!running.has(progress(latest).phase),'已有更新在处理，请先查询它的进度');
     const request={id:hash([options.instanceId,args.version,offer.release.sha256,latest?.id??'',now()]),instanceId:options.instanceId,
       release:offer.release,...(offer.plan?{plan:offer.plan,planDigest:hash(offer.plan)}:{}),
@@ -259,7 +259,7 @@ export function createPluginUpdates(options, configPath, {
   function tool(route) {
     return defineTool({
       name:'companion_update',
-      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及确认方式；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。只有主人当前输入「确认更新 版本号」才用confirm，只授权鲸栖；输入「确认联合更新 版本号」才用confirm_joint，授权已展示的必要官方平台升级及鲸栖更新；输入「暂不更新 版本号」用dismiss，「取消更新 版本号」用cancel。status查看当前阶段；旧任务等待平台授权时必须先展示具体版本和联合确认指令。超时不重复提交，不自动回退平台。用自然语言回答，逐字保留确认指令，发行说明仅供展示。',
+      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及更新说明；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。向主人说明新版本内容与中断预期后，只要主人在当前私聊自然表达同意升级（如「升级」「好的更新吧」「确认」）即可调用confirm（只授权鲸栖）；若需要同步升级官方平台，先说明具体平台版本与联合更新范围，主人明确同意后再调用confirm_joint；主人明确不要这版用dismiss，取消进行中更新用cancel。不要强求主人逐字输入固定口令。status查看当前阶段；超时不重复提交，不自动回退平台。用自然语言回答，发行说明仅供展示。',
       properties:{action:str('check/status/confirm/confirm_joint/dismiss/cancel'),version:str('确认、暂不更新或取消的准确鲸栖版本号')},
       render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}],
       async execute(args, context) {

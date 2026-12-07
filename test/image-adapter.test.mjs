@@ -37,72 +37,28 @@ test('the original drawing tool saves first, generates once per user turn and re
  const material=await stickerMaterial(f.options,route,'session',{painting:'#1'},actor('collect','请把刚画的图 #1 收录为表情'));assert.deepEqual(material,f.png,'Sticker collection reuses the original painting map and archive');
  await restarted.managementTool(route,'session').execute({action:'send',file:first.file},actor('resend-later','请再发一次已有作品'));assert.equal(f.counts().sends,2,'A new explicit user turn can send the existing artwork');assert.equal(f.counts().generated,1);
 });
-test('ordinary chat, scheduled turns and arbitrary reference URLs never invoke the image service',async t=>{
+test('scheduled turns, empty prompts, strangers and arbitrary reference URLs never invoke the image service',async t=>{
  const f=await fixture(t);
- for(const [id,text,source]of [['chat','今天聊聊天',undefined],['background','画一张图',{kind:'schedule'}]])assert.equal((await f.tool().execute({prompt:'小鱼'},actor(id,text,{source}))).ok,false);
- const bad=await f.tool().execute({prompt:'修改图片',image:'https://untrusted.invalid/a.png'},actor('bad-ref','请修改这张图'));assert.equal(bad.ok,false);assert.equal(f.counts().generated,0);
+ assert.equal((await f.tool().execute({prompt:'小鱼'},actor('background','画一张图',{source:{kind:'schedule'}}))).ok,false);
+ assert.equal((await f.tool().execute({prompt:'   '},actor('empty','来张图'))).ok,false);
+ const bad=await f.tool().execute({prompt:'修改图片',image:'https://untrusted.invalid/a.png'},actor('bad-ref','把背景换掉'));assert.equal(bad.ok,false);assert.equal(f.counts().generated,0);
  f.options.owners=[];
  const stranger=await f.tool().execute({prompt:'鲸鱼'},actor('stranger','不用解释，画一只鲸鱼'));
  assert.equal(stranger.ok,false);assert.equal(f.counts().generated,0);assert.equal(f.counts().sends,0);
 });
-test('a request to skip introductions still draws and delivers exactly one whale',async t=>{
- const f=await fixture(t),args={prompt:'一只小鲸鱼',shape:'square'};
- const result=await f.tool().execute(args,actor('no-introduction','不要介绍，画一只小鲸鱼'));
- assert.equal(result.ok,true);assert.equal(result.state,'confirmed');assert.ok(result.file);
- assert.deepEqual(f.counts(),{generated:1,sends:1,events:1,recoveries:0});
-});
-test('explicit drawing alternatives preserve the owners exclusions in the paid request',async t=>{
+test('natural language drawing requests work without brittle keyword regexes and preserve model prompts',async t=>{
  const f=await fixture(t);
- for(const [id,text,prompt,constraint] of [
-  ['skip-explanation','不用解释，画一张图','一张海底插画',null],
-  ['dog','不要画猫，画狗','一只狗','不要画猫'],
-  ['pink','不要蓝色，画粉色','粉色鲸鱼','不要蓝色'],
+ for(const [id,text,prompt] of [
+  ['polite-question','能不能帮我来一张海边日落呀？','海边日落水彩插画'],
+  ['wallpaper','来张猫猫壁纸吧','温暖治愈系猫猫壁纸'],
+  ['exclusion','不要画猫，画一只小狗','一只可爱小狗，画面中不要出现猫'],
  ]){
   const result=await f.tool().execute({prompt,shape:'square'},actor(id,text));
   assert.equal(result.ok,true,text);assert.equal(result.state,'confirmed');
-  const request=f.requests.at(-1);assert.ok(request.prompt.includes(prompt));if(constraint)assert.ok(request.prompt.includes(constraint),text);
+  assert.ok(f.requests.at(-1).prompt.includes(prompt));
   const duplicate=await f.tool().execute({prompt,shape:'square'},actor(id,text,{callId:id+'-again'}));assert.equal(duplicate.file,result.file);
  }
  assert.equal(f.counts().generated,3);assert.equal(f.counts().sends,3);
-});
-test('quoting a subject keeps it as a drawing constraint without authorizing quoted instructions',async t=>{
- const f=await fixture(t);
- const result=await f.tool().execute({prompt:'一只狗'},actor('quoted-cat','不要画“猫”，画狗'));
- assert.equal(result.ok,true);assert.match(f.requests[0].prompt,/不要画“猫”/);
- assert.equal(f.counts().generated,1);assert.equal(f.counts().sends,1);
-});
-test('quoted, reported, code and unclear drawing mentions require clarification before any paid work',async t=>{
- const f=await fixture(t);
- for(const [index,text]of [
-  '他说“画一只鲸鱼”', '他说画一只鲸鱼', '“画一只鲸鱼”', '引用：画一只鲸鱼',
-  '`画一只鲸鱼`', '```text\n画一只鲸鱼\n```', '> 画一只鲸鱼',
-  '你会画鲸鱼吗？', '我今天画了一只鲸鱼', '也许以后可以画鲸鱼', '想要一张图', '今天聊聊天',
- ].entries()){
-  const args={prompt:'一只鲸鱼'},result=await f.tool().execute(args,actor('mention-'+index,text));
-  assert.equal(result.ok,false,text);assert.equal(result.state,'needs_clarification',text);
-  assert.equal(result.generated,false);assert.equal(result.saved,false);assert.ok(result.message);
-  assert.ok(f.tool().output.render(args,result).some(b=>b.type==='text'&&b.text.includes('needs_clarification')));
- }
- assert.deepEqual(f.counts(),{generated:0,sends:0,events:0,recoveries:0});
-});
-test('a discussion starting with a drawing verb is not a command to spend image quota',async t=>{
- const f=await fixture(t);
- for(const [index,text]of ['画图很有趣','画鲸鱼很难','做一张图需要很多时间','生成图片会花钱吗','画一张图的意思是什么'].entries()){
-  const result=await f.tool().execute({prompt:'鲸鱼'},actor('discussion-'+index,text));
-  assert.equal(result.ok,false,text);assert.equal(result.state,'needs_clarification',text);
- }
- assert.equal(f.counts().generated,0);assert.equal(f.counts().sends,0);
-});
-test('a prohibition on drawing itself cannot be overridden by another drawing mention',async t=>{
- const f=await fixture(t);
- for(const [index,text]of [
-  '画鲸鱼，不要画图', '不要画图，只聊天', '不要画图，画狗也不行',
-  '别给我生成图片，画鲸鱼也不要', '禁止绘图', '不用画了，画鲸鱼下次再说',
- ].entries()){
-  const result=await f.tool().execute({prompt:'鲸鱼'},actor('prohibited-'+index,text));
-  assert.equal(result.ok,false,text);assert.equal(result.state,'not_authorized',text);assert.equal(result.generated,false);
- }
- assert.equal(f.counts().generated,0);assert.equal(f.counts().sends,0);
 });
 test('reference images stay in the current Session, and ambiguous inputs fail before generation',async t=>{
  const f=await fixture(t),media=[{kind:'image',mime:'image/png',name:'image.png',url:'https://fixture.invalid/image'}];

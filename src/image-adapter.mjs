@@ -26,25 +26,9 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
   else assert.ok(source.kind==='aurabot'&&(getNative().hub.turnSendersAllOwner(sessionId)||where.chat?.kind==='group'&&getNative().hub.turnDirectFromOwner?.(sessionId)),'需要主人当前明确请求，保留原QQ主人权限');
   return {route,sessionId,turn,signal:exec.signal};
  }
- function authorizeDrawing(call,args){
-  const clarify=()=>({result:{ok:false,generated:false,saved:false,state:'needs_clarification',message:'当前消息未明确授权现在生成或修改图片；请先按当前人格确认绘图意图，不调用付费生成。'}});
-  // Quoted instructions and code are data, never an authorization from this turn.
-  const text=call.turn.text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g,' ')
-   .replace(/`[^`\n]*(?:`|$)/g,' ')
-   .replace(/“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)/g,quoted=>/画|绘|生图|生成|改|做.*图/.test(quoted)?' ':quoted)
-   .replace(/^\s*>.*$/gm,' ').replace(/\{[^\n]*\}/g,' ');
-  const clauses=text.split(/[。.!！?？;；\n]/).filter(sentence=>!/(?:他说|她说|朋友说|转述|引用|代码|例句|这句话|这条指令)/.test(sentence))
-   .flatMap(sentence=>sentence.split(/[，,]/)).map(c=>c.trim().replace(/^运维自测[：:\s]*/,'')).filter(Boolean);
-  // A ban on the action vetoes the turn; bans on a subject or color remain constraints.
-  if(clauses.some(c=>/^(?:请)?(?:不要|不用|别|禁止|不想|不必|停止)(?:再|继续)?(?:(?:帮|给|替|为)我)?(?:画|绘制|绘图|绘画|生图|生成|改图)(?:$|[了啦吧啊\s]|(?:任何)?(?:图|图片|画|作品)(?:$|[了啦吧啊\s]))/.test(c)))
-   return {result:{ok:false,generated:false,saved:false,state:'not_authorized',message:'主人本轮禁止生成或修改图片，未调用图像后端；继续按当前人格回应。'}};
-  const direct=/^(?:(?:请|麻烦)(?:你)?\s*)?(?:(?:帮|给|替|为)我\s*)?(?:现在|直接|马上)?\s*(?:(?:画|绘制|重绘).+|生图|生成.{0,12}(?:图|壁纸|头像).*|做.{0,12}(?:图|壁纸|头像).*|(?:改|修改).{0,12}(?:图|画|作品|颜色|背景).*|把.{0,20}(?:图|画|作品).{0,12}改.+)$/;
-  const discussion=/(?:吗|么|是否|能否|会不会|要不要|也许|以后|如果|有空|下次|不行|不要|别画|是什么意思|怎么画|需要)|(?:很|真|挺|太)(?:难|有趣|好看|费时|可爱)(?:了)?$/;
-  if(!clauses.some(c=>direct.test(c)&&!discussion.test(c)))return clarify();
+ function validateDrawing(args){
   assert.ok(typeof args.prompt==='string'&&args.prompt.trim()&&args.prompt.length<=8000,'需要实际画面描述');
-  const exclusions=clauses.filter(c=>/^(不要|不用|别|禁止)/.test(c)&&!/(介绍|解释|废话)/.test(c));
-  const prompt=[args.prompt,...(exclusions.length?['主人本轮绘图要求（含排除条件）：'+clauses.join('，')]:[])].join('\n');
-  if(prompt.length>8000)return clarify();return {parameters:{...args,prompt}};
+  return {...args,prompt:args.prompt.trim()};
  }
  function checkedPainting(file){const path=paintingPath(file);assert.ok(path&&!lstatSync(path).isSymbolicLink()&&lstatSync(path).isFile(),'作品不存在或不是普通文件');return path;}
  const drawingId=call=>'whalenest-image-'+hash([options.instanceId,routeKey(call.route),call.sessionId,String(call.turn.message.id??call.turn.message.source.connectInputId)]);
@@ -94,7 +78,7 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
   referenceHub:call=>({referenceImage:(_chat,mode)=>reference(call,mode)}),saved,
   send:async(call,_bytes,path)=>{const result=await deliver(call.route,call.sessionId,basename(path),call.id,call.signal);call.record.delivery=result;writeState(recordFile(call.id),call.record);return result;},
   async execute(args,where,exec,run){
-   const call={...actor(where,exec),chat:where.chat,exec},authorization=authorizeDrawing(call,args);if(authorization.result)return authorization.result;const {parameters}=authorization;
+   const call={...actor(where,exec),chat:where.chat,exec},parameters=validateDrawing(args);
    const id=drawingId(call),file=recordFile(id),fingerprint=hash([args.prompt,args.shape??null,args.image??null]);
    const old=readState(file,null);if(old){assert.equal(old.scope,scope,'作品请求归属冲突');assert.equal(old.fingerprint,fingerprint,'同一主人回合只生成一张，请发新请求后再修改描述');return old.result??{ok:false,generated:!!old.file,saved:!!old.file,state:old.state,file:old.file,operationId:id,message:'原请求已存在，请查询或恢复已有结果，禁止另起付费请求重试'};}
    if(flights.has(id))return flights.get(id);
@@ -127,7 +111,7 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
    const turn=stickerTurn(exec,options,route,String(sessionId));return deliver(route,String(sessionId),args.file,'whalenest-painting-send-'+hash([options.instanceId,routeKey(route),String(sessionId),String(turn.message.id??turn.message.source.connectInputId),args.file]),exec.signal);
   }});}
  function module(){return {...originalModule,setup(api){return originalModule.setup({...api,imagePorts:ports,tool(factory){return api.tool(where=>{
-   const result=factory(where);return (Array.isArray(result)?result:[result]).filter(Boolean).map(t=>({...t,description:'主人明确要求画图或改图时使用平台图像模型，一次一张，产生实际图像用量。image只用当前会话last/quote或已保存作品文件名。先保存作品，再发回当前会话；状态未知不重新生成，用companion_paintings查询或恢复已有结果。保留原shape构图选择。',output:{...t.output,render(args,value){return [{type:'text',text:JSON.stringify({ok:value.ok,generated:value.generated,saved:value.saved,state:value.state,file:value.file,operationId:value.operationId,messageId:value.messageId,note:'state=confirmed表示平台已确认发送；能否把图片交给模型看是另一件事，不能据此补发'})},...t.output.render(args,value)];}}}));
+   const result=factory(where);return (Array.isArray(result)?result:[result]).filter(Boolean).map(t=>({...t,description:'仅在主人本轮明确想画图或改图时调用平台图像模型（支持各种自然说法如「来张海边日落」「把背景换成星空」；若主人只是闲聊、转述他人话语、询问功能或明确禁止画图则绝不调用）。主人要求排除的对象/元素请直接明确写进prompt。一次一张，产生实际图像用量；image只用当前会话last/quote或已保存作品文件名。先保存作品，再发回当前会话；状态未知不重新生成，用companion_paintings查询或恢复已有结果。保留原shape构图选择。',output:{...t.output,render(args,value){return [{type:'text',text:JSON.stringify({ok:value.ok,generated:value.generated,saved:value.saved,state:value.state,file:value.file,operationId:value.operationId,messageId:value.messageId,note:'state=confirmed表示平台已确认发送；能否把图片交给模型看是另一件事，不能据此补发'})},...t.output.render(args,value)];}}}));
   });}});}};}
  return {ports,module,managementTool,status,adaptTool:t=>({...t,name:'draw_image'}),client};
 }

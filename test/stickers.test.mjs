@@ -289,3 +289,15 @@ test('rich automatic decisions match the topic and direction before rotating for
  assert.equal(await simulate(6,'我今天很难过，白饭都吃不下','我陪你聊一会，白饭之后再说'),null);
  assert.equal(await simulate(7,'你又来蹭白饭啦','来聊点别的吧'),null);
 });
+test('natural owner phrasing works for sticker add/update/delete while scheduled and stranger calls stay blocked',async t=>{
+ const f=await fixture(t);await f.input('natural-pic');
+ const added=await f.tool.execute({action:'add',name:'斗图用',automatic:false},actor('natural-pic','把这张留着以后斗图'));
+ assert.equal(added.ok,true);assert.ok(added.item.tags.includes('不随机'));
+ const updated=await f.tool.execute({action:'update',id:added.item.md5,name:'大笑',automatic:true,tags:['开心']},actor('natural-rename','叫它大笑，开心的时候随便用'));
+ assert.equal(updated.ok,true);assert.equal(updated.item.name,'大笑');assert.ok(!updated.item.tags.includes('不随机'));
+ const deleted=await f.tool.execute({action:'delete',id:added.item.md5},actor('natural-del','这张不好看不要了'));
+ assert.equal(deleted.ok,true);assert.equal(f.store.library().items.length,0);
+ assert.equal((await f.tool.execute({action:'add'},actor('sched','把这张留着以后斗图',{source:{kind:'schedule'}}))).ok,false);
+ const stranger=createStickers(f.options,f.deps).tool({...route,sender:'stranger'},'session');
+ assert.equal((await stranger.execute({action:'add'},actor('stranger','把这张留着以后斗图'))).ok,false);
+});

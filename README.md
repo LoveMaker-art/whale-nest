@@ -2,9 +2,9 @@
 
 鲸栖是基于 DSH 的云端陪伴插件。通过 ClawChat 配对后，可以和「鲸鱼娘」聊天。按需关联 QQ 后，两边都能找到同一个伙伴。她也叫「大肥鱼」。
 
-**GitHub 正式版 [1.2.3](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.2.3)**（2026-12-03核对） · [版本说明](docs/releases/1.2.3.md) · [安装与接入](docs/DEVELOPMENT.md#首次开通)
+**GitHub 正式版 [1.3.0](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.3.0)**（2026-12-07 核对） · [版本说明](docs/releases/1.3.0.md) · [安装与接入](docs/DEVELOPMENT.md#首次开通)
 
-本地源码版本为1.2.4，含尚未部署或发行的[陪伴体验修复](specs/archive/2026-12-03-companion-experience-fixes/prd.md)。ClawNest镜像最近于12月2日确认1.2.4已发布，商品审核仍待定，本轮未复查；同版本号不代表包含本次修复。各实例最后核验版本、启用状态及待验边界见[当前状态](docs/STATUS.md#当前交付与待验)。
+本地源码版本与 GitHub 正式版均为 `1.3.0`，涵盖实时语音通话一二期升级、唱歌后端重构与前期陪伴体验修复。各实例最后核验版本、启用状态及待验边界见[当前状态](docs/STATUS.md#当前交付与待验)。
 
 ## 功能
 

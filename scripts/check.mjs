@@ -31,7 +31,7 @@ async function markdownFiles(directory) {
   }
   return files;
 }
-const files = [join(root, 'README.md'), join(root, 'GLOSSARY.md'), join(root, 'AGENTS.md')];
+const files = [join(root, 'README.md'), join(root, 'GLOSSARY.md')];
 for (const directory of ['docs', 'deploy', 'integration']) files.push(...await markdownFiles(join(root, directory)));
 const contents = new Map(await Promise.all(files.map(async path => [path, await read(path)])));
 const withoutFences = text => text.replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, '');

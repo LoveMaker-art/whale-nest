@@ -1,6 +1,6 @@
 # 陪伴体验修复连续记录
 
-对应[规格](../../specs/archive/2026-12-03-companion-experience-fixes/prd.md)、[实施计划](../../specs/archive/2026-12-03-companion-experience-fixes/plan.md)和[验收合同](../../specs/archive/2026-12-03-companion-experience-fixes/validation.md)。本记录沿六阶段接续；Stage 1–5保留原检查点，本次仅实施Stage 6文档、综合源码验收及交付边界。
+对应本地归档规格、实施计划和验收合同（`specs/archive/2026-12-03-companion-experience-fixes/`）。本记录沿六阶段接续；Stage 1–5保留原检查点，本次仅实施Stage 6文档、综合源码验收及交付边界。
 
 ## Stage 1：通话正文投影（2026-12-03）
 

@@ -64,3 +64,94 @@ test('default source checks cannot build a distribution; packaging and upstream 
  assert.notEqual(invoke(['--distribution','test/source.test.mjs']).status,0);
  assert.notEqual(invoke(['--distribution','--upstream']).status,0);
 });
+
+function invokeRunner(root,args=[],extraEnv={}){
+ const env={...process.env,...extraEnv};delete env.NODE_TEST_CONTEXT;
+ return spawnSync(process.execPath,['scripts/test.mjs',...args],{cwd:root,env,encoding:'utf8',timeout:15000});
+}
+
+test('Python dependency discovery follows selected file contents rather than filenames and excludes upstream',t=>{
+ const root=runnerFixture(t),file=join(root,'test/renamed-domain.test.mjs');
+ const env={WHALENEST_TEST_PYTHON:join(root,'missing-python')};
+ const unit="import test from 'node:test'; test('plain Node fixture',()=>{});";
+ for(const marker of ['WHALENEST_TEST_PYTHON','startPlatformVoiceLiveware','clawnest_voice']){
+  writeFileSync(file,unit+"\nconst dependency="+JSON.stringify(marker)+";\n");
+  const result=invokeRunner(root,['test/renamed-domain.test.mjs'],env);
+  assert.notEqual(result.status,0);assert.match(result.stderr,/require Python 3\.11 or newer with sqlite3/);
+ }
+ writeFileSync(join(root,'test/plain.test.mjs'),unit);
+ assert.equal(invokeRunner(root,['test/plain.test.mjs'],env).status,0,'Unselected Python dependencies do not affect a pure Node suite');
+ mkdirSync(join(root,'vendor/aurabot/test'));
+ writeFileSync(join(root,'vendor/aurabot/test/plain.test.js'),unit+"\nconst dependency='clawnest_voice';\n");
+ assert.equal(invokeRunner(root,['--upstream'],env).status,0,'The upstream suite retains its own runtime contract');
+});
+
+test('a discovered Python interpreter is injected and recorded for a newly named domain suite',t=>{
+ const root=runnerFixture(t);
+ writeFileSync(join(root,'test/renamed-domain.test.mjs'),[
+  "import test from 'node:test'; import assert from 'node:assert/strict';",
+  "test('runtime injection',()=>assert.ok(process.env.WHALENEST_TEST_PYTHON));",
+ ].join('\n'));
+ const result=invokeRunner(root);
+ assert.equal(result.status,0,result.stderr);
+ const report=JSON.parse(readFileSync(join(root,'.whale-nest/verification/core-latest.json')));
+ assert.ok(report.python.executable);assert.match(report.python.version,/^3\.(?:1[1-9]|[2-9]\d)\./);
+});
+
+test('focused cases and options are rejected before execution with exact file and line diagnostics',t=>{
+ const root=runnerFixture(t),file=join(root,'test/focused.test.mjs');
+ const focusedCall=kind=>kind+'.'+'only';
+ const focused=[
+  focusedCall('test')+"('focused',()=>{});",
+  focusedCall('it')+"('focused',()=>{});",
+  focusedCall('describe')+"('focused',()=>{});",
+  "test /* comment */ . /* comment */ only ('focused',()=>{});",
+  "test('focused',{only /* comment */ : true},()=>{});",
+  "const active = `${"+focusedCall('test')+"('focused',()=>{})}`;",
+ ];
+ for(const code of focused){
+  writeFileSync(file,"import test, {it,describe} from 'node:test';\n\n"+code+'\n');
+  const result=invokeRunner(root,['test/focused.test.mjs']);
+  assert.notEqual(result.status,0);assert.match(result.stderr,/Focused test is forbidden: test\/focused\.test\.mjs:3\b/);
+  assert.throws(()=>readFileSync(join(root,'.whale-nest/verification/core-latest.json')),/ENOENT/);
+ }
+ writeFileSync(join(root,'test/distribution.test.mjs'),"import test from 'node:test';\n"+focusedCall('test')+"('package fixture',()=>{});\n");
+ const packaged=invokeRunner(root,['--distribution']);assert.notEqual(packaged.status,0);assert.match(packaged.stderr,/Focused test is forbidden/);
+});
+
+test('focus checks ignore comments, strings, templates and regex fixtures without altering test execution',t=>{
+ const root=runnerFixture(t);
+ const focusedCall=kind=>kind+'.'+'only';
+ writeFileSync(join(root,'test/literals.test.mjs'),[
+  "import test from 'node:test'; import {writeFileSync} from 'node:fs';",
+  "// "+focusedCall('test')+"('comment',()=>{});",
+  "/* "+focusedCall('describe')+"('comment',()=>{}); only: true */",
+  "const single='"+focusedCall('test')+"( only: true';",
+  'const double="'+focusedCall('it')+'( only: true";',
+  'const template=`'+focusedCall('describe')+'( ${"'+focusedCall('test')+'("} only: true`;',
+  "const pattern=/"+focusedCall('test')+"(only:true)/;",
+  "test('ordinary case',()=>writeFileSync('executed.txt','yes'));",
+ ].join('\n'));
+ const result=invokeRunner(root);
+ assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(join(root,'executed.txt'),'utf8'),'yes');
+});
+
+test('full source runs enforce the 90-file ceiling and micro-fragment threshold without blocking targeted or packaging checks',t=>{
+ const root=runnerFixture(t),file=n=>join(root,'test/domain-'+String(n).padStart(3,'0')+'.test.mjs');
+ const unit=["import test from 'node:test';","import assert from 'node:assert/strict';",'const rows=[',
+  ...Array.from({length:16},(_,n)=>' '+n+','),'];',"test('domain case',()=>assert.equal(rows.length,16));"].join('\n');
+ for(let n=0;n<90;n++)writeFileSync(file(n),unit);
+ const limit=invokeRunner(root);assert.equal(limit.status,0,limit.stderr);
+ writeFileSync(file(90),unit);
+ const excess=invokeRunner(root);assert.notEqual(excess.status,0);assert.match(excess.stderr,/file limit exceeded: 91 > 90/);
+ assert.equal(invokeRunner(root,['test/domain-000.test.mjs']).status,0,'Targeted checks remain available while domain consolidation is pending');
+ rmSync(file(90));
+ const micro=join(root,'test/micro.test.mjs');writeFileSync(micro,"import test from 'node:test';\ntest('fragment',()=>{});\n");
+ rmSync(file(89));
+ const fragment=invokeRunner(root);assert.notEqual(fragment.status,0);assert.match(fragment.stderr,/Test micro-fragment: test\/micro\.test\.mjs/);
+ assert.equal(invokeRunner(root,['test/micro.test.mjs']).status,0);
+ writeFileSync(micro,"import test from 'node:test';\ntest('one',()=>{});\ntest('two',()=>{});\n");
+ assert.equal(invokeRunner(root).status,0,'Multiple cases do not meet the micro-fragment definition');
+ writeFileSync(join(root,'test/distribution.test.mjs'),"import test from 'node:test';\ntest('package fixture',()=>{});\n");
+ assert.equal(invokeRunner(root,['--distribution']).status,0,'Source size guards do not impose packaging behavior');
+});

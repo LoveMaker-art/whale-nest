@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fixtureDirectory, boot, input, owners } from './host-helper.mjs';
-import { bridgeDirectory, bootBridge } from './bridge-helper.mjs';
+import {readFile,writeFile,rm,appendFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {fixtureDirectory,boot,input,owners} from './host-helper.mjs';
+import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';
+import {workspaceInstructionsSource} from '../src/workspace-instructions.mjs';
 
 const call = (name, args) => 'FOUNDATION_TOOL ' + JSON.stringify({ name, args });
 const trace = async directory => (await readFile(join(directory.root, 'trace.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -129,4 +130,55 @@ test('existing Core bridge admits memory exactly once and exposes the new owner 
   assert.ok(inspect.tools.includes('companion_persona'));
   assert.ok(inspect.tools.includes('companion_memory'));
   assert.equal((await bridge.control('outbox')).length, 0, 'Core still owns foreground reply delivery');
+});
+
+test('Whale DSH bridge preserves trusted ownership, QQ isolation and native catalogs without running a model',{timeout:45000},async t=>{
+ const dir=await bridgeDirectory();let bridge;
+ t.after(async()=>{await bridge?.close();await rm(dir.root,{recursive:true,force:true});});
+ bridge=await bootBridge(dir);
+ assert.equal(bridge.hello.protocol.major,2);
+ assert.equal(bridge.hello.home,dir.options.home);
+ assert.equal(bridge.hello.capabilities.durableReceipt,true);
+ await assert.rejects(bridge.request('resume',{sessionId:'foreign-cold-session'}),/Cold activation has no verified route/);
+ await assert.rejects(bridge.request('create',{sessionId:'qq-preset-attempt',cwd:dir.root,
+  whalenestChatId:'dm-alice',agentPreset:'aurabot-private',model:dir.options.model}),/QQ Agent Presets are reserved/);
+ const presets=await bridge.request('presets');
+ assert.ok(presets.presets.every(preset=>!preset.id.startsWith('aurabot-')));
+ const permission=await bridge.request('permissionPresets');
+ assert.ok(permission.presets.some(preset=>preset.id==='workspace-write'));
+ const sessionId='whale-owned-native';
+ await bridge.request('create',{sessionId,cwd:dir.root,whalenestChatId:'dm-alice',model:dir.options.model});
+ const status=await bridge.request('companionStatus',{sessionId});
+ assert.equal(status.nativeQQHost,true);
+ assert.equal(status.tools.filter(name=>name==='companion_settings').length,1);
+ assert.ok(Array.isArray(await bridge.request('commands',{sessionId})));
+ assert.ok(Array.isArray(await bridge.request('skills',{sessionId,cwd:dir.root})));
+ await assert.rejects(bridge.request('prompt',{sessionId,inputId:'whalenest-call-11111111-1111-1111-1111-111111111111',
+  text:'运维自测：禁止伪造实时通话来源',whalenestSource:'realtime-call'}),/Unverified voice input/);
+ await assert.rejects(bridge.request('constructor'),/Unsupported Bridge method/);
+ const history=await bridge.request('history',{sessionId});
+ assert.equal(history.events.filter(event=>event.type==='user/message').length,0);
+ await assert.rejects(bridge.request('resume',{sessionId,whalenestChatId:'other-private-chat'}),/Unverified ClawChat conversation/);
+ assert.equal((await bridge.request('companionStatus',{sessionId})).sessionId,sessionId);
+});
+
+test('native DSH loads the managed AGENTS.md once, retains user notes on restart and keeps the selected persona unchanged', {timeout:60000},async t=>{
+  const f=await fixtureDirectory();let host;
+  t.after(async()=>{await host?.close();await rm(f.root,{recursive:true,force:true});});
+  const path=join(f.options.cwd,'AGENTS.md');await writeFile(path,'NATIVE_USER_RULE_BEFORE\n');
+  host=await boot(f);
+  assert.equal((await host.request('status')).workspaceInstructions.state,'managed');
+  await host.request('receive',{input:input('managed-agents-first','hello')});
+  const traces=async()=>(await readFile(join(f.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  const first=(await traces()).at(-1),text=JSON.stringify({system:first.system,messages:first.messages});
+  const overview=JSON.stringify(workspaceInstructionsSource().template.trimEnd()).slice(1,-1);
+  assert.ok(text.includes(overview));assert.match(text,/NATIVE_USER_RULE_BEFORE/);
+  assert.equal(text.split(overview).length-1,1,'the managed overview enters through native file loading only');
+  assert.ok(first.messages.some(m=>m.source?.kind==='agent-instructions'),'actual native instruction projection is present');
+  const personaPath=join(f.options.dataDir,'aurabot/personas/dafeiyu-original.md'),persona=await readFile(personaPath,'utf8');
+  await host.close();host=null;await appendFile(path,'\nNATIVE_USER_RULE_AFTER\n');
+  host=await boot(f);await host.request('receive',{input:input('managed-agents-restart','hello again')});
+  const last=(await traces()).at(-1),next=JSON.stringify({system:last.system,messages:last.messages});
+  assert.match(next,/NATIVE_USER_RULE_AFTER/);assert.ok(next.includes(overview));
+  assert.equal(await readFile(personaPath,'utf8'),persona);
 });

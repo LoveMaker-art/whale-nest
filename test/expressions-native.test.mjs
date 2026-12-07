@@ -1,7 +1,17 @@
-import test from 'node:test';import assert from 'node:assert/strict';
-import {writeFile,readFile,copyFile,rm,mkdir} from 'node:fs/promises';import {join,resolve} from 'node:path';import {pathToFileURL} from 'node:url';import {createServer} from 'node:http';
-import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';import {buildRuntimeBase} from '../scripts/build-runtime-base.mjs';
-import {extendRuntimeEntry} from '../src/runtime-extension.mjs';import {enablePlatformSpeech} from '../src/runtime-upgrade.mjs';import {parseWav} from '../vendor/aurabot/src/voice/wav.js';import {readBridgeHistory} from '../src/bridge-history.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {writeFile,readFile,copyFile,rm,mkdir} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {createServer} from 'node:http';
+import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';
+import {buildRuntimeBase} from '../scripts/build-runtime-base.mjs';
+import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
+import {enablePlatformSpeech} from '../src/runtime-upgrade.mjs';
+import {parseWav} from '../vendor/aurabot/src/voice/wav.js';
+import {readBridgeHistory} from '../src/bridge-history.mjs';
+import {prepareRuntimeInput} from '../src/media.mjs';
+import {createSpeechClient,defaultPlatformVoice} from '../src/speech.mjs';
 
 test('native read-only queries can append one sticker after body acknowledgement; failed reads and writes cannot',{timeout:90000},async t=>{
  const dir=await bridgeDirectory();dir.biliFixture=true;dir.options.clawchat.delivery.mediaEnabled=true;
@@ -104,4 +114,26 @@ test('native reply exit sends mood-driven voice/sticker once, preserves text his
  stall=true;const inflight=prompt('cancel-automatic','运维自测，今天怎么样？');await bridge.wait(()=>tts===3);
  const cancelled=await Promise.race([session.cancel(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Automatic expression cancellation was blocked behind its own request')),5000))]);
  assert.equal(cancelled,true);const cancelledOutput=await inflight;assert.equal(cancelledOutput.findLast(a=>a.data?.outputKind==='final').text,'fixture complete');assert.equal((await sent()).length,5);
+});
+
+test('native ASR input triggers the native voice tool and one audio delivery, with receipt reuse after restart',{timeout:90000},async t=>{
+ const dir=await bridgeDirectory();let bridge,adapter,session;const calls={asr:0,tts:0},errors=[];const wav=await readFile(new URL('./fixtures/media/audio.wav',import.meta.url)),pcm=parseWav(wav).data;
+ const server=createServer(async(req,res)=>{try{let body='';for await(const p of req)body+=p.toString('utf8');assert.equal(req.headers.authorization,'Bearer native-key');if(req.url==='/v1/audio/transcriptions'){calls.asr++;assert.match(body,/fun-asr-flash/);assert.match(body,/name="language"\r\n\r\nzh/);res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({text:'SEND_VOICE_FIXTURE 请用语音回复。'}));}else{assert.equal(req.url,'/v1/audio/speech');calls.tts++;const j=JSON.parse(body);assert.equal(j.voice,defaultPlatformVoice);assert.equal(j.response_format,'pcm');res.writeHead(200,{'content-type':'audio/pcm'});res.end(pcm);}}catch(e){errors.push(e.message);res.writeHead(500);res.end();}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(async()=>{await session?.close();await adapter?.close();await bridge?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(dir.root,{recursive:true,force:true});});
+ const provider=join(dir.root,'provider.json');await writeFile(provider,JSON.stringify({models:{providers:{clawling:{apiKey:'native-key',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1'}}}}));
+ dir.options.speech=enablePlatformSpeech({provider:'clawling',providerConfigPath:provider});dir.options.clawchat.delivery.mediaEnabled=true;dir.options.expressions={enabled:true};await writeFile(dir.configPath,JSON.stringify(dir.options));
+ const instance=join(dir.options.home,'companion/aurabot-v1');await mkdir(instance,{recursive:true});await writeFile(join(instance,'instance.json'),JSON.stringify(dir.options));await copyFile(resolve('test/fixtures/media/audio.wav'),join(dir.root,'audio.wav'));
+ const {createDeepSeekHarnessOfficialPluginEntry}=await import(pathToFileURL(await buildRuntimeBase(join(dir.root,'runtime'))));
+ bridge=await bootBridge(dir);let providerAdapter;const base=createDeepSeekHarnessOfficialPluginEntry({runtimeAdapter:{probeExecutable:()=>({path:process.execPath}),createBridge:async()=>bridge}});await extendRuntimeEntry(base).activate({installationConfiguration:{},hostCapabilities:{get:()=>({register:p=>{providerAdapter=p;}})}});adapter=providerAdapter.create({homePath:dir.options.home,profile:'whalenest'},{});
+ let runtimeId;const context={bindingId:'agent',chatId:'dm-alice',sessionId:'speech',onRuntimeThreadId:id=>{runtimeId=id;},cacheMedia:async()=>join(dir.root,'audio.wav')};session=await adapter.start(context);
+ const input={turnId:'voice-native-once',prompt:'运维自测，请根据语音回复。',workspace:{workingDirectory:dir.root},model:dir.options.model,media:[{kind:'audio',mime:'audio/wav',name:'audio.wav',url:'https://media.fixture/audio.wav'}]};
+ const activities=await Array.fromAsync(session.prompt(input));assert.deepEqual(calls,{asr:1,tts:1});assert.deepEqual(errors,[]);
+ assert.equal(activities.findLast(a=>a.kind==='assistant'&&a.data?.outputKind==='final').text,'','Confirmed manual voice must not add a text confirmation');
+ const history=await readBridgeHistory(bridge,runtimeId),result=history.events.findLast(e=>e.type==='tool/result').data.message;
+ assert.equal(JSON.parse(result.content.find(b=>b.type==='text').text).state,'confirmed','Native tool history must retain the structured receipt');
+ assert.ok(history.events.some(e=>e.type==='assistant/message'&&e.data.message.content.some(b=>b.text==='fixture complete')),'Suppressing a chat bubble must preserve the native model answer');
+ const sent=(await readFile(join(dir.root,'delivered.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(sent.length,1);assert.equal(sent[0].tool,'clawchat_send_voice');assert.ok(sent[0].input.duration_ms>0);assert.equal(parseWav(Buffer.from(sent[0].artifact,'base64')).rate,22050);
+ const status=await bridge.request('companionStatus',{sessionId:runtimeId});assert.equal(status.tools.filter(x=>x==='send_voice').length,1);
+ await session.close();session=null;await adapter.close();adapter=null;await bridge.close();bridge=await bootBridge(dir);
+ const prepared=await prepareRuntimeInput(input,context,dir.options,createSpeechClient(dir.options));await bridge.request('resume',{sessionId:runtimeId,whalenestChatId:'dm-alice'});await bridge.request('prompt',{sessionId:runtimeId,inputId:input.turnId,text:prepared.prompt});assert.deepEqual(calls,{asr:1,tts:1});assert.equal((await readFile(join(dir.root,'delivered.jsonl'),'utf8')).trim().split('\n').length,1);
 });

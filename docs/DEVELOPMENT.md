@@ -28,7 +28,7 @@
 ```sh
 npm run check
 npm run check:vendor
-node scripts/test.mjs test/media.test.mjs test/distribution-inputs.test.mjs test/runtime-upgrade.test.mjs
+node scripts/test.mjs test/media.test.mjs test/bootstrap-deployment.test.mjs test/runtime-upgrade.test.mjs
 npm run test:deployment
 ```
 
@@ -214,7 +214,7 @@ Core桥从原生已完成调度日志恢复投递意图及检查点，不重新�
 
 能力总览由[运行模板](../src/assets/capabilities.md)与其同目录摘要清单管理。首次准备、Runtime启动和受控更新会在实例实际工作目录的`AGENTS.md`维护鲸栖托管区块；手工说明放在区块外。预检发现托管区块被修改时保留原文件并停止受控切换，先核对该修改的归属。回退选择原安装包的模板；原包没有模板时仅移除仍匹配托管摘要的区块，保留其他内容。不要把本项目根目录给开发者使用的AGENTS.md复制给运行实例。
 
-模板采用普通Markdown，围绕鲸鱼娘自身能力分节，简短说明各自的使用入口，语气沿用当前人格；QQ接入、两端聊天与共用档案属于伙伴能力，保留在总览。ClawChat通用平台管理及更新操作沿用各自工具和Skill入口。修改模板时同步更新`src/assets/workspace-instructions.json`的SHA-256，运行`node scripts/test.mjs test/workspace-instructions.test.mjs test/workspace-instructions-native.test.mjs test/distribution-inputs.test.mjs`，验证摘要、实际原生加载和分发输入；获准打包后再执行`npm run test:distribution`验证实际随包内容。托管区块、冲突与恢复契约见[架构设计](ARCHITECTURE.md#插件托管的运行指令)；历史内容审阅原文保存在 Git 历史。
+模板采用普通Markdown，围绕鲸鱼娘自身能力分节，简短说明各自的使用入口，语气沿用当前人格；QQ接入、两端聊天与共用档案属于伙伴能力，保留在总览。ClawChat通用平台管理及更新操作沿用各自工具和Skill入口。修改模板时同步更新`src/assets/workspace-instructions.json`的SHA-256，运行`node scripts/test.mjs test/workspace-instructions.test.mjs test/foundation-native.test.mjs test/bootstrap-deployment.test.mjs`，验证摘要、实际原生加载和分发输入；获准打包后再执行`npm run test:distribution`验证实际随包内容。托管区块、冲突与恢复契约见[架构设计](ARCHITECTURE.md#插件托管的运行指令)；历史内容审阅原文保存在 Git 历史。
 
 官方首次问候读取实际工作目录的`clawchat/greeting.md`。鲸栖以[运行模板](../src/assets/greeting.md)加当前完整人格和已有称呼，在准备、官方Core启动前和人格变更时同步这一确切文件；根目录的`greeting.md`不是官方输入。[部署模板](../deploy/clawchat/greeting.md)与运行模板一致。默认鲸鱼娘称“主人”且只问候；精确识别当前／旧受管内容和heldCustom，保留真正自定义及头像门禁。同步保留既有`greeting-receipt.json`，不重发已完成问候，鲸栖也不再另发欢迎语。V5 回归及新克隆独立验收口径见[当前状态](STATUS.md#当前交付与待验)与[1.3.0 版本说明](releases/1.3.0.md)。
 

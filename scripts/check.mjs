@@ -47,12 +47,22 @@ function anchors(text) {
   return ids;
 }
 const errors = [];
+const publicDocLineLimits = new Map([['docs/STATUS.md', 250], ['docs/MIGRATION.md', 180]]);
 const navigationPath = join(root, 'docs', 'README.md');
 const version = JSON.parse(await read(join(root, 'package.json'))).version;
 const releasePath = join(root, 'docs', 'releases', `${version}.md`);
 const navigationReleases = new Set();
 let localLinks = 0, sourceLinks = 0, snapshotLinks = 0;
 for (const [path, full] of contents) {
+  const docPath = relative(root, path).replaceAll('\\', '/');
+  const lineLimit = publicDocLineLimits.get(docPath);
+  if (lineLimit !== undefined) {
+    const lines = full.split('\n').length - Number(full.endsWith('\n'));
+    if (lines > lineLimit) errors.push(`${docPath}: ${lines} 行，超过 ${lineLimit} 行上限；请将历史版本流水移至 docs/releases/<ver>.md，原始验收记录移至本机忽略目录 .whale-nest/verification/。`);
+  }
+  if (/^docs\/tasks\/.*(?:-\d{5}|-20\d{6})\.md$/.test(docPath)) {
+    errors.push(`${docPath}: docs/tasks/ 不接收带 5 位端口号或 8 位日期后缀的一次性流水；请改写入本机忽略目录 .whale-nest/verification/，公开文档仅保留稳定设计与待办。`);
+  }
   if (publicFiles.has(path)) {
     for (const [index, line] of full.split('\n').entries()) {
       const localPaths = [...new Set(line.match(/specs\/(?:active|archive)\/|product\/|CONTEXT\.md/g) ?? [])];
@@ -97,6 +107,7 @@ if (errors.length) {
 } else {
   console.log(`检查通过：${contents.size} 份 Markdown，${localLinks} 个仓库内链接与锚点；上游来源锁、Aurabot 许可及原始人格哈希一致。`);
   console.log(`公开文档无本机隔离路径引用，文档导航版本说明与 package.json (${version}) 一致。`);
+  console.log('公开活文档行数与 docs/tasks/ 一次性流水命名检查通过。');
   console.log(`另有 ${sourceLinks} 个外部链接；本检查不请求网络，也不执行 Agent 或部署脚本。`);
   console.log(`${snapshotLinks} 个可选本地源码快照引用保留为历史证据，不计入分发文件链接检查。`);
 }

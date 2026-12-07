@@ -533,7 +533,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         const fallback='嗨，我是'+name+'。你来啦，想先聊点什么？';
         return {fallback,render:()=>narrateFirstGreeting({kind:'first-binding',facts:'新伙伴已连接。你叫'+name+'。',fallback},{current})};
       },
-      completeBackgroundTurn:(ids,text,completed)=>policy.jobForInput(ids)?.kind==='contact'?policy.finish(ids,{text:discovery.contactText(text),completed}):companion?.finish(ids,{text,completed}),
+      completeBackgroundTurn:(ids,text,completed)=>{const job=policy.jobForInput(ids);return job?.kind==='contact'?policy.finish(ids,{text:discovery.contactText(text,{excludeJobId:job.id}),completed}):companion?.finish(ids,{text,completed});},
       backgroundDelivery:(intent,settings={})=>{
         if(intent.source==='plugin-update-available'&&!settings.confirmed&&intent.route.channel!==policy.status().settings.proactivePlatform)return 'suppressed';
         if(intent.noticeDeadline&&!settings.confirmed&&(ports.now??Date.now)()>=intent.noticeDeadline)return 'suppressed';
@@ -621,7 +621,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           let finalText = text;
           let callInvite;
           if (job?.kind === 'contact') {
-            const deduped = discovery.contactText(text);
+            const deduped = discovery.contactText(text,{excludeJobId:job.id});
             const parsed = parseCallInviteReply(text);
             if (deduped === '[沉默]') {
               finalText = '[沉默]';

@@ -72,3 +72,11 @@ test('the actual automatic browse path uses the adaptive planner rather than gro
  assert.equal((await bili.run()).ok,true);assert.ok(!prompts[0].includes('白米饭'));
  assert.deepEqual(queries,['吉他演奏']);assert.equal(reads[0].query,'吉他演奏');
 });
+test('contactText excludes the current awaiting-delivery job from self-dedup while still blocking repeats from another job',t=>{
+ const f=fixture(t);
+ const msg='主人今天忙不忙呀，刚想起昨天聊的事想找你说两句';
+ f.jobs.push({id:'contact-self',kind:'contact',state:'awaiting-delivery',reply:msg});
+ const d=f.discovery();
+ assert.equal(d.contactText(msg,{excludeJobId:'contact-self'}),msg);
+ assert.equal(d.contactText(msg,{excludeJobId:'contact-next'}),'[沉默]');
+});

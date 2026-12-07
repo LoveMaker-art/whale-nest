@@ -12,7 +12,12 @@ import { persistedEvents } from './native-replay.mjs';
 import { requireManualOwnerTurn } from './native-tool.mjs';
 
 export const memoryCallContext = new AsyncLocalStorage();
-export const humanMessageText = text => text.replace(/^<clawchat_turn_context>\r?\n[\s\S]*?<\/clawchat_turn_context>\s*/, '').trim();
+const CLAWCHAT_LEADING_BLOCK = /^<(clawchat_turn_context|clawchat_group_response_protocol|clawchat_recalled_messages|clawchat_agent_behavior)>(?:\r?\n[\s\S]*?)?<\/\1>\s*/;
+export const humanMessageText = text => {
+  let out = String(text ?? '');
+  while (CLAWCHAT_LEADING_BLOCK.test(out)) out = out.replace(CLAWCHAT_LEADING_BLOCK, '');
+  return out.trim();
+};
 const dayKey = at => {
   const d = new Date(at);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

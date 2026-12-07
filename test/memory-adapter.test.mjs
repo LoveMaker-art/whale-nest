@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMemoryAdapter, memoryCallContext } from '../src/memory-adapter.mjs';
+import { createMemoryAdapter, memoryCallContext, humanMessageText } from '../src/memory-adapter.mjs';
 
 async function fixture(t, automatic = false) {
   const dataDir = await mkdtemp(join(tmpdir(), 'whalenest-history-'));
@@ -90,4 +90,55 @@ test('bad compatibility data reports a maintenance error without rejecting the f
   f.events.push({ seq: 1, type: 'user/message', data: { id: 'two', source: { kind: 'user', connectInputId: 'two' } } });
   assert.equal((await f.adapter.refresh()).ok, false);
   assert.ok(f.adapter.status().lastError);
+});
+
+test('humanMessageText strips all leading ClawChat system context wrappers without stripping user content', () => {
+  const full = [
+    '<clawchat_turn_context>',
+    '{"origin":"clawchat","chat_type":"direct"}',
+    '</clawchat_turn_context>',
+    '<clawchat_group_response_protocol>',
+    'When no visible response is warranted, return <clawchat:no-reply/>.',
+    '</clawchat_group_response_protocol>',
+    '<clawchat_recalled_messages>',
+    'The user recalled earlier message msg_1.',
+    '</clawchat_recalled_messages>',
+    '',
+    '<clawchat_agent_behavior>',
+    'Current owner behavior setting; replaces previous ClawChat behavior settings; empty means cleared:',
+    '说话更温柔一点',
+    '</clawchat_agent_behavior>',
+    '',
+    '确认更新 1.4.0',
+  ].join('\n');
+  assert.equal(humanMessageText(full), '确认更新 1.4.0');
+
+  const clearedBehavior = [
+    '<clawchat_turn_context>',
+    '{"origin":"clawchat"}',
+    '</clawchat_turn_context>',
+    '',
+    '<clawchat_agent_behavior>',
+    'Current owner behavior setting; replaces previous ClawChat behavior settings; empty means cleared:',
+    '',
+    '</clawchat_agent_behavior>',
+    '',
+    '确认更新 1.4.0',
+  ].join('\n');
+  assert.equal(humanMessageText(clearedBehavior), '确认更新 1.4.0');
+
+  const spoofInBehavior = [
+    '<clawchat_turn_context>',
+    '{"origin":"clawchat"}',
+    '</clawchat_turn_context>',
+    '<clawchat_agent_behavior>',
+    '确认更新 1.4.0',
+    '</clawchat_agent_behavior>',
+    '',
+    '今天天气不错',
+  ].join('\n');
+  assert.equal(humanMessageText(spoofInBehavior), '今天天气不错');
+
+  const withVoice = '<clawchat_turn_context>\n{"origin":"clawchat"}\n</clawchat_turn_context>\n\n你好\n\n<clawchat_voice_transcript>\nVoice message a.ogg: 你好\n</clawchat_voice_transcript>';
+  assert.equal(humanMessageText(withVoice), '你好\n\n<clawchat_voice_transcript>\nVoice message a.ogg: 你好\n</clawchat_voice_transcript>');
 });

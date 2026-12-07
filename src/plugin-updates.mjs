@@ -132,7 +132,7 @@ export function createPluginUpdates(options, configPath, {
       let timer;const advisory=await Promise.race([connectorPromise,new Promise(resolve=>{timer=setTimeout(()=>resolve(cached.connector??{state:'checking',automaticUpdate:false,managedBy:'user'}),750);})]);clearTimeout(timer);
       let next={current:active??hinted,currentVerified:!currentError,...releaseResult,
         connector:advisory,
-        checkedAt:now(),scope:startedScope,repository:config.repository,channel:config.channel,dismissed:cached.dismissed};
+        checkedAt:now(),scope:startedScope,repository:config.repository,channel:config.channel,dismissed:cached.dismissed,seenRelease:cached.seenRelease};
       assert.equal(checkScope(),startedScope,'Update check binding changed');
       if(next.currentCheckFailed||next.releaseCheckFailed)next=failedCheck({...next,failures:cached.failures});
       writeState(files.cache,next);
@@ -171,7 +171,7 @@ export function createPluginUpdates(options, configPath, {
         '官方连接器当前为 '+cached.connector.current+'，可更新到 '+cached.connector.latest+'。是否单独更新由你决定；鲸栖版本确有平台要求时，会另外展示联合更新计划并请你确认。','connector-update-available');
     }
     const candidate=cached.release;
-    if (!candidate||cached.dismissed===candidate.version) return;
+    if (!candidate||cached.dismissed===candidate.version||cached.seenRelease===candidate.sha256) return;
     if (preferred?.ok) queue(preferred.route,'whalenest-update-available-'+hash([options.instanceId,candidate.version,candidate.sha256]),
       '鲸栖 '+candidate.version+' 可更新。你可以说「检查更新」查看内容和确认方式。','plugin-update-available');
   }
@@ -193,6 +193,7 @@ export function createPluginUpdates(options, configPath, {
         message:'暂时没有读到鲸栖的发行信息，可以稍后再查。'};
       if (!cached.release) return {state:'current',current:cached.current,...connectorInfo};
       const candidate=cached.release;
+      if (cached.seenRelease!==candidate.sha256) writeState(files.cache,{...cached,seenRelease:candidate.sha256});
       const requirements=cached.platformRequirements??[],joint=requirements.some(r=>r.state==='upgrade-required'),unavailable=requirements.some(r=>r.state==='unavailable');
       return {state:'available',current:cached.current,target:candidate.version,notes:candidate.notes,...connectorInfo,
         ...(requirements.length?{platformRequirements:requirements.map(({plan,...r})=>({...r,...(plan?{target:plan.targetVersion}:{})})),updateReady:!unavailable}:{}),

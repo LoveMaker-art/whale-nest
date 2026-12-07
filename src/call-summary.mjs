@@ -153,6 +153,7 @@ export function createCallSummaryService({
       summary: localSummary,
       refId: snapshot.callId,
       sessionKey: snapshot.sessionKey ?? null,
+      deep: analysis.isDeep,
       summaryState: 'local',
       fallbackReason: initialFallback,
     });

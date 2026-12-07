@@ -422,3 +422,80 @@ test('activities writer records public_safe bili event and non-owner / group con
   assert.ok(gate({kind: 'private', userId: ownerId, chatId: 'private:10001'}).includes('深夜日式拉面做法'), 'Owner private DM receives daily context');
 });
 
+test('phase2: multi-source private diary, mild-redacted public preview, private-only call block, and Bili cross-modal keywords', async t => {
+  const f = await makeFixture(t);
+  const {createDiary} = await import('../src/diary.mjs');
+  const {createDiaryPublisher} = await import('../src/diary-publisher.mjs');
+  const emptyActivities = {diarySources: () => [], discoveryHistory: () => ({count: 0, items: []})};
+
+  let composedInputs = [];
+  const diary = createDiary(f.options, f.route, {
+    activities: emptyActivities,
+    lifeEvents: f.lifeEvents,
+    now: f.now,
+    compose: async input => {
+      composedInputs.push(input);
+      return {text: '今天一起完成了一些很开心的事，记在私人日记里。'};
+    },
+  });
+  const publisher = createDiaryPublisher(f.options, f.route, {
+    diary,
+    now: f.now,
+    getQzone: () => ({
+      config: () => ({enabled: true, dryRun: false, qzone: {audience: {visibility: 'friends'}}}),
+      connected: () => true,
+    }),
+  });
+
+  // 1) Short call + call_invite alone do NOT trigger a diary
+  const day1 = '2026-12-05';
+  const day1At = Date.parse('2026-12-05T06:00:00Z');
+  f.lifeEvents.record({id: 'call:short-1', at: day1At, kind: 'call', visibility: 'private_only', summary: '10秒短通话', deep: false});
+  f.lifeEvents.record({id: 'call-invite:inv-1', at: day1At + 1000, kind: 'call_invite', visibility: 'private_only', summary: '约电话超时未接'});
+  const emptyRes = await diary.write({date: day1, requestId: 'req-day1'});
+  assert.equal(emptyRes.state, 'empty', 'Short calls and call invites must not fabricate a diary');
+
+  // 2) Deep call ONLY -> private diary succeeds, public preview strictly refuses (private-only)
+  const day2 = '2026-12-06';
+  const day2At = Date.parse('2026-12-06T08:00:00Z');
+  f.lifeEvents.record({id: 'call:deep-1', at: day2At, kind: 'call', visibility: 'private_only', summary: '主人倾诉在某某科技加班委屈', openThread: '周六去海边散心', deep: true, summaryState: 'summarized'});
+  const callOnlyDiary = await diary.write({date: day2, requestId: 'req-day2'});
+  assert.equal(callOnlyDiary.ok, true);
+  assert.equal(publisher.preview(day2).state, 'private-only');
+  assert.equal(publisher.qq.preview(day2, 'friends').state, 'private-only');
+
+  // 3) Song + Painting + Deep Call on today -> private diary gets all 3, public preview gets ONLY fixed redacted sentence (0 titles/prompts/call text)
+  const day3 = '2026-12-07';
+  f.lifeEvents.record({id: 'song:s-secret', at: f.now() - 3600e3, kind: 'song', visibility: 'private_only', summary: '一起写了歌《秘密情歌CANARY》（民谣）'});
+  f.lifeEvents.record({id: 'painting:p-secret', at: f.now() - 1800e3, kind: 'painting', visibility: 'private_only', summary: '一起画了图：秘密画作CANARY海边夕阳'});
+  f.lifeEvents.record({id: 'call:c-secret', at: f.now() - 900e3, kind: 'call', visibility: 'private_only', summary: '私密通话CANARY聊公司裁员', deep: true, summaryState: 'summarized'});
+  const richDiary = await diary.write({date: day3, requestId: 'req-day3'});
+  assert.equal(richDiary.ok, true);
+  assert.equal(composedInputs.at(-1).sources.length, 3);
+
+  const ccPrev = publisher.preview(day3);
+  assert.equal(ccPrev.ok, true);
+  assert.ok(ccPrev.text.includes('今天还画了画、写了首新歌，心情挺不错的。'));
+  assert.ok(!ccPrev.text.includes('CANARY'), 'No private song title, painting prompt, or call detail may leak into ClawChat moment preview');
+  assert.ok(!ccPrev.text.includes('裁员'));
+
+  const qqPrev = publisher.qq.preview(day3, 'friends');
+  assert.equal(qqPrev.ok, true);
+  assert.ok(qqPrev.text.includes('今天还画了画、写了首新歌，心情挺不错的。'));
+  assert.ok(!qqPrev.text.includes('CANARY'), 'No private details may leak into QQ Qzone preview');
+
+  // 4) Bili cross-modal keywords planner receives 7-day substantial clues + privacy redline, excludes short calls & call_invite
+  const discovery = createBiliDiscovery({policy: f.policy, activities: emptyActivities, lifeEvents: f.lifeEvents, now: f.now});
+  let capturedPrompt = '';
+  const kws = await discovery.keywords(async p => {
+    capturedPrompt = p;
+    return JSON.stringify([{keyword: '民谣吉他指弹', topic: '民谣', mode: 'familiar'}]);
+  });
+  assert.deepEqual(kws, ['民谣吉他指弹']);
+  assert.ok(capturedPrompt.includes('隐私脱敏硬规'));
+  assert.ok(capturedPrompt.includes('海边夕阳'));
+  assert.ok(!capturedPrompt.includes('10秒短通话'), 'Short call excluded from Bili clues');
+  assert.ok(!capturedPrompt.includes('约电话超时未接'), 'Call invite excluded from Bili clues');
+});
+
+

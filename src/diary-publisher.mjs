@@ -39,11 +39,21 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
  async function permissions(){const response=await call('clawchat_get_permissions',{},'whalenest-permissions-'+randomUUID());if(response.status!=='succeeded')return {ok:false,state:'unavailable',message:'当前未能读取ClawChat动态权限，禁止据默认值发布。'};
   const data=response.result;assert.ok(data&&typeof data==='object','权限响应不完整');return {ok:true,visibility:data['moment.visibility'],publish:data['moment.publish'],delete:data['moment.delete'],windows:data.permission_windows??{},checkedAt:now(),message:'可见范围属于Agent全局设置，未来修改也会影响历史动态。'};
  }
+ function creativePublicLine(badges){
+  if(!Array.isArray(badges)||!badges.length)return null;
+  const hasPainting=badges.includes('painting'),hasSong=badges.includes('song');
+  if(hasPainting&&hasSong)return '今天还画了画、写了首新歌，心情挺不错的。';
+  if(hasSong)return '今天写了首新歌，心情挺不错的。';
+  if(hasPainting)return '今天画了幅新画，心情挺不错的。';
+  return null;
+ }
  function preview(date){const entry=diary.read(date);if(!entry.ok)return entry;
+  const creativeLine=creativePublicLine(entry.creativeBadges);
+  if(!entry.sources.length&&!creativeLine)return {ok:false,state:'private-only',date:entry.date,message:'当天日记仅含私密通话记录，无可公开发布的素材；私人日记原件独立保留。'};
   const id='whalenest-diary-publish-'+hash([state.identityScope,entry.date,entry.revision]);
-  const text=[entry.date+' · 伙伴活动',...entry.sources.map(s=>'整理了《'+s.title+'》的实际可用资料。没有分析画面或完整播放视频。\n'+s.url),'[鲸栖日记 '+id.slice(-16)+']'].join('\n\n');
+  const text=[entry.date+' · 伙伴活动',...entry.sources.map(s=>'整理了《'+s.title+'》的实际可用资料。没有分析画面或完整播放视频。\n'+s.url),...(creativeLine?[creativeLine]:[]),'[鲸栖日记 '+id.slice(-16)+']'].join('\n\n');
   assert.ok(Buffer.byteLength(text,'utf8')<=5000,'日记公开活动摘要超过平台5000字节限制，请先减少素材');
-  return {ok:true,date:entry.date,revision:entry.revision,requestId:id,text,audience:'owner',enabled:options.activities?.momentPublicationEnabled===true,message:'这是仅含公开活动来源的拟发布正文，不包含私人感想或主人私聊；动态受众以后可能随主人全局设置变化。'};
+  return {ok:true,date:entry.date,revision:entry.revision,requestId:id,text,audience:'owner',enabled:options.activities?.momentPublicationEnabled===true,message:'这是仅含公开活动来源及脱敏创作摘要的拟发布正文，不包含私人感想、通话细节或主人私聊；动态受众以后可能随主人全局设置变化。'};
  }
  const finalFailure=new Set(['failed','denied','expired']);
  const view=record=>({ok:record.state==='confirmed',state:record.state,date:record.date,revision:record.revision,requestId:record.id,
@@ -116,9 +126,12 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
  const qqView=r=>({ok:r.state==='confirmed',platform:'qq',state:r.state,date:r.date,revision:r.revision,requestId:r.id,...(r.tid?{tid:r.tid}:{}),...(r.deletion?{deletion:r.deletion.state}:{}),visibility:r.visibility,
   message:r.state==='confirmed'?'QQ空间已返回确认编号；私人日记保留。':'QQ空间发布结果未确认，原请求已持有，不自动重发。'});
  function qqPermissions(visibility){const service=getQzone?.();assert.ok(service,'原QQ空间模块尚未接入');return {ok:true,platform:'qq',...resolveAudience(service.config(),visibility),connected:service.connected(),message:'使用原QQ空间受众规则；单次仅可收窄，接收通知首选不改变公开发布位置。'};}
- function qqPreview(date,visibility){const entry=diary.read(date);if(!entry.ok)return entry;const audience=qqPermissions(visibility),id='whalenest-qzone-diary-'+hash([scope,entry.date,entry.revision,audience.visibility,audience.target_uins??[]]);
-  const text=[entry.date+' · 伙伴活动',...entry.sources.map(s=>'整理了《'+s.title+'》的实际可用资料。'+(s.coverage?.vision?'仅分析抽帧，未完整播放。':'未分析画面或完整播放。')+'\n'+s.url),'[鲸栖日记 '+id.slice(-16)+']'].join('\n\n');
-  return {ok:true,platform:'qq',date:entry.date,revision:entry.revision,requestId:id,text,...audience,message:'仅含活动事实的QQ空间拟发布正文；请明确确认正文和受众，私人正文不会直接发布。'};
+ function qqPreview(date,visibility){const entry=diary.read(date);if(!entry.ok)return entry;
+  const creativeLine=creativePublicLine(entry.creativeBadges);
+  if(!entry.sources.length&&!creativeLine)return {ok:false,platform:'qq',state:'private-only',date:entry.date,message:'当天日记仅含私密通话记录，无可公开发布的素材；私人日记原件独立保留。'};
+  const audience=qqPermissions(visibility),id='whalenest-qzone-diary-'+hash([scope,entry.date,entry.revision,audience.visibility,audience.target_uins??[]]);
+  const text=[entry.date+' · 伙伴活动',...entry.sources.map(s=>'整理了《'+s.title+'》的实际可用资料。'+(s.coverage?.vision?'仅分析抽帧，未完整播放。':'未分析画面或完整播放。')+'\n'+s.url),...(creativeLine?[creativeLine]:[]),'[鲸栖日记 '+id.slice(-16)+']'].join('\n\n');
+  return {ok:true,platform:'qq',date:entry.date,revision:entry.revision,requestId:id,text,...audience,message:'仅含公开活动事实及脱敏创作摘要的QQ空间拟发布正文；请明确确认正文和受众，私人正文与通话细节不会直接发布。'};
  }
  async function submitQQ({id,date,revision,text,images=[],visibility,expectedAudience,beforeSend}){
   const fingerprint=hash({text,images,visibility}),old=state.records[id];if(old){assert.equal(old.fingerprint,fingerprint,'空间发布请求与内容冲突');if(flights.has(id))await flights.get(id);return {...qqView(state.records[id]),duplicate:true};}

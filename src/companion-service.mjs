@@ -21,8 +21,8 @@ export function companionSettingsTool(policy){
     return {ok:true,...result,message:JSON.stringify(result)};
    }});
 }
-export function createCompanionService(options,route,{activities,now,publisherRun,policy:sharedPolicy,composeDiary,getQzone,publicationNotice}={}){
- const policy=sharedPolicy??createCompanionPolicy(options,route,{now}),diary=createDiary(options,route,{activities,now,compose:composeDiary});
+export function createCompanionService(options,route,{activities,lifeEvents=null,now,publisherRun,policy:sharedPolicy,composeDiary,getQzone,publicationNotice}={}){
+ const policy=sharedPolicy??createCompanionPolicy(options,route,{now}),diary=createDiary(options,route,{activities,lifeEvents,now,compose:composeDiary});
  const publisher=createDiaryPublisher(options,route,{diary,now,run:publisherRun,getQzone,notify:publicationNotice});
  function nativeJob(ctx){return ctx?.agent?.session?policy.nativeJob(ctx.agent.session):null;}
  function tools(){return [

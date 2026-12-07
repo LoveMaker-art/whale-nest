@@ -128,6 +128,7 @@ export function createLifeEvents(options, {now = Date.now} = {}) {
       ...(openThread ? {openThread} : {}),
       ...(entry.refId ? {refId: String(entry.refId)} : {}),
       ...(entry.sessionKey ? {sessionKey: String(entry.sessionKey)} : {}),
+      ...(entry.deep === true ? {deep: true} : {}),
       summaryState: entry.summaryState === 'summarized' ? 'summarized' : 'local',
       ...(entry.fallbackReason ? {fallbackReason: String(entry.fallbackReason)} : {}),
       ...(Number.isFinite(entry.proactiveMentionedAt) ? {proactiveMentionedAt: entry.proactiveMentionedAt} : {}),
@@ -249,6 +250,22 @@ export function createLifeEvents(options, {now = Date.now} = {}) {
     };
   }
 
+  function diaryEventsForDate(date, {zone = 'Asia/Shanghai'} = {}) {
+    const items = pruneItems(load().items, now())
+      .filter(item => localClock(item.at, zone).date === date)
+      .filter(item => item.kind === 'song' || item.kind === 'painting' || (item.kind === 'call' && (item.deep === true || item.summaryState === 'summarized')))
+      .sort((a, b) => a.at - b.at);
+    return structuredClone(items);
+  }
+
+  function recentInterestsForBili({now: current = now(), windowMs = 7 * DAY_MS, maxItems = 8} = {}) {
+    return pruneItems(load().items, current)
+      .filter(item => current - item.at <= windowMs)
+      .filter(item => item.kind === 'song' || item.kind === 'painting' || (item.kind === 'call' && (item.deep === true || item.summaryState === 'summarized')))
+      .slice(0, maxItems)
+      .map(item => ({kind: item.kind, summary: cleanLine(item.summary, 80)}));
+  }
+
   function reset() {
     resetLifeEvents(options.dataDir, scope);
   }
@@ -265,6 +282,8 @@ export function createLifeEvents(options, {now = Date.now} = {}) {
     recordDailyInvitePenalty,
     formatDailyContext,
     selectProactiveContext,
+    diaryEventsForDate,
+    recentInterestsForBili,
     reset,
   };
 }

@@ -212,7 +212,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
       contactPrompt:discovery.contactPrompt,prepareContactPrompt:discovery.prepareContactPrompt,contactText:discovery.contactText,
       onContactConfirmed:job=>{if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());}});
-    const companion=createCompanionService(options,policyRoute,{activities,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),publicationNotice:notice=>{if(state.outbox[notice.id])return;state.outbox[notice.id]={...notice,route:policyRoute,source:'publication-result',state:'pending'};save();ports.notificationQueued?.();}});
+    const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),publicationNotice:notice=>{if(state.outbox[notice.id])return;state.outbox[notice.id]={...notice,route:policyRoute,source:'publication-result',state:'pending'};save();ports.notificationQueued?.();}});
     const queueGenerated=job=>enqueue(()=>{const isDiary=job.kind==='diary',id=(isDiary?'whalenest-diary-notice-':'whalenest-bili-share-')+hash(job.id);
       state.outbox[id]??={id,route:structuredClone(job.route),text:job.reply,source:isDiary?'diary-notice':'bili-browse',companionJobId:job.id,state:'pending'};save();});
     diaryAdapter=createDiaryAdapter(options,{service:companion,policy,getConfig,getNative:()=>native,queueDelivery:queueGenerated});

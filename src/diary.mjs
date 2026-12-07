@@ -6,7 +6,7 @@ import {readState,writeState} from './state.mjs';
 import {localClock} from './companion-policy.mjs';
 
 /** One private archive. Composition is injected from the original module. */
-export function createDiary(options,route,{activities,now=Date.now,compose}={}){
+export function createDiary(options,route,{activities,lifeEvents=null,now=Date.now,compose}={}){
  assert.ok(resolveDeliveryTarget(options,{origin:route}).ok,'日记仅限已关联主人私聊');
  const scope=ownerScope(options),cc=options.clawchat?.route??route,legacy=hash([options.instanceId,routeKey(cc),senderKey(cc)]);
  const directory=join(resolve(options.dataDir),'diary');mkdirSync(directory,{recursive:true,mode:0o700});const flights=new Map();
@@ -18,8 +18,14 @@ export function createDiary(options,route,{activities,now=Date.now,compose}={}){
   if(existsSync(target))assert.equal(hash(readState(target)),hash(migrated),'两份日记内容冲突，需要核对后迁移');else writeState(target,migrated);unlinkSync(file);
  }
  const raw=date=>{const record=readState(fileFor(date),null);assert.ok(!record||record.scope===scope,'日记归属不符');return record;};
- const sources=date=>activities.diarySources({date:dateKey(date)});
- const view=record=>record?{ok:record.state==='completed',date:record.date,revision:record.revision,state:record.state,audience:'private-owner',sources:record.state==='deleted'?[]:record.sources??[],reflection:record.state==='deleted'?'':record.reflection??'',body:record.state==='deleted'?'':record.body??'',generator:record.generator,message:record.state==='deleted'?'这篇日记已删除，自动任务不会重建。':record.text??'日记生成尚未完成，未作为已完成档案。'}:{ok:false,state:'missing',message:'该日暂无已保存日记。'};
+ const biliSources=date=>activities.diarySources({date:dateKey(date)});
+ const lifeSources=date=>lifeEvents?lifeEvents.diaryEventsForDate(dateKey(date)):[];
+ const sources=date=>{
+  const bili=biliSources(date),life=lifeSources(date);
+  if(!life.length)return bili;
+  return [...bili,...life.map(ev=>({activityId:ev.id,kind:ev.kind,startedAt:ev.at,summary:ev.summary,...(ev.openThread?{openThread:ev.openThread}:{}),privateLifeEvent:true}))];
+ };
+ const view=record=>record?{ok:record.state==='completed',date:record.date,revision:record.revision,state:record.state,audience:'private-owner',sources:record.state==='deleted'?[]:record.sources??[],creativeBadges:record.state==='deleted'?[]:record.creativeBadges??[],reflection:record.state==='deleted'?'':record.reflection??'',body:record.state==='deleted'?'':record.body??'',generator:record.generator,message:record.state==='deleted'?'这篇日记已删除，自动任务不会重建。':record.text??'日记生成尚未完成，未作为已完成档案。'}:{ok:false,state:'missing',message:'该日暂无已保存日记。'};
  const held=record=>({...view(record),ok:false,state:'uncertain',message:'上次日记生成或归档未确认，已保留请求且不自动重新生成。可查询原档案；主人明确重新整理时使用revise。'});
  function references(records){const byUrl=new Map();for(const record of records){const prior=byUrl.get(record.url),{text,pages,...range}=record.material.subtitle;
   const provenance={activityId:record.activityId,version:record.material.version,materialVersion:hash(record.material),subtitle:{...range,
@@ -35,18 +41,25 @@ export function createDiary(options,route,{activities,now=Date.now,compose}={}){
   if(previous){assert.equal(previous.fingerprint,fingerprint,'日记请求标识与内容冲突');if(flights.has(date))await flights.get(date);const current=raw(date);return previous.state==='uncertain'&&current.requests[requestId].state==='uncertain'?held(current):{...view(current),duplicate:true};}
   if(flights.has(date)){assert.ok(!revise,'该日日记正在生成，不能并行重新整理');await flights.get(date);return {...view(raw(date)),duplicate:true};}
   if(old&&!revise){if(old.generation?.state==='uncertain')return held(old);return {...view(old),duplicate:true};}
-  const records=sources(date);if(!records.length)return {ok:false,state:'empty',date,message:'当天暂无可记录的真实活动，未生成日记。'};
+  const records=biliSources(date),lifeRecords=lifeSources(date);
+  if(!records.length&&!lifeRecords.length)return {ok:false,state:'empty',date,message:'当天暂无可记录的真实活动，未生成日记。'};
   assert.equal(typeof compose,'function','原日记生成器尚未接入');
   const id=hash([scope,date,requestId,fingerprint]),record={schema:2,scope,date,state:'generating',audience:'private-owner',revision:0,...old,
    requests:{...old?.requests,[requestId]:{fingerprint,state:'uncertain'}},generation:{id,requestId,state:'uncertain',startedAt:now()}};
   if(old?.state==='deleted'){record.state='generating';delete record.deletedAt;}
   writeState(fileFor(date),record);
   const work=(async()=>{try{
-   const refs=references(records),draft=await compose({date,sources:records.map(r=>({id:r.activityId,at:r.startedAt,text:JSON.stringify({title:r.video.title,url:r.url,coverage:r.coverage,...r.material})}))});
+   const refs=references(records);
+   const creativeBadges=['painting','song'].filter(kind=>lifeRecords.some(ev=>ev.kind===kind));
+   const composeSources=[
+    ...records.map(r=>({id:r.activityId,at:r.startedAt,text:JSON.stringify({title:r.video.title,url:r.url,coverage:r.coverage,...r.material})})),
+    ...lifeRecords.map(ev=>({id:ev.id,at:ev.at,text:JSON.stringify({kind:ev.kind,audience:'private-owner',summary:ev.summary,...(ev.openThread?{openThread:ev.openThread}:{})})})),
+   ];
+   const draft=await compose({date,sources:composeSources});
    assert.ok(typeof draft?.text==='string'&&draft.text.trim()&&draft.text.length<=16000,'原日记生成正文无效');
    const current=raw(date);if(current.state==='deleted'||current.generation?.id!==id)return view(current);
    const body=draft.text.trim(),text=[date+' · 伙伴日记',body,reflection?'补充感想（明确指定，非活动事实）：\n'+reflection:''].filter(Boolean).join('\n\n');
-   Object.assign(current,{state:'completed',revision:(old?.revision??0)+1,createdAt:old?.createdAt??now(),updatedAt:now(),sources:refs,body,reflection,text,generator:'aurabot-diary-compose'});
+   Object.assign(current,{state:'completed',revision:(old?.revision??0)+1,createdAt:old?.createdAt??now(),updatedAt:now(),sources:refs,creativeBadges,privateLifeCount:lifeRecords.length,body,reflection,text,generator:'aurabot-diary-compose'});
    current.generation.state='confirmed';current.generation.finishedAt=now();current.requests[requestId]={fingerprint,state:'confirmed',revision:current.revision};writeState(fileFor(date),current);return view(current);
   }catch(error){const current=raw(date);if(current?.state==='deleted'||current?.generation?.id!==id)return view(current);
    current.generation.error=String(error.message).slice(0,300);if(current.state==='generating')current.state='uncertain';writeState(fileFor(date),current);return held(current);

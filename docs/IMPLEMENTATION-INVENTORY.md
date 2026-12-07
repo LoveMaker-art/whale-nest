@@ -1,6 +1,6 @@
 # 当前实现来源与复用边界
 
-核对基线：2026-12-03陪伴体验修复源码，接续原M4实现。本文回答“哪些复用原插件、哪些为本项目补充”；实际部署、开关和验收统一见[STATUS](STATUS.md#当前交付与待验)。完整固定上游能力见[Aurabot清单](AURABOT-CAPABILITIES.md)。
+核对基线：1.3.0 正式版源码（2026-12-07），接续原M4实现。本文回答“哪些复用原插件、哪些为本项目补充”；实际部署、开关和验收统一见[STATUS](STATUS.md#当前交付与待验)。完整固定上游能力见[Aurabot清单](AURABOT-CAPABILITIES.md)。
 
 ## 实际组合
 
@@ -23,6 +23,8 @@ DSH执行模型、工具及会话；原Aurabot宿主、QQ Hub及模块管理器�
 | B站消息监控 | 本项目bili-inbox/http/rules | 基线、账号分区、名单、游标、通知去重和共同节奏 |
 | 经历 | 本项目activities共同档案 | 接原读取结果与history投影，保存真实来源和原编号；按主人、日期和完成状态经diarySources提供有界实际已读素材 |
 | 普通主动联系 | 原speakup tick/fire | speakup-adapter接共同计时/预算、原QQ Hub及CC Session/outbox；旧普通share触发退出 |
+| 主动约电话 | 本项目 [proactive-call](../src/proactive-call.mjs)，复用普通主动联系渠道与预算 | 自然文字及通话卡、每日邀约限额、拒接冷却、静默背景与伙伴先开口；实例持久邀约状态及防串台 |
+| 应用页轻提醒 | 本项目 [liveware-notices](../src/liveware-notices.mjs)，复用已确认主动消息 | 空闲通话页／歌曲页轻提醒、首次静默建基线、失效邀约过滤与活跃通话写读双层静默 |
 | 自动浏览/分享 | 原run | 共同策略调度、逐次模型预算和首选渠道单次通知；旧browse提示/独立tick退出 |
 | 日记生成与档案 | 原compose负责正文 | diary及adapter经经历Interface取实际素材，区分字幕、评论及摘要；新正文无固定技术页脚，旧档及结构化来源保留；旧平行生成入口退出 |
 | 日记平台发布 | QQ沿原Qzone post/remove；CC沿平台动作 | diary-publisher记录各平台预览、受众和回执，私人归档与公开发布分开 |
@@ -39,7 +41,7 @@ DSH执行模型、工具及会话；原Aurabot宿主、QQ Hub及模块管理器�
 
 主要装配见[companion](../src/companion.mjs)，各功能代码入口见[技术索引](technical/README.md)。原文件固定不改，兼容生成由[build-aurabot-host](../scripts/build-aurabot-host.mjs)及相关构建器完成；来源、许可和基线分别见[UPSTREAM](UPSTREAM.md)。
 
-随包Runtime库仍固定为[0.2.26来源](../integration/clawchat/SOURCE.json)，依赖DSH为0.2.2-rc.1；最近实例运行记录中的官方Core 0.2.27／DSH 0.2.2-rc.5分别见STATUS，不改写固定库版本。11月25日四类Core扩展、官方SQL和lock读写及11月27日独立通话均为已替代历史设计，现行边界见[接线说明](technical/clawchat-integration.md#现行边界2026-12-03)。
+随包Runtime库仍固定为[0.2.26来源](../integration/clawchat/SOURCE.json)，依赖DSH为0.2.2-rc.1；最近实例运行记录中的官方Core 0.2.27／DSH 0.2.2-rc.5分别见STATUS，不改写固定库版本。11月25日四类Core扩展、官方SQL和lock读写及11月27日独立通话均为已替代历史设计，现行边界见[接线说明](technical/clawchat-integration.md#现行边界130)。
 
 ## 单一业务与保留边界
 

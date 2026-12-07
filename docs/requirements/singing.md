@@ -45,4 +45,4 @@ companion_songs draft 返回 references；跨轮以 melodyId/melodyMode（graft 
 
 保存后的 ClawChat 未确认投递由后台 tick 或 status/list 只读对账，确认后补完成事件与作品页，不重发音频。任务采用 requestId 串行操作及基于最新磁盘记录的字段合并，保留并发标签、导出及投递回执。删除整个项目持久归档其所有版本（含在途及之后完成版本），不再展示或自动投递，磁盘任务和音频保留供回退。
 
-本次优化设计与验收过程见[计划](../tasks/song-optimization/plan.md)及[交付记录](../tasks/song-optimization/delivery.md)；实际部署、实机无付费验收与未执行边界（真实付费生歌、打包和发行）以[STATUS](../STATUS.md)为准。
+上述优化已随 [1.3.0](../releases/1.3.0.md) 交付，技术契约见[单一任务与作品设计](../technical/singing.md)。历史计划与交付原文保存在 Git 历史，原始证据在本机忽略记录；实机无付费验收与未重做真实付费生歌等边界以[STATUS](../STATUS.md#当前交付与待验)为准。

@@ -13,7 +13,7 @@ flowchart TB
     GW <--> HUB[Aurabot原QQ Hub]
     HUB <--> QQS[QQ Session]
     LW[ClawNest Voice Liveware] <--> CALL[平台语音网关与 DSH 适配]
-    CALL <--> CORE
+    CALL <--> DSH
     CCS <--> DSH[同一DSH宿主与会话所有者]
     QQS <--> DSH
     DSH <--> MOD[唯一Aurabot模块集合]
@@ -90,7 +90,7 @@ Bun宿主中的自有托管代理由Node子进程承载，复用原HTTP／SSE／
 
 业务Bridge通过公开factory/createBridge和Runtime Adapter复用官方实现，不替换官方源码。随包固定Runtime库来源仍为0.2.26，见[来源记录](../integration/clawchat/SOURCE.json)；各实例实际运行Core单独核对，最近实机记录为原版官方0.2.27，见[STATUS](STATUS.md#当前交付与待验)。固定库版本不能替代运行版本。
 
-首启身份、配置和插件状态来自官方公开CLI；代码及启动文件位置由自有installation.json记录。安装／回退使用公开管理入口，不编辑官方lock。更新只核对目标发行实际声明的平台最低要求，已满足就跳过平台升级，不足时须明确联合确认；不增加DSH版本门槛。实时通话按下文公开会话查询及自有Runtime登记接续原私聊，不再保留独立DSH会话后备。11月27日的独立通话过渡设计已被11月30日共享通话替代，旧Core媒体等补丁也已退役。[历史收敛记录](tasks/connector-026-upgrade-plan.md#非通话剩余收敛2026-11-27)
+首启身份、配置和插件状态来自官方公开CLI；代码及启动文件位置由自有installation.json记录。安装／回退使用公开管理入口，不编辑官方lock。更新只核对目标发行实际声明的平台最低要求，已满足就跳过平台升级，不足时须明确联合确认；不增加DSH版本门槛。实时通话按下文公开会话查询及自有Runtime登记接续原私聊，不再保留独立DSH会话后备。11月27日的独立通话过渡设计已被11月30日共享通话替代，旧Core媒体等补丁也已退役。[现行接线边界](technical/clawchat-integration.md)（历史收敛原文保存在 Git 历史）
 
 平台好友、资料、动态及权限使用原动作；QQ空间、QQ联系人和群管理仍使用原QQ能力，平台语义、受众和回执分别验证。独立设备发送实验与旧管理页已退出运行。
 
@@ -110,7 +110,7 @@ Runtime 默认单回合最多 4 个附件、单个 16 MiB、合计 32 MiB。最�
 
 通话页和歌曲作品页各自以独立的宿主服务运行，复用原 ClawChat 私有应用和官方中继程序。通话页的语音网关通过 SSE 和 WebSocket 完成收音、字幕、播放及打断，并调用实例已配置的平台 ASR 和 TTS。每次通话开始读取鲸栖当前音色，同一通话沿用该音色。
 
-新候选由鲸栖贡献真实 Managed Web App，官方 Exposure 负责发布、认证和账号中继。独立稳定通话 App 保留聊天卡 URL，其 launcher 注销；官方托管入口和独立歌曲入口作为两个可见应用。官方在线更新可重建托管入口，产品聊天卡仍指向保留的稳定地址。停机沿用官方保留发布开关，组合回退通过公开动作恢复旧入口，不删除作品、原 App 或未确认请求。当前验收进度见[收敛任务](tasks/connector-convergence-023.md)。
+新候选由鲸栖贡献真实 Managed Web App，官方 Exposure 负责发布、认证和账号中继。独立稳定通话 App 保留聊天卡 URL，其 launcher 注销；官方托管入口和独立歌曲入口作为两个可见应用。官方在线更新可重建托管入口，产品聊天卡仍指向保留的稳定地址。停机沿用官方保留发布开关，组合回退通过公开动作恢复旧入口，不删除作品、原 App 或未确认请求。当前验收进度见[当前状态](STATUS.md#当前交付与待验)。
 
 语音网关通过本机鉴权接口接入鲸栖Runtime（现行 DSH 宿主由低负载 `dsh` 进程内的[直连语音运行时](../src/dsh-voice-runtime.mjs)直接托管 `8896`，旧测试/无直连能力宿主保持 Connect 侧兼容回退）。共享通话以官方0.2.27的`clawchat_get_session_key`在拨打时查询当前主人私聊（通话中后台刷新并监听同进程跨会话活动即时失效，挂断清空缓存），再以鲸栖从公开Runtime start、线程回调与prompt记录的对应关系恢复同一DSH线程、工作区和模型。映射只保存自有定位与配置，不复制对话；按实例及已验证主人路由隔离，重启保留。未观察过的旧会话、`/new`后尚未建立的会话明确拒绝接入，不另开独立通话线程。进行中的通话在下一回合识别换会话并停止，重拨按新选择接入。同一SDK的写操作经自有队列串行处理，回执区分生成文本、已播放前缀和中断；通话留在原生上下文中，文字历史投影仍过滤通话内部回合。官方连接器、私库及私有句柄不修改、不读取。部署及实际验收以STATUS为准。[共享通话](../src/shared-call.mjs) · [直连桥接](../src/dsh-voice-runtime.mjs) · [回合入口](../src/platform-voice-bridge.mjs) · [原生回归](../test/realtime-native.test.mjs)
 

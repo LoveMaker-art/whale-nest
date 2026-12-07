@@ -27,7 +27,7 @@
 
 ## 平台扩展与专属能力
 
-[ClawChat 连接器与业务接口](clawchat-integration.md)说明鲸栖现行接线边界；历史参考（已被 0.2.26/0.2.27 公开接口与 11-30 共享通话替代）：[无侵入集成通用契约](clawchat-connector-platform-handoff.md)与[彻底解耦方案](clawchat-decoupling-plan.md)。
+[ClawChat 连接器与业务接口](clawchat-integration.md)说明 1.3.0 现行接线与 DSH 直连语音桥边界；已退役的历史解耦契约原文保存在 Git 历史。
 
 | 范围 | 入口 |
 | --- | --- |

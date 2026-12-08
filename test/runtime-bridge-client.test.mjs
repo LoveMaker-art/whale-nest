@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
 import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -147,4 +148,133 @@ test('the probe reconstructs history from the official bounded bridge pages',asy
     assert.ok(Buffer.byteLength(JSON.stringify({type:'response',result:page}))<1_048_576);return page;}};
   assert.deepEqual(await readBridgeHistory(client,'large-session'),snapshot);assert.ok(pages>1);
   await assert.rejects(readBridgeHistory({request:async()=>({header:{},events:[],nextBeforeSeq:-1})},'bad'),/cursor/);
+});
+
+async function loadBridgeSessionsWithStub(t,{withPersistence}){
+  const tag=`stub-${withPersistence?'present':'missing'}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  class SessionPersistenceNotFoundError extends Error {
+    constructor(sessionId){super(`session "${sessionId}" not found`);this.name='SessionPersistenceNotFoundError';this.sessionId=sessionId;}
+  }
+  class SessionPersistenceCorruptionError extends Error {
+    constructor(sessionId){super(`session "${sessionId}" corrupt`);this.name='SessionPersistenceCorruptionError';this.sessionId=sessionId;}
+  }
+  const hook=registerHooks({
+    resolve(specifier,context,nextResolve){
+      if(specifier==='./native-dsh.mjs'&&context.parentURL?.includes(`case=${tag}`))
+        return {shortCircuit:true,url:`whalenest-stub://native-dsh/${tag}`};
+      return nextResolve(specifier,context);
+    },
+    load(url,context,nextLoad){
+      if(url===`whalenest-stub://native-dsh/${tag}`){
+        const registryKey=`__whalenestStub_${tag.replace(/[^a-z0-9]/gi,'_')}`;
+        globalThis[registryKey]={SessionPersistenceNotFoundError,SessionPersistenceCorruptionError,withPersistence};
+        return {
+          shortCircuit:true,
+          format:'module',
+          source:`
+            const reg=globalThis[${JSON.stringify(registryKey)}];
+            export async function importNative(name){
+              if(name==='@deepseek-ai/dsh-llm')return {contentHasImage:()=>false};
+              if(name==='@deepseek-ai/dsh-session-persistence'){
+                if(!reg.withPersistence)throw Object.assign(new Error('Cannot find package '+name),{code:'ERR_MODULE_NOT_FOUND'});
+                return {SessionPersistenceNotFoundError:reg.SessionPersistenceNotFoundError,SessionPersistenceCorruptionError:reg.SessionPersistenceCorruptionError};
+              }
+              throw Object.assign(new Error('Cannot find package '+name),{code:'ERR_MODULE_NOT_FOUND'});
+            }
+            export const createUserMessage=v=>v;
+            export const installModelSelection=()=>()=>{};
+          `,
+        };
+      }
+      return nextLoad(url,context);
+    },
+  });
+  t.after(()=>{
+    hook.deregister();
+    delete globalThis[`__whalenestStub_${tag.replace(/[^a-z0-9]/gi,'_')}`];
+  });
+  const mod=await import(`../src/dsh-bridge-sessions.mjs?case=${tag}`);
+  return {createDshBridgeSessions:mod.createDshBridgeSessions,SessionPersistenceNotFoundError,SessionPersistenceCorruptionError};
+}
+
+test('bridge resume maps only exact SessionPersistenceNotFoundError to session-not-found',async t=>{
+  const {createDshBridgeSessions,SessionPersistenceNotFoundError,SessionPersistenceCorruptionError}=await loadBridgeSessionsWithStub(t,{withPersistence:true});
+  let inspectImpl,agentsResumeImpl;
+  const ctx={
+    get:()=>undefined,
+    root:{get:()=>undefined},
+    sessionPersistence:{inspect:id=>inspectImpl(id)},
+    agents:{resume:opts=>agentsResumeImpl(opts)},
+  };
+  const sessions=createDshBridgeSessions(ctx,{
+    companion:()=>({routeFor:()=>({}),evictBefore:async()=>{},mount:()=>{}}),
+    pageHistoryEvents:()=>({events:[]}),
+  });
+  sessions.captureServices();
+
+  // 1. Matching SessionPersistenceNotFoundError from inspect() -> session-not-found
+  inspectImpl=async id=>{throw new SessionPersistenceNotFoundError(id);};
+  agentsResumeImpl=async()=>{throw Error('agents.resume should not be called');};
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-missing-1'}),
+    error=>error.code==='session-not-found'&&error.message==='DSH Session clawchat-missing-1 does not exist',
+  );
+
+  // 2. Matching SessionPersistenceNotFoundError from agents.resume() -> session-not-found
+  inspectImpl=async()=>({meta:{},events:[]});
+  agentsResumeImpl=async({resumeSessionId})=>{throw new SessionPersistenceNotFoundError(resumeSessionId);};
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-missing-2'}),
+    error=>error.code==='session-not-found'&&error.message==='DSH Session clawchat-missing-2 does not exist',
+  );
+
+  // 3. Mismatched sessionId -> must NOT map to session-not-found
+  const wrongIdErr=new SessionPersistenceNotFoundError('clawchat-other');
+  inspectImpl=async()=>{throw wrongIdErr;};
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-target'}),
+    error=>error===wrongIdErr&&error.code!=='session-not-found',
+  );
+
+  // 4. Plain ENOENT -> must NOT map to session-not-found
+  const enoent=Object.assign(new Error('ENOENT: no such file'),{code:'ENOENT'});
+  inspectImpl=async()=>{throw enoent;};
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-enoent'}),
+    error=>error===enoent&&error.code==='ENOENT',
+  );
+
+  // 5. Text-only "not found" error and corruption error -> must NOT map to session-not-found
+  const textErr=new Error('session "clawchat-text" not found');
+  inspectImpl=async()=>{throw textErr;};
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-text'}),
+    error=>error===textErr&&error.code!=='session-not-found',
+  );
+  const corruptErr=new SessionPersistenceCorruptionError('clawchat-corrupt');
+  inspectImpl=async()=>{throw corruptErr;};
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-corrupt'}),
+    error=>error===corruptErr&&error.code!=='session-not-found',
+  );
+});
+
+test('bridge sessions degrade smoothly when @deepseek-ai/dsh-session-persistence is unavailable',async t=>{
+  const {createDshBridgeSessions}=await loadBridgeSessionsWithStub(t,{withPersistence:false});
+  const missingErr=new Error('session "clawchat-legacy" not found');
+  const ctx={
+    get:()=>undefined,
+    root:{get:()=>undefined},
+    sessionPersistence:{inspect:async()=>{throw missingErr;}},
+    agents:{resume:async()=>{throw Error('unexpected');}},
+  };
+  const sessions=createDshBridgeSessions(ctx,{
+    companion:()=>({routeFor:()=>({}),evictBefore:async()=>{},mount:()=>{}}),
+    pageHistoryEvents:()=>({events:[]}),
+  });
+  sessions.captureServices();
+  await assert.rejects(
+    sessions.methods.resume({sessionId:'clawchat-legacy'}),
+    error=>error===missingErr&&error.code!=='session-not-found',
+  );
 });

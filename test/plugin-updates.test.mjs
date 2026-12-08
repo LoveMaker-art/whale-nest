@@ -633,4 +633,11 @@ test('confirmation accepts natural replies with ClawChat headers and manual chec
   ));
   assert.equal(confirmed.state, 'queued');
   assert.equal(confirmed.target, next);
+  for (const hint of [checked.interruption, confirmed.interruption]) {
+    assert.match(hint, /1[-–]2\s*分钟/);
+    assert.match(hint, /切换期间.*报错/);
+    assert.match(hint, /更新完成通知/);
+  }
+  assert.match(tool.description, /1[-–]2\s*分钟/);
+  assert.match(tool.description, /更新完成通知/);
 });

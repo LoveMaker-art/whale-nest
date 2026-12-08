@@ -8,8 +8,8 @@ async function optionalNative(name){
   if(['MODULE_NOT_FOUND','ERR_MODULE_NOT_FOUND'].includes(error?.code))return undefined;throw error;
  }
 }
-const [skillModule,presetModule]=await Promise.all([optionalNative('@deepseek-ai/dsh-skill'),optionalNative('@deepseek-ai/dsh-agent-presets')]);
-const renderSkillContent=skillModule?.renderSkillContent,resolveSessionPreset=presetModule?.resolveSessionPreset;
+const [skillModule,presetModule,sessionPersistenceModule]=await Promise.all([optionalNative('@deepseek-ai/dsh-skill'),optionalNative('@deepseek-ai/dsh-agent-presets'),optionalNative('@deepseek-ai/dsh-session-persistence')]);
+const renderSkillContent=skillModule?.renderSkillContent,resolveSessionPreset=presetModule?.resolveSessionPreset,SessionPersistenceNotFoundError=sessionPersistenceModule?.SessionPersistenceNotFoundError;
 
 /** Owns only the native DSH handles obtained through the agents interface.
  * The caller supplies trusted conversation/business ownership; this module
@@ -109,12 +109,18 @@ export function createDshBridgeSessions(ctx,{companion,pageHistoryEvents}){
    const sessionId=requestString(params,'sessionId'),route=companion().routeFor(params,sessionId);
    await companion().evictBefore(sessionId);
    const existing=handles.get(sessionId);if(existing)return {sessionId,header:existing.agent.session.header};
-   const inspection=await inspectNativeSession(ctx.sessionPersistence,sessionId);
-   const requestedPreset=resolveSessionPreset?resolveSessionPreset({header:inspection.meta,events:inspection.events})
-    :optionalString([...inspection.events].reverse().find(event=>event.type==='agent-preset/selected')?.data?.agentPreset)??optionalString(inspection.meta?.agentPreset);
-   const handle=await open({sessionId,selection:undefined,requestedPreset,resume:true,route});
-   handles.set(String(handle.agent.id),handle);
-   return {sessionId:String(handle.agent.id),header:handle.agent.session.header};
+   try{
+    const inspection=await inspectNativeSession(ctx.sessionPersistence,sessionId);
+    const requestedPreset=resolveSessionPreset?resolveSessionPreset({header:inspection.meta,events:inspection.events})
+     :optionalString([...inspection.events].reverse().find(event=>event.type==='agent-preset/selected')?.data?.agentPreset)??optionalString(inspection.meta?.agentPreset);
+    const handle=await open({sessionId,selection:undefined,requestedPreset,resume:true,route});
+    handles.set(String(handle.agent.id),handle);
+    return {sessionId:String(handle.agent.id),header:handle.agent.session.header};
+   }catch(error){
+    if(typeof SessionPersistenceNotFoundError==='function'&&error instanceof SessionPersistenceNotFoundError&&error.sessionId===sessionId)
+     throw bridgeError('session-not-found',`DSH Session ${sessionId} does not exist`);
+    throw error;
+   }
   },
   async prompt(params){
    const handle=owned(params),inputId=requestString(params,'inputId'),business=companion();

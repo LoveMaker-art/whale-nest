@@ -214,6 +214,8 @@ test('one exact owner confirmation pins the final target and every stage without
   assert.equal(offer.connector.automaticUpdate,false);
   assert.deepEqual(offer.steps,[bridgeVersion,finalVersion]);
   assert.deepEqual(offer.stages,[{version:bridgeVersion},{version:finalVersion}]);
+  assert.match(offer.interruption,/1[-–]2\s*分钟/);
+  assert.match(offer.interruption,/更新完成通知/);
   assert.deepEqual(fetched,['latest',bridge.tag]);
   const confirmed=await service.perform(route,{action:'confirm',version:finalVersion},'确认更新 '+finalVersion);
   const request=readState(updateFiles(options).request);

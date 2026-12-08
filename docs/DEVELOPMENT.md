@@ -194,6 +194,8 @@ node scripts/update-m2.mjs install --runtime-bundle /path/to/whalenest.connect-p
 
 QQ的`managed-desktop.json`仅登记受管桌面资料目录，是启动所需运行文件，和QQ账号资料、cookies分开保留。检查清空后的`session_intents`时，允许官方重新建立一条仅指向当前默认工作目录、名称/模式/模型/推理均为空、选项为`{}`的初始路由；实际会话、正文、用户模型选择和消息仍须为空，不能把保留个人选择的记录当作初始路由。
 
+保留官方`state.sqlite`历史`runtime_sessions`记录时，禁止单独清空`.dsh/sessions/`目录：否则会留下缺失会话文件的幽灵会话指针，导致`clawchat-connect 0.3.1+`重启恢复器反复对账失败并持续刷屏；若仅需开启新对话，直接在私聊发送`/new`即可。
+
 ## 离线恢复与迁移操作
 
 仅对已停止supervisor的目标实例执行；核对锁的主机、实例与PID，活进程或身份不确定时拒绝回收，禁止并发写入。

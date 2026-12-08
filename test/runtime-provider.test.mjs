@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,realpath,rm,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createWhaleRuntimeEntry} from '../src/runtime-provider.mjs';
+import {createWhaleRuntimeEntry,RuntimeThreadMissingError} from '../src/runtime-provider.mjs';
 import {runtimeSerial} from '../src/runtime-serial.mjs';
 import {nativeTurnSource,requireManualOwnerTurn} from '../src/native-tool.mjs';
 
@@ -14,8 +14,8 @@ async function fixture(t){
   bridgeEntered:Promise.withResolvers(),createEntered:Promise.withResolvers(),resumeEntered:Promise.withResolvers(),promptEntered:Promise.withResolvers()};
  const client={hello:{},async request(method,params){
   state.calls.push({method,params});
-  if(method==='create'){state.createEntered.resolve();await state.createGate?.promise;state.threads.set(params.sessionId,{cwd:params.cwd});return {sessionId:params.sessionId,header:{cwd:params.cwd}};}
-  if(method==='resume'){state.resumeEntered.resolve();await state.resumeGate?.promise;return {sessionId:params.sessionId,header:state.threads.get(params.sessionId)??{cwd:root}};}
+  if(method==='create'){state.createEntered.resolve();await state.createGate?.promise;if(state.createError)throw state.createError;state.threads.set(params.sessionId,{cwd:params.cwd});return {sessionId:params.sessionId,header:{cwd:params.cwd}};}
+  if(method==='resume'){state.resumeEntered.resolve();await state.resumeGate?.promise;if(state.resumeError)throw state.resumeError;return {sessionId:params.sessionId,header:state.threads.get(params.sessionId)??{cwd:root}};}
   if(method==='archive')throw Object.assign(Error('fixture archive rejected'),{name:'DshBridgeRemoteError',code:state.archiveCode});
   if(method==='history')return {events:state.history??[]};
   return {recorded:true};
@@ -195,6 +195,48 @@ test('archive protocol errors retain the public lifecycle classifications with a
   f.state.archiveCode=wireCode;
   await assert.rejects(f.adapter.archiveThread('archived-native'),error=>error.name==='RuntimeLifecycleError'&&error.code===publicCode);
  }
+});
+
+test('prepare converts DshBridgeRemoteError(session-not-found) on resume into RuntimeThreadMissingError',async t=>{
+ const f=await fixture(t),thread='clawchat-ghost-thread';
+ const remoteError=Object.assign(new Error(`DSH Session ${thread} does not exist`),{name:'DshBridgeRemoteError',code:'session-not-found'});
+ f.state.resumeError=remoteError;
+ const session=await f.adapter.start(f.context('private-ghost',thread));
+ let accepted=0;
+ const isExpectedMissing=error=>
+  error instanceof RuntimeThreadMissingError&&
+  error.name==='RuntimeThreadMissingError'&&
+  error.code==='CLAWCHAT_RUNTIME_THREAD_MISSING_BEFORE_ACCEPTANCE'&&
+  error.runtimeThreadId===thread&&
+  error.cause===remoteError&&
+  error.message===`Runtime Thread ${thread} has no persisted session; start a new Session to continue.`;
+ await assert.rejects(Array.fromAsync(session.prompt({...f.input,onAccepted:async()=>{accepted++;}})),isExpectedMissing);
+ await assert.rejects(session.prepareVoice(f.input),isExpectedMissing);
+ assert.equal(f.state.starts.length,0,'Official session must not start when persisted thread is missing');
+ assert.equal(accepted,0,'Turn must not be accepted before missing thread failure');
+ assert.equal(f.state.calls.filter(call=>call.method==='prompt').length,0);
+ await session.close();
+});
+
+test('prepare passes through non-missing resume errors and leaves create path untouched',async t=>{
+ const f=await fixture(t),thread='clawchat-other-err';
+ const session=await f.adapter.start(f.context('private-err',thread));
+ for(const error of [
+  Object.assign(new Error('not owned'),{name:'DshBridgeRemoteError',code:'session-not-owned'}),
+  Object.assign(new Error('internal boom'),{name:'DshBridgeRemoteError',code:'internal-error'}),
+  Object.assign(new Error('local not found'),{name:'Error',code:'session-not-found'}),
+ ]){
+  f.state.resumeError=error;
+  await assert.rejects(session.prepareVoice(f.input),caught=>caught===error&&caught.name!=='RuntimeThreadMissingError');
+ }
+ await session.close();
+
+ const fCreate=await fixture(t);
+ const createErr=Object.assign(new Error('unexpected'),{name:'DshBridgeRemoteError',code:'session-not-found'});
+ fCreate.state.createError=createErr;
+ const fresh=await fCreate.adapter.start(fCreate.context('private-fresh',null));
+ await assert.rejects(fresh.prepareVoice(fCreate.input),caught=>caught===createErr&&caught.name!=='RuntimeThreadMissingError');
+ await fresh.close();
 });
 
 test('chat and voice share a reentrant writer gate; cancelling queued work cannot cancel its successor',async()=>{

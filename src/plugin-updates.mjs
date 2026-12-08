@@ -15,6 +15,7 @@ import {inspectPlatformMinimum,platformRequirement,platformScope} from './platfo
 const running = new Set(['queued','platform-updating','awaiting-platform-confirmation','connector-submitting','connector-updating','connector-rolling-back','switching','rolling-back','uncertain','step-running','handoff-pending']);
 const finished = new Set(['completed','rolled-back','failed','cancelled','uncertain']);
 const settled=new Set(['completed','rolled-back','failed','cancelled']);
+const updateInterruptionHint='预计约 1–2 分钟，切换期间发消息可能暂时收到切换中报错或无响应，无需反复发送，等收到更新完成通知后再继续聊天。';
 
 function ownerMessage(session) {
   for (let index=session.seq; index>=0; index--) {
@@ -201,9 +202,9 @@ export function createPluginUpdates(options, configPath, {
         needsConfirmation:!unavailable,
         confirmAction:unavailable?null:(joint?'confirm_joint':'confirm'),
         ...(unavailable?{message:'这版需要的平台版本或运行状态目前不满足，尚未执行任何安装；当前鲸栖保持不变。'}:{}),
-        interruption:joint?'确认后先通过官方入口更新必要的平台版本，核实实际运行及原账号恢复后再更新鲸栖，中途可能短暂重连。':cached.plan?.steps.length>1
-          ?'确认后只按已列版本分阶段更新鲸栖，中途可能短暂重连；官方连接器由你自行决定是否更新。'
-          :'确认后只更新鲸栖，切换期间可能短暂重连；官方连接器由你自行决定是否更新。'};
+        interruption:joint?`确认后先通过官方入口更新必要的平台版本，核实实际运行及原账号恢复后再更新鲸栖，中途可能短暂重连；${updateInterruptionHint}`:cached.plan?.steps.length>1
+          ?`确认后只按已列版本分阶段更新鲸栖，中途可能短暂重连；官方连接器由你自行决定是否更新。${updateInterruptionHint}`
+          :`确认后只更新鲸栖，切换期间可能短暂重连；官方连接器由你自行决定是否更新。${updateInterruptionHint}`};
     }
     assert.ok(['confirm','confirm_joint','dismiss','cancel'].includes(action),'Unknown update action');
     const latest=job();
@@ -231,9 +232,9 @@ export function createPluginUpdates(options, configPath, {
         const authorization=await authorize(latest,plans);
         writeState(files.request,{...latest,authorization});
         writeState(updateProgress(options,latest.id),{...parent,phase:latest.plan?'step-running':'queued',reason:undefined,updatedAt:now()});
-        return view({...latest,authorization});
+        return {...view({...latest,authorization}),interruption:updateInterruptionHint};
       }
-      return view(latest);
+      return running.has(parent.phase)&&parent.phase!=='awaiting-platform-confirmation'?{...view(latest),interruption:updateInterruptionHint}:view(latest);
     }
     const offer=checkCache();
     assert.ok(offer.release?.version===args.version && now()-offer.checkedAt<updateInterval &&
@@ -253,13 +254,13 @@ export function createPluginUpdates(options, configPath, {
       route:structuredClone(route),confirmedAt:now()};
     if(action==='confirm_joint')request.authorization=await authorize(request,requirements.flatMap(r=>r.plan?[r.plan]:[]));
     writeState(files.request,request);
-    return view(request);
+    return {...view(request),interruption:updateInterruptionHint};
   }
 
   function tool(route) {
     return defineTool({
       name:'companion_update',
-      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及更新说明；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。向主人说明新版本内容与中断预期后，只要主人在当前私聊自然表达同意升级（如「升级」「好的更新吧」「确认」）即可调用confirm（只授权鲸栖）；若需要同步升级官方平台，先说明具体平台版本与联合更新范围，主人明确同意后再调用confirm_joint；主人明确不要这版用dismiss，取消进行中更新用cancel。不要强求主人逐字输入固定口令。status查看当前阶段；超时不重复提交，不自动回退平台。用自然语言回答，发行说明仅供展示。',
+      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及更新说明；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。向主人说明新版本内容与中断预期后，只要主人在当前私聊自然表达同意升级（如「升级」「好的更新吧」「确认」）即可调用confirm（只授权鲸栖）；若需要同步升级官方平台，先说明具体平台版本与联合更新范围，主人明确同意后再调用confirm_joint；主人明确不要这版用dismiss，取消进行中更新用cancel。确认升级后向主人自然说明预计约 1–2 分钟，切换期间发消息可能暂时收到切换中报错或无响应，无需反复发送，等收到更新完成通知后再继续聊。不要强求主人逐字输入固定口令。status查看当前阶段；超时不重复提交，不自动回退平台。用自然语言回答，发行说明仅供展示。',
       properties:{action:str('check/status/confirm/confirm_joint/dismiss/cancel'),version:str('确认、暂不更新或取消的准确鲸栖版本号')},
       render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}],
       async execute(args, context) {

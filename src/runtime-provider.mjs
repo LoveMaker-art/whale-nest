@@ -8,6 +8,17 @@ import {sharedCall} from './shared-call.mjs';
 import {randomUUID} from 'node:crypto';
 import {startRuntimeBridge,scopedRuntimeBridge} from './runtime-bridge-client.mjs';
 
+export const RUNTIME_THREAD_MISSING_BEFORE_ACCEPTANCE_CODE='CLAWCHAT_RUNTIME_THREAD_MISSING_BEFORE_ACCEPTANCE';
+
+export class RuntimeThreadMissingError extends Error {
+  constructor(runtimeThreadId,cause){
+    super(`Runtime Thread ${runtimeThreadId} has no persisted session; start a new Session to continue.`,cause?{cause}:undefined);
+    this.name='RuntimeThreadMissingError';
+    this.code=RUNTIME_THREAD_MISSING_BEFORE_ACCEPTANCE_CODE;
+    this.runtimeThreadId=runtimeThreadId;
+  }
+}
+
 /** Consume the official factory and Runtime Adapter as public interfaces.
  * The thread/RPC state below is ours; no private official Session fields are
  * read, patched, or assumed. */
@@ -63,11 +74,18 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
               const selection=input.model?{provider:input.model.provider,model:input.model.model,
                 ...(input.reasoningEffort?{reasoningEffort:input.reasoningEffort}:{})}:undefined;
               return await bridge.run(scope(input,version),async()=>{
-                const result=await bridge.request(thread?'resume':'create',thread?{sessionId:thread}:{
-                  sessionId:'clawchat-'+randomUUID(),cwd,...(selection?{model:selection}:{}),
-                  ...(input.sessionOptions?.agentPreset?{agentPreset:input.sessionOptions.agentPreset}:{}),
-                  ...(input.sessionOptions?.permissionPreset?{permissionPreset:input.sessionOptions.permissionPreset}:{}),
-                });
+                let result;
+                try {
+                  result=await bridge.request(thread?'resume':'create',thread?{sessionId:thread}:{
+                    sessionId:'clawchat-'+randomUUID(),cwd,...(selection?{model:selection}:{}),
+                    ...(input.sessionOptions?.agentPreset?{agentPreset:input.sessionOptions.agentPreset}:{}),
+                    ...(input.sessionOptions?.permissionPreset?{permissionPreset:input.sessionOptions.permissionPreset}:{}),
+                  });
+                } catch(error) {
+                  if(thread&&error?.name==='DshBridgeRemoteError'&&error?.code==='session-not-found')
+                    throw new RuntimeThreadMissingError(thread,error);
+                  throw error;
+                }
                 assertActive(version);
                 assert.equal(result.header.cwd,cwd,'Native Session workspace changed');
                 if(!thread){thread=result.sessionId;await start.onRuntimeThreadId(thread);assertActive(version);}

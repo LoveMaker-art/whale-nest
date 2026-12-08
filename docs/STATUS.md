@@ -2,14 +2,14 @@
 
 ## 当前交付与待验
 
-截至 2026-12-08 12:30（北京时间），鲸栖正式发行版本为 **1.4.1**（GitHub 标签 `v1.4.1` / 固定提交 `470d79e`；ClawNest `v1.4.1` 镜像 `img-2afc-e6a2095e-2f2befdf` 已发布，既有商店商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审待审核）；本地已完成通知策略优化（默认 `23:00–09:00` 静默、日记 2h 冷却上限、隔夜日记/超 3h 分享静默不补发、统一早间队列放行错峰，受影响回归 64/64 通过），并在测试源机 SSH `44982` 激活源码候选 `notify-opt-20261208`（同步将 `44982` 静默调为 `23:00–09:00`）完成 Linux 策略与全服务健康验收；该批代码变更暂留本机待确认提交/发版。
+截至 2026-12-08 17:20（北京时间），鲸栖 GitHub 正式发行最新版本为 **1.4.2**（GitHub 标签 `v1.4.2` / 固定提交 `e3344fa`，`immutable = true`，含通知策略优化：默认 `23:00–09:00` 静默、日记 2h 冷却上限、隔夜日记/超 3h 分享静默不补发、统一早间队列放行错峰，三份公开资产与更新路径解析验收通过）；本次按指令仅发 GitHub，ClawNest 平台保持 `v1.4.1` 镜像与送审状态不变。测试源机 SSH `44982` 已先期激活同源源码候选 `notify-opt-20261208`（`awakeTo=23`）并通过 Linux 策略与全服务健康验收。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.4.1`；已推送 `origin/main`，含全仓 6 处去死板口令/正则、ClawChat 平台头剥离与每日自然错峰 | [package.json](../package.json)、Git 标签 `v1.4.1`、受影响定向回归（169 + 25 + 45 + 真实 DSH）与 `check` / `check:vendor` 全通过 |
-| GitHub 发行 | `1.4.1`／`v1.4.1` 已公开（`immutable = true`），三份资产摘要与源机匿名回下载逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.1)、[版本说明](releases/1.4.1.md)，12 月 7 日 |
+| 本地源码 | package 版本 `1.4.2`；已推送 `origin/main`，含通知策略优化（`9dd9738`）与 `1.4.2` 发行准备（`e3344fa`） | [package.json](../package.json)、Git 标签 `v1.4.2`、独立干净检出 `npm run check` / `check:vendor` / `test:distribution` 1/1 / `test:deployment` 18/18 全通过 |
+| GitHub 发行 | `1.4.2`／`v1.4.2` 已公开（`immutable = true`），三份资产匿名回下载与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.2)、[版本说明](releases/1.4.2.md)，12 月 8 日 |
 | 源实例 | `44982`（原 `41180`），底包为 GitHub `1.4.1`／代际 `116`，当前激活源码候选 `notify-opt-20261208`（`awakeTo=23`，恢复点 `2026-12-08T033901135Z-before-source`），磁盘 24%（余 7.5G） | 12 月 8 日 `source-mode.mjs preflight` & `activate` 通过；Linux 策略复核通过，`8896/8897/8898/47822` 全 200、`8897/` 匿名 403、`oom=0`、唯一 SDK |
 | ClawNest 镜像／商品 | `v1.4.1` 镜像 `img-2afc-e6a2095e-2f2befdf`（`clone_code: 2afc-e6a2095e-2f2befdf`）已 `published`；商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审（`shop_review_status = submitted`） | 12 月 8 日审批 `apr_01M99R14BKRXKY0MX55WED8A1Y`（模板 `tpl_31835eec652c`，6 语确认，默认规格 `plus`）；`clawchat_compatible` 为 `null`、商店审核需数天，通过前不视为已上架 |
 | 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，但称呼与邀约措辞仍是 1.3.0 修复前行为，此后未连接 |
@@ -17,8 +17,8 @@
 
 ### 正式包与恢复点
 
-- 独立干净检出（`470d79e`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
-- 正式包共 514 文件／`10,241,713` 字节，SHA-256 为 `1d6e115f04f54c78eb4cbd7250cf5925b14f12aa2da9270e7a2f59038820313e`；清单摘要见[版本说明](releases/1.4.1.md)。
+- 独立干净检出（`e3344fa`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
+- 正式包共 514 文件／`10,242,597` 字节，SHA-256 为 `d507fedc4db917855976ec63dc8a32b850ba0d958dbb9e806b6551dc5e15d5a7`；清单摘要见[版本说明](releases/1.4.2.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-07T074133446Z-before-source`（当前源候选前最近恢复点；旧冻结与冗余验证目录已按用户要求清理，释放 6.6 GB）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。

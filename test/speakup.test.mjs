@@ -78,7 +78,8 @@ test('contact clock obeys Beijing hours, and stopping contact does not stop the 
  const f=await fixture(t);f.policy.configure({contactEnabled:true,idleMinutes:0});
  f.setTime('2026-11-16T00:59:00Z');assert.equal(f.policy.contactReason(),'quiet-hours');
  f.setTime('2026-11-16T01:00:00Z');assert.equal(f.policy.contactReason(),null);
- f.setTime('2026-11-16T14:00:00Z');assert.equal(f.policy.contactReason(),'quiet-hours');
+ f.setTime('2026-11-16T14:59:00Z');assert.equal(f.policy.contactReason(),null);
+ f.setTime('2026-11-16T15:00:00Z');assert.equal(f.policy.contactReason(),'quiet-hours');
  f.setTime('2026-11-16T13:00:00Z');f.policy.configure({contactEnabled:false});
  assert.equal(f.policy.contactReason(),'contact-disabled');assert.equal(f.policy.maintenanceReason(),null);
 });

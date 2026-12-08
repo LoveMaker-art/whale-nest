@@ -648,7 +648,7 @@ test('call gateway and song publication start on first binding and survive a Run
   assert.equal(options.image.enabled,true);
   assert.equal(options.expressions.enabled,true);assert.equal(options.expressions.stickerChance,0.5);
   assert.equal(options.memory.automatic,true);assert.deepEqual(options.memory.consolidateTimes,['21:00']);
-  assert.equal(options.activities.automatic,true);assert.equal(options.activities.maxDailyBackgroundModelCalls,5);
+  assert.equal(options.activities.automatic,true);assert.equal(options.activities.maxDailyBackgroundModelCalls,20);
   assert.equal(options.qq.nativeModules,true);assert.ok(!options.qq.enabled);
   await writeFile(instancePath,JSON.stringify(options));
   await writeFile(connectBin,'#!'+process.execPath+'\n'+

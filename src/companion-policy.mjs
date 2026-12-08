@@ -15,6 +15,8 @@ export function localClock(at,zone='Asia/Shanghai') {
 }
 const terminal=new Set(['confirmed','failed','cancelled','suppressed']);
 const CONTACT_STALE_MS=15*60*1000;
+const BROWSE_STALE_MS=3*60*60*1000;
+const DIARY_MAX_COOLDOWN_MIN=120;
 const DEFAULT_SAFETY_CEILING=20;
 const LEGACY_SHARED_CEILING=5;
 const emptyByKind=()=>({contact:0,browse:0,diary:0,memory:0,call_summary:0,reply_notice:0,qq_social:0});
@@ -25,7 +27,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  if(rawCeiling!==undefined)assert.ok(Number.isInteger(rawCeiling)&&rawCeiling>=0&&rawCeiling<=100,'Invalid background safety ceiling');
  options=withCompanionDefaults(options);
  const scope=ownerScope(options),legacyScope=hash([options.instanceId,routeKey(route),senderKey(route)]),file=join(resolve(options.dataDir),'companion-policy.json');
- const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,callInviteEnabled:true,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:22,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
+ const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,callInviteEnabled:true,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:23,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
  const state=readState(file,initial);
  assert.ok(state.scope===scope||state.schema===1&&state.scope===legacyScope,'Companion policy belongs to another owner');
  state.schema=2;state.scope=scope;state.settings={...initial.settings,...state.settings};
@@ -93,8 +95,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60)return 'quiet-hours';
   if(message){
    if(now()-state.lastOwnerAt<s.idleMinutes*60000)return 'owner-recently-active';
-   if(!continuing&&now()-state.lastAutomaticAt<s.cooldownMinutes*60000)return 'cooldown';
+   const cd=kind==='diary'?Math.min(s.cooldownMinutes,DIARY_MAX_COOLDOWN_MIN):s.cooldownMinutes;
+   if(!continuing&&now()-state.lastAutomaticAt<cd*60000)return 'cooldown';
    if(day().automaticMessages>s.maxProactivePerDay||!continuing&&day().automaticMessages>=s.maxProactivePerDay)return 'daily-message-limit';
+   if(!continuing){const morning=dailyOffsets(c.date).contact;if(morning>0&&c.minutes<s.awakeFrom*60+morning)return 'morning-jitter';}
   }else{
    const blocked=budgetBlocked(kind);
    if(blocked)return blocked;
@@ -214,14 +218,22 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   job.reply=text??'';job.finishedAt=now();const silent=!text||text==='[SKIP]'||parseReply(text).silent;
   job.state=job.cancelRequested?'suppressed':completed&&!silent?'awaiting-delivery':completed?'suppressed':'failed';save();return {...job};
  }
+ function isStaleDelivery(job){
+  if(job.deliveryHeld)return false;
+  const c=clock();
+  if(job.kind==='contact')return (Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt))||activeCall(options);
+  if(job.kind==='diary')return Boolean(job.date&&job.date!==c.date);
+  if(job.kind==='browse'){
+   const ref=Number.isFinite(job.finishedAt)?job.finishedAt:job.startedAt;
+   return Boolean(job.date&&job.date!==c.date)||(Number.isFinite(ref)&&now()-ref>BROWSE_STALE_MS);
+  }
+  return false;
+ }
  function delivery(id,{begin=false,confirmed=false,continuing=false}={}){const job=state.jobs[id];assert.ok(job,'Unknown background delivery');
   if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();save();return null;}
   if(job.cancelRequested||['cancelled','suppressed','failed'].includes(job.state))return 'suppressed';
   if(job.state==='confirmed'||job.deliveryHeld&&!continuing)return 'held';
-  if(job.kind==='contact'&&!job.deliveryHeld){
-   const stale=Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt);
-   if(stale||activeCall(options)){job.state='suppressed';save();return 'suppressed';}
-  }
+  if(isStaleDelivery(job)){job.state='suppressed';save();return 'suppressed';}
   const blocked=reason({message:true,kind:job.kind,continuing:continuing&&job.deliveryHeld});if(blocked)return blocked;
   if(job.route&&!available(job.route))return 'channel-unavailable';
   if(begin){job.deliveryHeld=true;job.deliveryDate=clock().date;day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
@@ -237,6 +249,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   try{
    const blocked=reason();if(blocked)return {state:'blocked',reason:blocked};
    if(backgroundPressure())return {state:'blocked',reason:'memory-pressure'};
+   let swept=false;for(const j of Object.values(state.jobs))if(j.state==='awaiting-delivery'&&isStaleDelivery(j)){j.state='suppressed';swept=true;}if(swept)save();
    const active=Object.values(state.jobs).find(j=>!terminal.has(j.state)&&!['queued','deferred'].includes(j.state));if(active)return {state:'waiting',jobId:active.id};
    const c=clock(),s=state.settings;
    let job=Object.values(state.jobs).find(j=>['queued','deferred'].includes(j.state)&&j.date===c.date&&!j.cancelRequested);
@@ -269,8 +282,6 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(activeCall(options))return 'active-call';
   if(backgroundPressure())return 'memory-pressure';
   const blocked=reason({kind:'contact',message:true})??reason({kind:'contact'});if(blocked)return blocked;
-  const c=clock(),offsets=dailyOffsets(c.date);
-  if(offsets.contact>0&&c.minutes<state.settings.awakeFrom*60+offsets.contact)return 'morning-jitter';
   if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
   const resolved=target();return resolved.ok?null:resolved.reason;
  }

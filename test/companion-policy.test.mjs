@@ -232,3 +232,62 @@ test('daily jitter prevents mechanical 09:00 and 21:00 clock-punching while stay
  for(let i=0;i<7;i++){at=Date.parse('2026-11-26T01:00:00Z')+i*86400_000;seen.add(policy.status().todayOffsets.contact);}
  assert.ok(seen.size>=4,'Offsets vary naturally across days');
 });
+
+test('default quiet hours 23:00-09:00, 2h diary cooldown, overnight suppression and morning delivery jitter',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-notify-opt-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let at=Date.parse('2026-12-07T06:00:00Z'); // 14:00+08
+ const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+ const options={instanceId:'notify-opt',dataDir,owners:[route],clawchat:{route}};
+ const policy=createCompanionPolicy(options,route,{now:()=>at});
+ const s=policy.status().settings;
+ assert.equal(s.awakeFrom,9);assert.equal(s.awakeTo,23);
+
+ // 1. Browse at 18:07+08, diary written at 21:37+08 (>2h after browse, <4h ordinary cooldown) -> delivers same evening!
+ at=Date.parse('2026-12-07T10:07:00Z'); // 18:07+08
+ const b1=await policy.tick({dispatch:j=>{policy.accept(j.id,'s','b1');return true;}});
+ assert.equal(policy.getJob(b1.jobId).kind,'browse');
+ policy.finish(['b1'],{text:'刷到《红豆》翻唱',completed:true});
+ assert.equal(policy.delivery(b1.jobId,{begin:true}),null);
+ policy.delivery(b1.jobId,{confirmed:true});
+
+ at=Date.parse('2026-12-07T13:45:00Z'); // 21:45+08 (3h38m after browse: ordinary contact still in 4h cooldown, diary uses 2h cap)
+ assert.equal(policy.contactReason(),'cooldown');
+ const d1=await policy.tick({hasDiarySources:()=>true,dispatch:j=>{policy.accept(j.id,'s','d1');return true;}});
+ assert.equal(policy.getJob(d1.jobId).kind,'diary');
+ policy.finish(['d1'],{text:'2026-12-07 伙伴日记',completed:true});
+ assert.equal(policy.delivery(d1.jobId,{begin:true}),null,'Diary uses 2h cooldown cap so evening delivery succeeds');
+ policy.delivery(d1.jobId,{confirmed:true});
+
+ // 2. Quiet hours start at 23:00+08 (22:30+08 is still awake, 23:00+08 is quiet-hours)
+ at=Date.parse('2026-12-07T14:30:00Z'); // 22:30+08
+ assert.notEqual(policy.status().blockedReason,'quiet-hours');
+ at=Date.parse('2026-12-07T15:00:00Z'); // 23:00+08
+ assert.equal(policy.status().blockedReason,'quiet-hours');
+
+ // 3. Overnight held diary is suppressed next morning without consuming next-day quota or blocking tick()
+ at=Date.parse('2026-12-08T13:45:00Z'); // 21:45+08 next day
+ const d2=await policy.tick({hasDiarySources:()=>true,dispatch:j=>{policy.accept(j.id,'s','d2');return true;}});
+ policy.finish(['d2'],{text:'2026-12-08 伙伴日记',completed:true});
+ // Suppose owner was chatting until 22:30 so d2 was not delivered that night, then next morning 09:00+08 arrives:
+ at=Date.parse('2026-12-09T01:00:00Z'); // 2026-12-09 09:00+08
+ assert.equal(policy.delivery(d2.jobId,{begin:true}),'suppressed','Overnight diary must silently archive instead of firing at 09:00');
+ assert.equal(policy.getJob(d2.jobId).state,'suppressed');
+ assert.equal(policy.status().usage.automaticMessages,0);
+
+ // 4. Queued noticeDelivery / delivery also respects morning-jitter at 09:00 sharp
+ const noticeId='whalenest-bili-notice-'+'b'.repeat(64);
+ const offsets=policy.status().todayOffsets;
+ assert.equal(policy.noticeDelivery(noticeId,{begin:true}),'morning-jitter','Notice must not fire at 09:00 sharp');
+ at=Date.parse('2026-12-09T01:00:00Z')+offsets.contact*60_000;
+ assert.equal(policy.noticeDelivery(noticeId,{begin:true}),null,'Notice fires cleanly once morning jitter elapses');
+ policy.noticeDelivery(noticeId,{confirmed:true});
+
+ // 5. Stale browse (>3h old) is suppressed rather than delivered late
+ at=Date.parse('2026-12-09T06:00:00Z'); // 14:00+08
+ const b2=await policy.tick({dispatch:j=>{policy.accept(j.id,'s','b2');return true;}});
+ assert.equal(policy.getJob(b2.jobId).kind,'browse');
+ policy.finish(['b2'],{text:'下午刷到的视频',completed:true});
+ at=Date.parse('2026-12-09T09:05:00Z'); // 17:05+08 (>3h later)
+ assert.equal(policy.delivery(b2.jobId,{begin:true}),'suppressed');
+ assert.equal(policy.getJob(b2.jobId).state,'suppressed');
+});

@@ -118,10 +118,12 @@ export function createQQGateway(config, {fetchImpl = fetch, now = Date.now} = {}
     const headers = token ? {Authorization:'Bearer '+token} : {};
     const result = await request(new URL('get_login_info',url.href.endsWith('/')?url:url.href+'/').href,{},headers);
     assert.equal(result.status,'ok','OneBot身份核验未完成');
-    assert.equal(number(result.data?.user_id),String(selected.uin),'OneBot与SnowLuma的机器人身份不一致');
+    const rawUserId = String(result.data?.user_id ?? '').trim();
+    if (!rawUserId || rawUserId === '0') return {state: 'reconnecting'};
+    assert.equal(number(rawUserId),String(selected.uin),'OneBot与SnowLuma的机器人身份不一致');
     const state = await request(new URL('get_status',url.href.endsWith('/')?url:url.href+'/').href,{},headers);
     assert.equal(state.status,'ok','OneBot在线状态未确认');
-    return state.data?.online===true ? {state:'online',botQQ:String(selected.uin),name:String(result.data.nickname??'').slice(0,100)} : {state:'reconnecting'};
+    return state.data?.online===true ? {state:'online',botQQ:String(selected.uin),name:String(result.data?.nickname??result.data?.nick??'').trim().slice(0,100)} : {state:'reconnecting'};
   }
 
   function qr(value) {
@@ -179,14 +181,14 @@ export function createQQGateway(config, {fetchImpl = fetch, now = Date.now} = {}
         const data = await call('/api/login-info');
         const info = data.selfInfo ?? data;
         return info.online === true && number(info.uin)
-          ? {state: 'online', botQQ: number(info.uin), name: String(info.nick ?? '').slice(0, 100)}
+          ? {state: 'online', botQQ: number(info.uin), name: String(info.nick ?? info.nickname ?? '').trim().slice(0, 100)}
           : {state: info.online === false ? 'offline' : 'waiting'};
       }
       const data = await call('/api/QQLogin/CheckLoginStatus', {});
       if (data.isLogin === true && data.isOffline !== true) {
         const info = await call('/api/QQLogin/GetQQLoginInfo', {});
         assert.ok(info.online === true && number(info.uin), 'QQ网关尚未完成在线账号核验');
-        return {state: 'online', botQQ: number(info.uin), name: String(info.nick ?? '').slice(0, 100)};
+        return {state: 'online', botQQ: number(info.uin), name: String(info.nick ?? info.nickname ?? '').trim().slice(0, 100)};
       }
       const phase = String(data.loginPhase ?? '').toLowerCase();
       return {state: data.loginError ? 'failed' : data.isOffline ? 'offline'

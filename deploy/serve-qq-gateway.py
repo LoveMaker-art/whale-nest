@@ -16,9 +16,14 @@ import sys
 import time
 import traceback
 import urllib.request
-from qq_gateway_lifecycle import stop_desktop
+from qq_gateway_lifecycle import group_alive, leader_alive, stop_desktop
 from qq_login_window import QQLoginWindow, login_window_due
 from qq_gateway_memory import GatewayMemory, process_memory
+
+API_FAILURE_THRESHOLD = 5
+API_BACKOFF_BASE = 1.0
+API_BACKOFF_MAX = 8.0
+STARTUP_REFRESH_INTERVAL = 30.0
 
 os.umask(0o077)
 # Keep private child crashes from filling the product disk with kernel cores.
@@ -121,18 +126,126 @@ def command(args):
                           check=True).stdout
 
 
-def api(route, data=None, token=None):
+def api(route, data=None, token=None, timeout=10):
     headers = {'content-type': 'application/json'}
     if token:
         headers['x-snowluma-token'] = token
     request = urllib.request.Request('http://127.0.0.1:5099/api/' + route,
                                      data=None if data is None else json.dumps(data).encode(),
                                      headers=headers)
-    with urllib.request.urlopen(request, timeout=35) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         value = json.load(response)
     if value.get('success') is False:
         raise RuntimeError('SnowLuma operation failed: ' + route.split('/')[0])
     return value
+
+
+def refresh_startup_info(startup_probe, current=None, cmd=None):
+    """Refresh coreEpoch/identity from startup-status.mjs without caching stale boot values."""
+    if not startup_probe or not startup_probe.exists():
+        return current or {}
+    try:
+        argv = cmd if cmd is not None else ['/usr/local/bin/node', str(startup_probe)]
+        check = subprocess.run(argv, capture_output=True, timeout=8, check=True)
+        parsed = json.loads(check.stdout)
+        if isinstance(parsed, dict):
+            return parsed
+    except (subprocess.SubprocessError, ValueError, OSError):
+        pass
+    return current or {}
+
+
+def poll_snowluma_state(fetch_processes, qq_pid, failures, reauth=None):
+    """Tolerate transient SnowLuma API jitter with bounded exponential backoff."""
+    try:
+        processes = fetch_processes()
+        own = next((p for p in processes if p.get('pid') == qq_pid), {})
+        if own.get('connected'):
+            return True, own.get('loggedIn') is True, 0, 0.0
+        failures += 1
+        if failures >= API_FAILURE_THRESHOLD:
+            raise RuntimeError('SnowLuma lost the managed QQ connection')
+        return False, False, failures, min(API_BACKOFF_MAX, API_BACKOFF_BASE * (2 ** (failures - 1)))
+    except RuntimeError:
+        raise
+    except Exception as error:
+        if reauth is not None and getattr(error, 'code', None) == 401:
+            try:
+                reauth()
+                processes = fetch_processes()
+                own = next((p for p in processes if p.get('pid') == qq_pid), {})
+                if own.get('connected'):
+                    return True, own.get('loggedIn') is True, 0, 0.0
+            except Exception:
+                pass
+        failures += 1
+        if failures >= API_FAILURE_THRESHOLD:
+            raise RuntimeError('SnowLuma API unavailable after consecutive failures') from error
+        return False, False, failures, min(API_BACKOFF_MAX, API_BACKOFF_BASE * (2 ** (failures - 1)))
+
+
+def cleanup_orphans(directory, display_lock=Path('/tmp/.X99-lock'), session_bus=None):
+    """Drain orphaned child groups and stale locks left behind by a previous SIGKILLed guardian."""
+    me = os.getpid()
+    live_dbus = False
+    for name in ('qq', 'snowluma', 'dbus', 'xvfb'):
+        record_file = directory / (name + '-process.json')
+        if not record_file.exists():
+            continue
+        try:
+            record = json.loads(record_file.read_text())
+        except (OSError, ValueError):
+            record_file.unlink(missing_ok=True)
+            continue
+        manager_pid = record.get('managedBy')
+        child_pid = record.get('pid')
+        if isinstance(manager_pid, int) and manager_pid > 0 and manager_pid != me and leader_alive(manager_pid):
+            if name == 'dbus':
+                live_dbus = True
+            continue
+        if isinstance(child_pid, int) and child_pid > 0 and child_pid != me:
+            for sig, wait_sec in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 1.0)):
+                if not leader_alive(child_pid) and not group_alive(child_pid):
+                    break
+                try:
+                    os.killpg(child_pid, sig)
+                except ProcessLookupError:
+                    try:
+                        os.kill(child_pid, sig)
+                    except ProcessLookupError:
+                        pass
+                except PermissionError:
+                    pass
+                until = time.monotonic() + wait_sec
+                while (leader_alive(child_pid) or group_alive(child_pid)) and time.monotonic() < until:
+                    time.sleep(.05)
+        record_file.unlink(missing_ok=True)
+    if display_lock and display_lock.exists():
+        stale_lock = True
+        try:
+            lock_pid = int(display_lock.read_text().strip())
+            if lock_pid > 0 and leader_alive(lock_pid):
+                stale_lock = False
+        except (OSError, ValueError):
+            stale_lock = True
+        if stale_lock:
+            try:
+                display_lock.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if display_lock == Path('/tmp/.X99-lock'):
+                x_socket = Path('/tmp/.X11-unix/X99')
+                try:
+                    if x_socket.exists() and x_socket.stat().st_uid == os.getuid():
+                        x_socket.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    bus_path = session_bus if session_bus is not None else (directory / 'session-bus')
+    if not live_dbus and bus_path and bus_path.exists():
+        try:
+            bus_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 startup = {}
@@ -154,10 +267,14 @@ try:
         except (subprocess.SubprocessError, ValueError):
             reason = 'startup-waiting'
         save(snow / 'managed-status.json', {'ready': False, 'reason': reason,
+                                           'coreEpoch': startup.get('coreEpoch'),
+                                           'identity': startup.get('identity'),
+                                           'platformInstanceId': startup.get('platformInstanceId'),
                                            'at': int(time.time() * 1000)})
         time.sleep(1)
     if stopping:
         raise SystemExit(0)
+    cleanup_orphans(snow)
     with socket.socket() as port_probe:
         port_probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port_probe.bind(('127.0.0.1', 5099))
@@ -228,7 +345,7 @@ try:
         raise RuntimeError('SnowLuma console unavailable')
     save(snow / 'session.json', {'token': token})
     # Attach only the freshly started managed QQ process, never all user QQs.
-    api('processes/' + str(qq.pid) + '/load', {}, token)
+    api('processes/' + str(qq.pid) + '/load', {}, token, timeout=35)
     for _ in range(60):
         own = next((p for p in api('processes', token=token).get('list', []) if p['pid'] == qq.pid), {})
         if own.get('connected'):
@@ -239,6 +356,9 @@ try:
     else:
         raise RuntimeError('Managed QQ hook did not connect')
     last_auth = time.monotonic()
+    last_startup_refresh = time.monotonic()
+    api_failures = 0
+    last_online = False
     memory = GatewayMemory()
     last_memory_sample = 0
     last_window_check = 0
@@ -254,10 +374,20 @@ try:
     generated_at = None
     unknown_since = None
     print('QQ desktop and SnowLuma started; account login is checked separately.', flush=True)
+
+    def renew_token():
+        global token, last_auth
+        token = api('login', {'password': password})['token']
+        save(snow / 'session.json', {'token': token})
+        last_auth = time.monotonic()
+
     while not stopping:
         if any(proc.poll() is not None for proc in children):
             raise RuntimeError('Managed QQ dependency exited')
         tick = time.monotonic()
+        if startup_probe.exists() and tick - last_startup_refresh >= STARTUP_REFRESH_INTERVAL:
+            startup = refresh_startup_info(startup_probe, startup)
+            last_startup_refresh = tick
         if tick - last_memory_sample >= 5:
             sample = memory.read()
             last_memory_sample = tick
@@ -272,17 +402,27 @@ try:
                     'memoryEffective': sample['effective'], 'sample': memory.samples[-1]})
                 raise ResourceStop()
         if time.monotonic() - last_auth > 20 * 60:
-            token = api('login', {'password': password})['token']
-            save(snow / 'session.json', {'token': token})
-            last_auth = time.monotonic()
-        processes = api('processes', token=token).get('list', [])
-        own = next((p for p in processes if p['pid'] == qq.pid), {})
-        if not own.get('connected'):
-            raise RuntimeError('SnowLuma lost the managed QQ connection')
-        online = own.get('loggedIn') is True
+            try:
+                renew_token()
+            except Exception:
+                pass
+        connected, online, api_failures, api_backoff = poll_snowluma_state(
+            lambda: api('processes', token=token).get('list', []),
+            qq.pid, api_failures, reauth=renew_token)
+        if not connected:
+            save(snow / 'managed-status.json', {'ready': True, 'qqProcessConnected': False,
+                       'loggedIn': last_online, 'coreEpoch': startup.get('coreEpoch'),
+                       'identity': startup.get('identity'), 'platformInstanceId': startup.get('platformInstanceId'),
+                       'memoryCurrent': sample.get('current'), 'memoryEffective': sample.get('effective'),
+                       'deferBackground': memory.deferred, 'at': int(time.time() * 1000)})
+            wait_until = time.monotonic() + api_backoff
+            while not stopping and time.monotonic() < wait_until:
+                time.sleep(min(.25, max(0.0, wait_until - time.monotonic())))
+            continue
+        last_online = online
         request_file = login / 'request.json'
         request = read(request_file) if request_file.exists() else None
-        fresh_request = request and request.get('id') != request_id and abs(time.time() * 1000 - request.get('requestedAt', 0)) < 30000
+        fresh_request = request and request.get('id') and not request.get('wakeOnly') and request.get('id') != request_id and abs(time.time() * 1000 - request.get('requestedAt', 0)) < 30000
         if fresh_request:
             request_id = request['id']
             pending = {'id': request_id, 'refresh': request.get('refresh') is True,

@@ -921,3 +921,36 @@ test('quiet-hours delivery gate holds offpeak results until awake or owner speak
   policy.input('睡不着聊会儿', { id: 'owner-msg-1', route: clawchat });
   assert.equal(checkUpdateDeliveryGate(offpeakNight, policy, {}, () => at), null);
 });
+
+test('unlinking QQ after scheduling/confirming an update prioritizes cancel and falls back result notice to ClawChat owner without crashing',async t=>{
+  // Case 1: QQ-requested update cancelled after QQ unlink
+  const f1=await fixture(t);
+  await f1.service.perform(qq,{action:'check'},'检查更新');
+  const job1=await f1.service.perform(qq,{action:'confirm',version:next},'确认更新 '+next);
+  // Unlink QQ from owners
+  f1.options.owners=[clawchat];
+  // Owner cancels from ClawChat
+  const cancelRes=await f1.service.perform(clawchat,{action:'cancel',version:next},'取消更新 '+next);
+  assert.equal(cancelRes.state,'cancel-requested');
+  const prog1=await executePluginUpdate(f1.options,job1.jobId,{...f1,deferTerminalDelivery:true});
+  assert.equal(prog1.phase,'cancelled','Cancelled update must settle cleanly even after QQ unlink');
+  await f1.service.tick({notices:false});
+  const notice1=f1.notices.get(updateResultId(job1.jobId,'cancelled'));
+  assert.ok(notice1,'Cancelled notice must fall back to ClawChat owner route');
+  assert.equal(notice1.route.channel,'clawchat');
+  assert.equal(f1.service.active(),false,'Delegated fallback notice must not keep update active forever');
+
+  // Case 2: QQ-requested queued update without cancel after QQ unlink fails cleanly (no unhandled throw) and notifies ClawChat
+  const f2=await fixture(t);
+  await f2.service.perform(qq,{action:'check'},'检查更新');
+  const job2=await f2.service.perform(qq,{action:'confirm',version:next},'确认更新 '+next);
+  f2.options.owners=[clawchat];
+  const prog2=await executePluginUpdate(f2.options,job2.jobId,{...f2,deferTerminalDelivery:true});
+  assert.equal(prog2.phase,'failed','Invalid QQ requester route must settle to failed instead of crashing in a loop');
+  assert.equal(f2.calls.length,0);
+  await f2.service.tick({notices:false});
+  const notice2=f2.notices.get(updateResultId(job2.jobId,'failed'));
+  assert.ok(notice2,'Failed notice must fall back to ClawChat owner route');
+  assert.equal(notice2.route.channel,'clawchat');
+  assert.equal(f2.service.active(),false);
+});

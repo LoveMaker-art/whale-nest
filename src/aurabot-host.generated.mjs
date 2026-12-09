@@ -78,6 +78,7 @@ export function apply(ctx, adapters = {}) {
     // 改机器人号后旧连接的核对结果立刻失效，必须重新核对才能处理消息或完成向导。
     if (before.botQQ !== cfg.botQQ) {
       wrongAccount = ''
+      botNickname = ''
       if (onebotState === 'connected') onebot.restart()
     }
     secrets()
@@ -126,6 +127,7 @@ export function apply(ctx, adapters = {}) {
   // 连上后先核对登录的是不是机器人号，核对通过前不处理任何消息；不是就断开，不再自动重连
   let loginOk = false
   let wrongAccount = ''
+  let botNickname = ''
   // 核对期间收到的事件先攒着：核对通过就补处理，核对失败就丢掉。
   // 直接丢弃的话，刚连上那几百毫秒里主人发的消息就没了（登录核对要等一次 get_login_info 往返）。
   let verifying = false
@@ -137,10 +139,12 @@ export function apply(ctx, adapters = {}) {
     verifying = true
     pendingEvents = []
     try {
-      let uin = ''
+      let uin = '', nick = ''
       try {
         const info = await onebot.call('get_login_info', {}, { timeoutMs: 10000 })
-        uin = String(info?.user_id ?? '')
+        const rawUin = String(info?.user_id ?? '').trim()
+        uin = /^[1-9]\d*$/.test(rawUin) ? rawUin : ''
+        nick = String(info?.nickname ?? '').trim().slice(0, 100)
       } catch (error) {
         logger.child('onebot').warn('核对登录的 QQ 号失败：', error.message)
       }
@@ -153,6 +157,7 @@ export function apply(ctx, adapters = {}) {
       if (await snowluma.confirmLogin(uin)) {
         loginOk = true
         wrongAccount = ''
+        if (nick) botNickname = nick
         // 把核对期间攒下的补上（按到达顺序）
         const queued = pendingEvents
         pendingEvents = []
@@ -169,8 +174,12 @@ export function apply(ctx, adapters = {}) {
   /** 核对通过后的事件都在这里处理（onEvent 直接调，核对期间攒下的也会补到这里）。 */
   function handleEvent(ev) {
     if (!hub) return
-    if (ev.self_id != null && String(ev.self_id) !== String(cfg.botQQ)) {
-      loginOk = false; wrongAccount = String(ev.self_id); pendingEvents = []; onebot.stop(); return
+    if (ev.self_id != null) {
+      const evSelf = String(ev.self_id).trim()
+      if (!/^[1-9]\d*$/.test(evSelf)) return
+      if (evSelf !== String(cfg.botQQ)) {
+        loginOk = false; wrongAccount = evSelf; pendingEvents = []; onebot.stop(); return
+      }
     }
     if (adapters.onQQEvent?.(ev)) return
     // 模块能看到所有原始事件（加群、撤回、好友申请……），只看不拦
@@ -1598,7 +1607,7 @@ export function apply(ctx, adapters = {}) {
 
   return {
     hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge, ready: booted,
-    qqConnectionState: () => ({ transport: onebotState, verified: loginOk, wrongAccount: Boolean(wrongAccount) }),
+    qqConnectionState: () => ({ transport: onebotState, verified: loginOk, wrongAccount: Boolean(wrongAccount), ...(botNickname ? { botNickname } : {}) }),
     get stickers() { return use('stickers') },
     get qzone() { return use('diary') },
     get mood() { return use('mood') },

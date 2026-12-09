@@ -97,3 +97,29 @@ test('an unobserved Core preparation remains pending without submitting restarts
   const result=await reloadBinding(configPath,{host,probe:async()=>false,wait:async()=>{},activate:()=>assert.fail('No first-binding restart')});
   assert.equal(result.state,'pending');assert.equal(readState(job).state,'pending');
 });
+
+test('unenabled and unlogged QQ desktop heartbeat stoppage does not permanently lock ClawChat in startup-initializing',t=>{
+  const {options,identity,put}=fixture(t);
+  put('first-binding',{identity,platformInstanceId:'new-instance',avatar:{state:'confirmed'}});
+  put('managed-liveware',{legacy:{url:'stable'},publication:{url:'managed'}});
+  put('song-liveware',{url:'song'});
+  const gateway=join(options.dataDir,'qq');
+  options.qq={enabled:false,gateway:{loginQrFile:join(gateway,'login/qr.json')}};
+  const file=join(gateway,'managed-status.json');
+  // Stopped guardian when QQ is disabled/unlogged -> ClawChat background allowed
+  writeState(file,{ready:false,reason:'stopped',coreEpoch:'new',at:Date.now()});
+  assert.equal(startupStatus(options).backgroundAllowed,true);
+  // Heartbeat stopped for >120s when QQ is disabled/unlogged -> does not lock permanently
+  writeState(file,{ready:true,loggedIn:false,platformInstanceId:'new-instance',identity,at:Date.now()-180000});
+  assert.equal(startupStatus(options).backgroundAllowed,true);
+  // Stale startup-waiting for >120s when QQ is disabled/unlogged -> does not lock permanently
+  writeState(file,{ready:false,reason:'startup-waiting',coreEpoch:'new',at:Date.now()-180000});
+  assert.equal(startupStatus(options).backgroundAllowed,true);
+  // When QQ IS enabled or loggedIn, long-stale heartbeat still holds background work
+  options.qq.enabled=true;
+  writeState(file,{ready:true,loggedIn:true,platformInstanceId:'new-instance',identity,at:Date.now()-180000});
+  assert.equal(startupStatus(options).backgroundAllowed,false);
+  // startup-deferred with matching coreEpoch unlocks background work
+  writeState(file,{ready:false,reason:'startup-deferred',coreEpoch:'new',at:Date.now()});
+  assert.equal(startupStatus(options).backgroundAllowed,true);
+});

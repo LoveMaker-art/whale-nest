@@ -36,6 +36,13 @@ export function updateProgress(options, id) {
 
 export const updateResultId=(id,phase)=>'whalenest-update-result-'+hash([id,phase]);
 
+export function resolveUpdateNoticeRoute(options, route) {
+  if (route && resolveDeliveryTarget(options, {origin: route}).ok) return route;
+  const fallback = options.clawchat?.route;
+  if (route?.channel === 'qq' && fallback && resolveDeliveryTarget(options, {origin: fallback}).ok) return fallback;
+  return null;
+}
+
 function lease(path) {
   // SQLite releases the writer lock even when the worker exits unexpectedly.
   const database=new DatabaseSync(path);
@@ -153,9 +160,9 @@ function resultText(job, progress) {
 
 function liveResultDelivery(loadOptions, request) {
   return {async sendText(intent) {
-    const options=loadOptions(), route=request.route;
+    const options=loadOptions(), route=resolveUpdateNoticeRoute(options, intent?.route ?? request.route);
     const unavailable=()=>Object.assign(new Error('Original private chat is unavailable'),{definitelyNotSent:true});
-    if (options.instanceId!==request.instanceId || !resolveDeliveryTarget(options,{origin:route}).ok) throw unavailable();
+    if (options.instanceId!==request.instanceId || !route) throw unavailable();
     if (route.channel==='clawchat') {
       if (!await connectUpdateHost(options).identity()) throw unavailable();
       return clawchatTextDelivery(options,route).sendText(intent);
@@ -181,7 +188,6 @@ function liveResultDelivery(loadOptions, request) {
 async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,deferTerminalDelivery=false,activate=ensureRuntimeActivation,platform,now=Date.now}={}, suppliedRequest, locked=false) {
   const files=updateFiles(options), request=suppliedRequest??readState(files.request,null);
   if (request?.id!==id || request.instanceId!==options.instanceId) return;
-  assert.ok(resolveDeliveryTarget(options,{origin:request.route}).ok,'Update requester is no longer the verified owner');
   const file=updateProgress(options,id);
   mkdirSync(files.directory,{recursive:true,mode:0o700});
   const unlock=locked?()=>{}:lease(join(files.directory,'worker.sqlite'));
@@ -228,6 +234,12 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
   };
   try {
     if (terminal.has(progress.phase)) return progress;
+    if(cancelled()&&['queued','awaiting-platform-confirmation'].includes(progress.phase)&&(!progress.platform||progress.platform.state==='awaiting-consent')){
+      save({phase:'cancelled'});return progress;
+    }
+    if (['queued','awaiting-platform-confirmation'].includes(progress.phase) && !resolveDeliveryTarget(options,{origin:request.route}).ok) {
+      throw new Error('Update requester is no longer the verified owner');
+    }
     host??=connectUpdateHost(options);
     // Never replay an old worker's connector mutation intent. Preserve its
     // evidence for the user to verify through the official update entry.
@@ -236,9 +248,6 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
       progress.reason==='legacy-connector-task-manual') {
       save({phase:'uncertain',reason:'legacy-connector-task-manual'});
       return progress;
-    }
-    if(cancelled()&&['queued','awaiting-platform-confirmation'].includes(progress.phase)&&(!progress.platform||progress.platform.state==='awaiting-consent')){
-      save({phase:'cancelled'});return progress;
     }
     const platformPhase=['queued','platform-updating','awaiting-platform-confirmation'].includes(progress.phase)
       ||progress.phase==='uncertain'&&progress.reason?.startsWith('platform-');
@@ -353,13 +362,14 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
       if (terminal.has(progress.phase)||progress.phase==='uncertain') {
         const key=updateResultId(id,progress.phase);
         const notices=progress.notices??{};
+        const noticeRoute=resolveUpdateNoticeRoute(options,request.route)??request.route;
         if (deferTerminalDelivery&&terminal.has(progress.phase)) {
           if (!notices[key]||notices[key].state==='pending') {
-            notices[key]={id:key,route:request.route,text:resultText(request,progress),state:'handover'};
+            notices[key]={id:key,route:noticeRoute,text:resultText(request,progress),state:'handover'};
             save({notices,completedAt:progress.completedAt??now()});
           }
         } else if (delivery) {
-          notices[key]??={id:key,route:request.route,text:resultText(request,progress),state:'pending'};
+          notices[key]??={id:key,route:noticeRoute,text:resultText(request,progress),state:'pending'};
           await deliverIntent({outbox:notices},key,delivery,()=>save({notices}));
         }
       }
@@ -375,35 +385,42 @@ export async function executePluginUpdate(options,id,dependencies={}) {
   const existing=readState(updateProgress(options,id),null);
   if(existing?.phase==='scheduled')return existing;
   if(!request.plan)return executeSinglePluginUpdate(options,id,dependencies,request);
-  assert.ok(resolveDeliveryTarget(options,{origin:request.route}).ok,'Update requester is no longer the verified owner');
   mkdirSync(files.directory,{recursive:true,mode:0o700});
   const unlock=lease(join(files.directory,'worker.sqlite'));
   if(!unlock)return;
   let progress;
   try {
-    const host=dependencies.host??connectUpdateHost(options);
-    progress=await runPluginUpdatePlan(options,request,{
-      host,
-      readProgress:jobId=>readState(updateProgress(options,jobId),null),
-      writeProgress:(jobId,value)=>writeState(updateProgress(options,jobId),value),
-      isCurrentWorker:dependencies.isCurrentWorker??(entry=>isInstalledUpdateWorker(entry,fileURLToPath(import.meta.url))),
-      runStep:child=>executeSinglePluginUpdate(options,child.id,{...dependencies,host,delivery:undefined,deferTerminalDelivery:false},child,true),
-    });
     const nowFn=dependencies.now??Date.now;
+    const currentParent=readState(updateProgress(options,id),null);
+    if(terminal.has(currentParent?.phase))return currentParent;
+    if(!request.cancelRequestedAt && (!currentParent || currentParent.phase==='queued') && !resolveDeliveryTarget(options,{origin:request.route}).ok) {
+      progress={...(currentParent??{cursor:0}),phase:'failed',reason:'preflight',completedAt:nowFn(),updatedAt:nowFn()};
+      writeState(updateProgress(options,id),progress);
+    } else {
+      const host=dependencies.host??connectUpdateHost(options);
+      progress=await runPluginUpdatePlan(options,request,{
+        host,
+        readProgress:jobId=>readState(updateProgress(options,jobId),null),
+        writeProgress:(jobId,value)=>writeState(updateProgress(options,jobId),value),
+        isCurrentWorker:dependencies.isCurrentWorker??(entry=>isInstalledUpdateWorker(entry,fileURLToPath(import.meta.url))),
+        runStep:child=>executeSinglePluginUpdate(options,child.id,{...dependencies,host,delivery:undefined,deferTerminalDelivery:false},child,true),
+      });
+    }
     if(terminal.has(progress.phase)&&progress.completedAt===undefined) {
       progress={...progress,completedAt:nowFn(),updatedAt:nowFn()};
       writeState(updateProgress(options,id),progress);
     }
     if(terminal.has(progress.phase)||progress.phase==='uncertain') {
       const key=updateResultId(id,progress.phase),notices=progress.notices??{};
+      const noticeRoute=resolveUpdateNoticeRoute(options,request.route)??request.route;
       if(dependencies.deferTerminalDelivery&&terminal.has(progress.phase)) {
         if(!notices[key]||notices[key].state==='pending') {
-          notices[key]={id:key,route:request.route,text:resultText(request,progress),state:'handover'};
+          notices[key]={id:key,route:noticeRoute,text:resultText(request,progress),state:'handover'};
           progress={...progress,notices,completedAt:progress.completedAt??nowFn(),updatedAt:nowFn()};
           writeState(updateProgress(options,id),progress);
         }
       } else if(dependencies.delivery) {
-        notices[key]??={id:key,route:request.route,text:resultText(request,progress),state:'pending'};
+        notices[key]??={id:key,route:noticeRoute,text:resultText(request,progress),state:'pending'};
         await deliverIntent({outbox:notices},key,dependencies.delivery,()=>{
           progress={...progress,notices,updatedAt:nowFn()};
           writeState(updateProgress(options,id),progress);

@@ -11,3 +11,4 @@ export function withCompanionDefaults(options) {
 // Character interests let a fresh instance explore before its owner chooses
 // topics. An explicitly saved empty list continues to disable topic discovery.
 export const defaultInterests = Object.freeze(['音乐','美食','有趣的日常']);
+export const defaultTimezone = 'Asia/Shanghai';

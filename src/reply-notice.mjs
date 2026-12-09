@@ -16,13 +16,14 @@ export function createReplyNarrator(ctx, {policy, getConfig, getPersona, firstBi
     const append = prose => [withRequiredCommands(prose, ...(notice.commands ?? [])), notice.appendix].filter(Boolean).join('\n\n');
     const fallback = () => append(notice.fallback);
     let reservation, usage, complete = false;
+    const noticePolicy = notice.allowQuietHours === true ? { ignoreQuietHours: true } : undefined;
     try {
-      if (!current() || !llm || (firstBinding ? policy.backgroundPressure() : policy.maintenanceReason('reply_notice'))) return fallback();
+      if (!current() || !llm || (firstBinding ? policy.backgroundPressure() : policy.maintenanceReason('reply_notice', noticePolicy))) return fallback();
       const model = defaultModel(ctx, getConfig());
       if (!model) return fallback();
       const persona = getPersona();
       const signal = AbortSignal.timeout(timeout);
-      if (!firstBinding) reservation = policy.reserveNotice();
+      if (!firstBinding) reservation = policy.reserveNotice(noticePolicy);
       const request = async () => {
         let prose = '';
         const facts = (notice.facts ?? notice.fallback).slice(0, 1000);

@@ -6,6 +6,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname,join } from 'node:path';
 import { writeState } from '../src/state.mjs';
 import { createFirstBinding, firstBindingPorts, prepareFirstBinding } from '../src/first-binding.mjs';
+import { clawchatTextDelivery } from '../src/clawchat-text.mjs';
 import {recoverBindingTransition} from '../src/binding-transition.mjs';
 import {sourceIdentity,sourceTarget,inspectSourceCandidate} from '../src/source-candidate.mjs';
 import { bridgeDirectory, bootBridge } from './bridge-helper.mjs';
@@ -230,7 +231,7 @@ if(a[0]==='config'){console.log(fs.readFileSync(a[a.indexOf('--config')+1],'utf8
 if(a[0]==='__clawnest-state'){console.log(fs.readFileSync(stateFile,'utf8'));process.exit(0);}
 const input = JSON.parse(a[a.indexOf('--input-json')+1]);
 let result;
-if (name === 'clawchat_mention_message') result = {messageId:'real-path-fixture-message'};
+if (name === 'clawchat_send_message' || name === 'clawchat_mention_message') result = {messageId:'real-path-fixture-message'};
 else if (name === 'clawchat_get_account_profile') result = {id:'bot-user',avatar_url:fs.existsSync(profile)?fs.readFileSync(profile,'utf8'):''};
 else if (name === 'clawchat_upload_avatar_image') {
   if (!fs.readFileSync(input.filePath).subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) process.exit(2);
@@ -249,7 +250,7 @@ console.log(JSON.stringify({requestId:id,status:'succeeded',result}));
     return state.avatar.state === 'confirmed' && state.greeting.state === 'delegated';
   }, 16000);
   const delivered = (await readFile(tools, 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.equal(delivered.filter(x => x.name === 'clawchat_mention_message').length, 0);
+  assert.equal(delivered.filter(x => x.name === 'clawchat_send_message' || x.name === 'clawchat_mention_message').length, 0);
   assert.equal(parse(file).greeting.state, 'delegated');
   assert.equal((await bridge.request('companionStatus', {})).companion.settings.contactEnabled,true);
   await bridge.close();
@@ -260,4 +261,26 @@ console.log(JSON.stringify({requestId:id,status:'succeeded',result}));
   await bridge.request('create', {sessionId:'first-real-chat',whalenestChatId:'dm-alice',cwd:f.root,model:f.options.model});
   await bridge.turn('first-real-chat','first-user-message','你好呀');
   assert.equal((await readFile(tools, 'utf8')).trim().split('\n').length, delivered.length);
+});
+
+test('clawchatTextDelivery sends direct private text via clawchat_send_message without mentions and requires real messageId', async () => {
+  const calls = [];
+  const options = { clawchat: { delivery: { connectBin: '/fixture/connect', configPath: '/fixture/connect.json', ownerDisplay: '主人' } } };
+  const route = { channel: 'clawchat', kind: 'private', account: 'agent-1', sender: 'owner-1', conversation: 'dm-1' };
+  const delivery = clawchatTextDelivery(options, route, async (bin, args, opts) => {
+    calls.push({ bin, args, opts });
+    return { stdout: JSON.stringify({ status: 'succeeded', result: { messageId: 'msg-direct-1' } }) };
+  });
+  const receipt = await delivery.sendText({ id: 'req-direct-1', text: '晚上好呀' });
+  assert.deepEqual(receipt, { messageId: 'msg-direct-1' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].bin, '/fixture/connect');
+  assert.deepEqual(calls[0].args.slice(0, 7), ['tool', 'call', 'clawchat_send_message', '--agent', 'agent-1', '--request-id', 'req-direct-1']);
+  assert.equal(calls[0].args[calls[0].args.indexOf('--config') + 1], '/fixture/connect.json');
+  const input = JSON.parse(calls[0].args[calls[0].args.indexOf('--input-json') + 1]);
+  assert.deepEqual(input, { chatId: 'dm-1', chatType: 'direct', text: '晚上好呀' });
+  assert.equal(Object.hasOwn(input, 'mentions'), false);
+
+  const missingAck = clawchatTextDelivery(options, route, async () => ({ stdout: JSON.stringify({ status: 'succeeded', result: {} }) }));
+  await assert.rejects(() => missingAck.sendText({ id: 'req-direct-2', text: 'hi' }), /acknowledgement is missing/);
 });

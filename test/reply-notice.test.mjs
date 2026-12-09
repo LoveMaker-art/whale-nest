@@ -64,3 +64,25 @@ test('a blocked, failed, late or unusable model answer keeps the necessary facts
   });
   assert.equal(await unsuitable.narrate(result),expected);
 });
+
+test('allowQuietHours forwards ignoreQuietHours to policy maintenance and reservation checks',async()=>{
+  const calls=[],reasons=[],reserves=[];
+  const llm={stream(options){calls.push(options);return (async function*(){
+    yield {type:'text-delta',text:'我更新好回来啦，继续聊吧。'};
+    yield {type:'finish',reason:{kind:'stop'}};
+  })();}};
+  const policy={
+    maintenanceReason:(kind,opts)=>{reasons.push({kind,opts});return opts?.ignoreQuietHours?null:'quiet-hours';},
+    backgroundPressure:()=>false,
+    reserveNotice(opts){reserves.push(opts);return 'quiet-ok';},
+    settle(){},
+  };
+  const narrate=createReplyNarrator({get:()=>llm},{policy,getConfig:()=>({model:{provider:'fixture',model:'test'}}),getPersona:()=>({name:'大肥鱼',body:'当前人格'})});
+  const base={kind:'plugin-update-result:completed',facts:'鲸栖已更新到 1.4.3',fallback:'我已经更新到 1.4.3 啦。'};
+  assert.equal(await narrate(base),'我已经更新到 1.4.3 啦。');
+  assert.equal(calls.length,0);
+  assert.equal(await narrate({...base,allowQuietHours:true}),'我更新好回来啦，继续聊吧。');
+  assert.equal(calls.length,1);
+  assert.deepEqual(reasons.at(-1),{kind:'reply_notice',opts:{ignoreQuietHours:true}});
+  assert.deepEqual(reserves,[{ignoreQuietHours:true}]);
+});

@@ -17,7 +17,7 @@ export {readBoundClawChatAgentId} from './clawchat-state.mjs';
 
 const exec = promisify(execFile);
 const defaultAvatar = fileURLToPath(new URL('./assets/whalenest-avatar.png', import.meta.url));
-const textTool = 'clawchat_mention_message';
+const textTool = 'clawchat_send_message';
 const uploadTool = 'clawchat_upload_avatar_image';
 
 // The platform enables this only on an unpaired, clean, preinstalled instance.

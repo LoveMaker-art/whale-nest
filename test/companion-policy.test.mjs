@@ -291,3 +291,24 @@ test('default quiet hours 23:00-09:00, 2h diary cooldown, overnight suppression 
  assert.equal(policy.delivery(b2.jobId,{begin:true}),'suppressed');
  assert.equal(policy.getJob(b2.jobId).state,'suppressed');
 });
+
+test('isQuietHours and ignoreQuietHours allow authorized reply notices during quiet hours without bypassing pause or budget',async t=>{
+ const f=await fixture(t,2);
+ f.setTime('2026-12-07T06:00:00Z'); // 14:00+08 awake
+ assert.equal(f.policy.isQuietHours(),false);
+ assert.equal(f.policy.isQuietHours(Date.parse('2026-12-07T16:00:00Z')),true); // 00:00+08 quiet
+ f.setTime('2026-12-07T16:00:00Z'); // 00:00+08 quiet
+ assert.equal(f.policy.isQuietHours(),true);
+ assert.equal(f.policy.maintenanceReason('reply_notice'),'quiet-hours');
+ assert.equal(f.policy.maintenanceReason('reply_notice',{ignoreQuietHours:true}),null);
+ const id=f.policy.reserveNotice({ignoreQuietHours:true});
+ assert.ok(id);
+ f.policy.settle(id,{complete:true});
+ assert.equal(f.policy.status().usage.byKind.reply_notice,1);
+ // Pause still blocks even with ignoreQuietHours
+ f.policy.configure({paused:true});
+ assert.equal(f.policy.maintenanceReason('reply_notice',{ignoreQuietHours:true}),'paused');
+ assert.throws(()=>f.policy.reserveNotice({ignoreQuietHours:true}),/paused/);
+ f.policy.configure({paused:false,awakeFrom:0,awakeTo:24});
+ assert.equal(f.policy.isQuietHours(),false);
+});

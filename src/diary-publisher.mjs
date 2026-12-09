@@ -110,7 +110,10 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
    await check(record.date);
    if(!['pending','uncertain'].includes(record.state)||progress.attempts>=8){
     if(record.state==='pending')record.state='uncertain';progress.closedAt=now();save();
-    notify({id:'whalenest-publication-result-'+hash([record.id,record.state]),text:record.date+'的动态发布结果：'+view(record).message});
+    const summary=view(record);
+    const fallback=record.date+'的动态发布结果：'+summary.message;
+    const facts='日记日期：'+record.date+'；动态发布状态：'+record.state+'。'+summary.message+(record.momentId?'（动态编号 '+record.momentId+'）':'');
+    notify({id:'whalenest-publication-result-'+hash([record.id,record.state]),text:fallback,replyNotice:{kind:'diary-publication',facts,fallback}});
    }
   }
  }

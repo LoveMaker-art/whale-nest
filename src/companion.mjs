@@ -49,11 +49,19 @@ import {cleanText} from '../vendor/aurabot/src/core/text.js';
 import {createReplyNarrator, replyFactsGuide} from './reply-notice.mjs';
 import {createQQConnection} from './qq-connection.mjs';
 import {createPluginUpdates} from './plugin-updates.mjs';
+import {activeCall} from './call-state.mjs';
 import {applyQQTransition, finishQQTransition, recoverQQTransition} from './qq-transition.mjs';
 import {withCompanionDefaults} from './companion-defaults.mjs';
 
 let active = false;
 const enabledModules = new Set(['memory', 'mood', 'bili', 'stickers', 'speakup', 'diary', 'voice', 'companion-management']);
+
+export function checkUpdateDeliveryGate(intent, policy, settings = {}, now = Date.now) {
+  if (intent.source === 'plugin-update-available' && !settings.confirmed && intent.route.channel !== policy.status().settings.proactivePlatform) return 'suppressed';
+  if (intent.noticeDeadline && !settings.confirmed && now() >= intent.noticeDeadline) return 'suppressed';
+  if (!settings.confirmed && intent.deferQuietHours && policy.isQuietHours() && !(policy.status().lastOwnerAt > (intent.completedAt ?? 0))) return 'quiet-hours';
+  return null;
+}
 
 /** SDK host for Aurabot's original module kernel. One instance per DSH process.
  * Adapter code authenticates the envelope before calling receive; model text
@@ -125,6 +133,12 @@ export async function createCompanion(ctx, options, ports = {}) {
     const pluginUpdates=createPluginUpdates(options,ports.configPath,{
       now:ports.now,target:policy.target,
       busy:()=>policy.startupPending()||policy.backgroundPressure()||ctx.agents.list().some(agent=>agent.status!=='idle'),
+      offpeak:{
+        lastOwnerAt:()=>policy.status().lastOwnerAt,
+        isQuietHours:at=>policy.isQuietHours(at),
+        hasQuietHours:()=>{const s=policy.status().settings;return !(s.awakeFrom===0&&s.awakeTo===24);},
+        activeCall:()=>activeCall(options),
+      },
       notify(intent){
         if(state.outbox[intent.id])return;
         state.outbox[intent.id]={...intent,state:'pending'};
@@ -539,6 +553,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       abortBiliInbox:()=>biliFeatures?.inbox.abort(),
       acceptBackground:(id,sessionId,inputId)=>policy.accept(id,sessionId,inputId),
       tickPluginUpdates:pluginUpdates.tick,
+      pluginUpdateActive:pluginUpdates.active,
       firstGreeting(current) {
         const name=personas.current().name;
         const fallback='嗨，我是'+name+'。你来啦，想先聊点什么？';
@@ -546,8 +561,8 @@ export async function createCompanion(ctx, options, ports = {}) {
       },
       completeBackgroundTurn:(ids,text,completed)=>{const job=policy.jobForInput(ids);return job?.kind==='contact'?policy.finish(ids,{text:discovery.contactText(text,{excludeJobId:job.id}),completed}):companion?.finish(ids,{text,completed});},
       backgroundDelivery:(intent,settings={})=>{
-        if(intent.source==='plugin-update-available'&&!settings.confirmed&&intent.route.channel!==policy.status().settings.proactivePlatform)return 'suppressed';
-        if(intent.noticeDeadline&&!settings.confirmed&&(ports.now??Date.now)()>=intent.noticeDeadline)return 'suppressed';
+        const gate=checkUpdateDeliveryGate(intent,policy,settings,ports.now??Date.now);
+        if(gate)return gate;
         const contentJob=intent.companionJobId&&policy.getJob(intent.companionJobId);
         if(contentJob?.kind==='diary'&&!settings.confirmed&&!contentJob.deliveryHeld&&companion.diary.read(contentJob.date).state==='deleted'){
           policy.cancelJob(contentJob.id);return 'suppressed';

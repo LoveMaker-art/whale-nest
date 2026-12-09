@@ -60,6 +60,9 @@ test('unknown reconciliation has a bounded end and one result notification; it n
  const p=f.create({readStatus:()=>({status:'indeterminate'}),now:()=>clock,notify:n=>notices.push(n)}),draft=p.preview('2026-11-14');await p.publish(draft.date,draft.text);
  for(let n=0;n<12;n++){clock+=120000;await p.reconcile();}
  assert.equal(notices.length,1);assert.equal((await p.check(draft.date)).state,'uncertain');assert.equal(f.calls.filter(a=>a[2]==='clawchat_create_moment').length,1);
+ assert.equal(notices[0].replyNotice?.kind,'diary-publication');
+ assert.equal(notices[0].replyNotice?.fallback,notices[0].text);
+ assert.match(notices[0].replyNotice?.facts,/2026-11-14/);
 });
 test('only explicit retry after definite failure can create another publication attempt',async t=>{
  const f=await fixture(t);f.options.activities.momentPublicationEnabled=true;f.setWriteStatus('failed');const p=f.create(),draft=p.preview('2026-11-14');await p.publish(draft.date,draft.text);

@@ -27,6 +27,8 @@ test('Existing Core bridge owns Aurabot sessions and native schedule cold activa
   assert.equal(await bridge.control('liveSessions'), 1);
   await assert.rejects(bridge.request('resume', { sessionId: 'missing-native-session', whalenestChatId: 'dm-alice' }),
     error => error.code === 'session-not-found' && error.message === 'DSH Session missing-native-session does not exist');
+  await assert.rejects(bridge.request('history', { sessionId: 'missing-native-session' }),
+    error => error.code === 'session-not-found' && error.message === 'DSH Session missing-native-session does not exist');
   await bridge.request('resume', { sessionId: id, whalenestChatId: 'dm-alice' });
   assert.equal(await bridge.control('liveSessions'), 1);
   await assert.rejects(bridge.control('resolveUnknown'), /no trusted route/);

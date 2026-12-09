@@ -2,8 +2,8 @@
   "schema": 1,
   "prerequisites": {
     "clawchatIntegration": {
-      "minimumVersion": "0.2.27",
-      "upgradeVersion": "0.2.27",
+      "minimumVersion": "0.3.3",
+      "upgradeVersion": "0.3.3",
       "officialOnly": true
     }
   },

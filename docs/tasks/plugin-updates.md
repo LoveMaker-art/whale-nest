@@ -30,7 +30,7 @@
 ## 版本兼容
 
 发行版逐段比较，`dev.20` 高于 `dev.9`，同基础版本正式版高于预发布版；目标须高于已装版。
-现行 1.4.1 最低官方连接器为 `0.2.27`；固定随包 Runtime 库版本与实例运行版本分别核对。
+现行发行基线最低官方连接器为 `0.3.3`（由 `src/assets/update-requirements.json` 声明）；固定随包 Runtime 库版本与实例运行版本分别核对。
 聊天更新核对 Linux x64、数据格式、主人归属、安装来源与摘要。历史 `core`、`coreCapabilities`、`dsh`、`dshVersions` 不作为门槛，不调用 Core／DSH `--version` 设限。
 官方连接器要求由 `prerequisites.clawchatIntegration` 表达，最低版本与确切升级目标分开；达标不重复安装或降级。历史定制实例若需要迁移，明确报告，不盲目替换。
 

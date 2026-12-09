@@ -10,6 +10,7 @@ async function optionalNative(name){
 }
 const [skillModule,presetModule,sessionPersistenceModule]=await Promise.all([optionalNative('@deepseek-ai/dsh-skill'),optionalNative('@deepseek-ai/dsh-agent-presets'),optionalNative('@deepseek-ai/dsh-session-persistence')]);
 const renderSkillContent=skillModule?.renderSkillContent,resolveSessionPreset=presetModule?.resolveSessionPreset,SessionPersistenceNotFoundError=sessionPersistenceModule?.SessionPersistenceNotFoundError;
+const isMissingPersistedSession=(error,sessionId)=>typeof SessionPersistenceNotFoundError==='function'&&error instanceof SessionPersistenceNotFoundError&&error.sessionId===sessionId;
 
 /** Owns only the native DSH handles obtained through the agents interface.
  * The caller supplies trusted conversation/business ownership; this module
@@ -117,7 +118,7 @@ export function createDshBridgeSessions(ctx,{companion,pageHistoryEvents}){
     handles.set(String(handle.agent.id),handle);
     return {sessionId:String(handle.agent.id),header:handle.agent.session.header};
    }catch(error){
-    if(typeof SessionPersistenceNotFoundError==='function'&&error instanceof SessionPersistenceNotFoundError&&error.sessionId===sessionId)
+    if(isMissingPersistedSession(error,sessionId))
      throw bridgeError('session-not-found',`DSH Session ${sessionId} does not exist`);
     throw error;
    }
@@ -157,8 +158,16 @@ export function createDshBridgeSessions(ctx,{companion,pageHistoryEvents}){
   },
   async history(params){
    const id=requestString(params,'sessionId'),handle=handles.get(id);
-   const snapshot=handle?{meta:handle.agent.session.header,events:nativeSessionEvents(handle.agent.session)}
-    :await inspectNativeSession(ctx.sessionPersistence,id);
+   let snapshot;
+   if(handle)snapshot={meta:handle.agent.session.header,events:nativeSessionEvents(handle.agent.session)};
+   else{
+    try{snapshot=await inspectNativeSession(ctx.sessionPersistence,id);}
+    catch(error){
+     if(isMissingPersistedSession(error,id))
+      throw bridgeError('session-not-found',`DSH Session ${id} does not exist`);
+     throw error;
+    }
+   }
    return {header:snapshot.meta,...pageHistoryEvents([...snapshot.events],params)};
   },
   async discover(){

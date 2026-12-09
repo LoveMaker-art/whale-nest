@@ -1,6 +1,7 @@
 import {startupStatus} from './startup-state.mjs';
 import {activeCall} from './call-state.mjs';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {readState,writeState} from './state.mjs';
@@ -19,20 +20,53 @@ const BROWSE_STALE_MS=3*60*60*1000;
 const DIARY_MAX_COOLDOWN_MIN=120;
 const DEFAULT_SAFETY_CEILING=20;
 const LEGACY_SHARED_CEILING=5;
+const ONBOARDING_WINDOW_MS=72*60*60*1000;
+const SILENT_ICEBREAK_MIN_MS=2*60*60*1000;
+const SILENT_ICEBREAK_MAX_MS=48*60*60*1000;
+const FIRST_VOICE_MAX_TURNS=4;
+const CALL_HINT_MIN_TURNS=3;
 const emptyByKind=()=>({contact:0,browse:0,diary:0,memory:0,call_summary:0,reply_notice:0,qq_social:0});
+function hasHistoricalSessions(dataDir){
+ const rt=readState(join(dataDir,'runtime.json'),null);
+ if(rt&&['sessions','externalRoutes','inputs','externalInputs','outbox'].some(k=>rt[k]&&Object.keys(rt[k]).length>0))return true;
+ if(existsSync(join(dataDir,'aurabot','speakup.json')))return true;
+ const qqSessions=readState(join(dataDir,'aurabot','sessions.json'),null);
+ if(qqSessions&&typeof qqSessions==='object'&&Object.keys(qqSessions).length>0)return true;
+ return false;
+}
 export function createCompanionPolicy(options,route,{now=Date.now,available=()=>true,memoryPressure=instanceMemoryPressure}={}) {
  const rawLimit=options?.activities?.maxDailyBackgroundModelCalls;
  const rawCeiling=options?.activities?.backgroundSafetyCeiling;
  if(rawLimit!==undefined)assert.ok(Number.isInteger(rawLimit)&&rawLimit>=0&&rawLimit<=100,'Invalid background request ceiling');
  if(rawCeiling!==undefined)assert.ok(Number.isInteger(rawCeiling)&&rawCeiling>=0&&rawCeiling<=100,'Invalid background safety ceiling');
  options=withCompanionDefaults(options);
- const scope=ownerScope(options),legacyScope=hash([options.instanceId,routeKey(route),senderKey(route)]),file=join(resolve(options.dataDir),'companion-policy.json');
+ const dataDir=resolve(options.dataDir),scope=ownerScope(options),legacyScope=hash([options.instanceId,routeKey(route),senderKey(route)]),file=join(dataDir,'companion-policy.json');
+ const existed=existsSync(file);
  const initial={schema:2,scope,settings:{automatic:options.activities.automatic===true,contactEnabled:options.activities.contactEnabled!==false,callInviteEnabled:true,proactivePlatform:'clawchat',paused:false,timezone:'Asia/Shanghai',awakeFrom:9,awakeTo:23,idleMinutes:120,cooldownMinutes:240,maxProactivePerDay:2,maxBrowsePerDay:1,diaryHour:21,interests:[...defaultInterests]},lastOwnerAt:now(),lastAutomaticAt:0,days:{},jobs:{},reservations:{}};
  const state=readState(file,initial);
  assert.ok(state.scope===scope||state.schema===1&&state.scope===legacyScope,'Companion policy belongs to another owner');
  state.schema=2;state.scope=scope;state.settings={...initial.settings,...state.settings};
+ if(!state.onboarding){
+  const opt=options.onboarding?.enabled;
+  const freshEnabled=opt===true||(opt!==false&&options.clawchat?.firstBinding===true);
+  const eligible=Boolean(freshEnabled&&!existed&&!hasHistoricalSessions(dataDir));
+  state.onboarding=eligible
+   ?{eligible:true,boundAt:now(),ownerTurns:0,firstVoiceDone:false,silentIcebreak:'pending',callHintDone:false,graduatedAt:null}
+   :{eligible:false,boundAt:null,ownerTurns:0,firstVoiceDone:false,silentIcebreak:'ineligible',callHintDone:false,graduatedAt:null};
+ }else{
+  const o=state.onboarding;
+  state.onboarding={
+   eligible:Boolean(o.eligible),
+   boundAt:Number.isFinite(o.boundAt)?o.boundAt:null,
+   ownerTurns:Number.isInteger(o.ownerTurns)&&o.ownerTurns>=0?o.ownerTurns:0,
+   firstVoiceDone:Boolean(o.firstVoiceDone),
+   silentIcebreak:typeof o.silentIcebreak==='string'?o.silentIcebreak:(o.eligible?'pending':'ineligible'),
+   callHintDone:Boolean(o.callHintDone),
+   graduatedAt:Number.isFinite(o.graduatedAt)?o.graduatedAt:null,
+  };
+ }
  if(!state.contact){
-  const legacy=readState(join(resolve(options.dataDir),'aurabot','speakup.json'),{});
+  const legacy=readState(join(dataDir,'aurabot','speakup.json'),{});
   if(legacy.count>0){
    const date=localClock(legacy.last||now()).date,bucket=state.days[date]??={modelRequests:0,automaticMessages:0,inputTokens:0,outputTokens:0,byKind:emptyByKind()};
    assert.equal(bucket.automaticMessages,0,'Existing QQ and ClawChat contact counts require explicit reconciliation');
@@ -51,10 +85,33 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const c=clock(at);
   return c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60;
  }
- for(const job of Object.values(state.jobs))if(job.state==='running')job.state='uncertain';
+ for(const job of Object.values(state.jobs)){
+  if(job.state==='running')job.state='uncertain';
+  if(job.onboarding==='silent-icebreak'&&job.state==='uncertain'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='uncertain';
+ }
  for(const job of Object.values(state.jobs))if(job.kind==='share'&&!terminal.has(job.state)&&!job.deliveryHeld&&job.state!=='uncertain'){
   job.cancelRequested=true;job.state='cancelled';job.retiredReason='original-speakup-replaces-share';
  }
+ function refreshOnboarding(at=now()){
+  const o=state.onboarding;
+  if(!o?.eligible||o.graduatedAt!==null||!Number.isFinite(o.boundAt))return false;
+  const elapsed=at-o.boundAt;
+  let dirty=false;
+  if(elapsed>=ONBOARDING_WINDOW_MS){
+   o.graduatedAt=at;
+   if(o.silentIcebreak==='pending')o.silentIcebreak='expired';
+   dirty=true;
+  }else if(elapsed>SILENT_ICEBREAK_MAX_MS&&o.silentIcebreak==='pending'){
+   o.silentIcebreak='expired';
+   dirty=true;
+  }
+  if(dirty)save();
+  return o.graduatedAt===null;
+ }
+ function isSilentOwnerLocked(){
+  return Boolean(state.onboarding?.eligible&&state.onboarding.ownerTurns===0);
+ }
+ refreshOnboarding();
  save();let ticking=false;
  const gateway=options.qq?.gateway;
  const gatewayStatus=gateway?.type==='snowluma'&&gateway.loginQrFile
@@ -93,14 +150,14 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return null;
  }
  const target=()=>resolveDeliveryTarget(options,{automatic:true,preferred:state.settings.proactivePlatform,available});
- function reason({message=false,externalNotice=false,kind,continuing=false}={}) {
+ function reason({message=false,externalNotice=false,kind,continuing=false,silentIcebreak=false}={}) {
   const s=state.settings,c=clock();
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(s.paused)return 'paused';
   if(kind==='contact'?!s.contactEnabled:!s.automatic&&!externalNotice)return kind==='contact'?'contact-disabled':'automatic-disabled';
   if(c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60)return 'quiet-hours';
   if(message){
-   if(now()-state.lastOwnerAt<s.idleMinutes*60000)return 'owner-recently-active';
+   if(!silentIcebreak&&now()-state.lastOwnerAt<s.idleMinutes*60000)return 'owner-recently-active';
    const cd=kind==='diary'?Math.min(s.cooldownMinutes,DIARY_MAX_COOLDOWN_MIN):s.cooldownMinutes;
    if(!continuing&&now()-state.lastAutomaticAt<cd*60000)return 'cooldown';
    if(day().automaticMessages>s.maxProactivePerDay||!continuing&&day().automaticMessages>=s.maxProactivePerDay)return 'daily-message-limit';
@@ -144,11 +201,15 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const diary=s.diaryHour>0&&hasQuietHours?Math.min(dailyOffset(date,'diary-evening',5,40),Math.max(0,s.awakeTo*60-s.diaryHour*60-15)):0;
   return {contact,browse,diary};
  }
- function status(){const c=clock();return {settings:structuredClone(state.settings),date:c.date,todayOffsets:dailyOffsets(c.date),dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
+ function status(){refreshOnboarding();const c=clock();return {settings:structuredClone(state.settings),date:c.date,todayOffsets:dailyOffsets(c.date),dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,onboarding:structuredClone(state.onboarding),jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
  function input(text,{id,route:origin,source='user'}={}){if(source!=='user'||text.includes('运维自测'))return;
   if(origin)assert.ok(origin.kind==='private'&&options.owners?.some(o=>senderKey(o)===senderKey(origin)),'Verified owner interaction required');
   if(id){state.ownerInputs??={};const key=hash([origin?routeKey(origin):'',id]);if(state.ownerInputs[key])return;state.ownerInputs[key]=now();const keys=Object.keys(state.ownerInputs);for(const k of keys.slice(0,Math.max(0,keys.length-256)))delete state.ownerInputs[k];}
-  state.lastOwnerAt=now();save();}
+  state.lastOwnerAt=now();
+  refreshOnboarding();
+  state.onboarding.ownerTurns=(state.onboarding.ownerTurns??0)+1;
+  if(state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='skipped-replied';
+  save();}
  function jobForInput(ids){return Object.values(state.jobs).find(job=>ids.includes(job.inputId));}
  function requestJob(request){
   const message=request.messages.findLast(m=>m.role==='user'&&['user','schedule','aurabot'].includes(m.source?.kind));
@@ -217,17 +278,21 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   save();
  }
  function accept(id,sessionId,inputId){const job=state.jobs[id];assert.ok(job&&['queued','deferred'].includes(job.state)&&!job.cancelRequested,'Job was already accepted');
-  const blocked=reason({kind:job.kind,...(job.kind==='contact'?{message:true}:{})});assert.equal(blocked,null,'Background admission blocked: '+blocked);
+  const blocked=reason({kind:job.kind,...(job.kind==='contact'?{message:true,silentIcebreak:job.onboarding==='silent-icebreak'}:{})});assert.equal(blocked,null,'Background admission blocked: '+blocked);
   job.sessionId=sessionId;job.inputId=inputId;job.state='running';save();}
  function finish(ids,{text,completed=true}={}){const job=jobForInput(ids);if(!job)return null;
   if(job.state==='confirmed')return {...job};
   job.reply=text??'';job.finishedAt=now();const silent=!text||text==='[SKIP]'||parseReply(text).silent;
-  job.state=job.cancelRequested?'suppressed':completed&&!silent?'awaiting-delivery':completed?'suppressed':'failed';save();return {...job};
+  job.state=job.cancelRequested?'suppressed':completed&&!silent?'awaiting-delivery':completed?'suppressed':'failed';
+  if(job.onboarding==='silent-icebreak'&&job.state!=='awaiting-delivery'&&state.onboarding.silentIcebreak==='pending'){
+   state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';
+  }
+  save();return {...job};
  }
  function isStaleDelivery(job){
   if(job.deliveryHeld)return false;
   const c=clock();
-  if(job.kind==='contact')return (Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt))||activeCall(options);
+  if(job.kind==='contact')return (Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt))||activeCall(options)||(job.onboarding==='silent-icebreak'&&state.onboarding.ownerTurns>0);
   if(job.kind==='diary')return Boolean(job.date&&job.date!==c.date);
   if(job.kind==='browse'){
    const ref=Number.isFinite(job.finishedAt)?job.finishedAt:job.startedAt;
@@ -236,11 +301,11 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return false;
  }
  function delivery(id,{begin=false,confirmed=false,continuing=false}={}){const job=state.jobs[id];assert.ok(job,'Unknown background delivery');
-  if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();save();return null;}
+  if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak='sent';save();return null;}
   if(job.cancelRequested||['cancelled','suppressed','failed'].includes(job.state))return 'suppressed';
   if(job.state==='confirmed'||job.deliveryHeld&&!continuing)return 'held';
-  if(isStaleDelivery(job)){job.state='suppressed';save();return 'suppressed';}
-  const blocked=reason({message:true,kind:job.kind,continuing:continuing&&job.deliveryHeld});if(blocked)return blocked;
+  if(isStaleDelivery(job)){job.state='suppressed';if(job.onboarding==='silent-icebreak'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';save();return 'suppressed';}
+  const blocked=reason({message:true,kind:job.kind,continuing:continuing&&job.deliveryHeld,silentIcebreak:job.onboarding==='silent-icebreak'});if(blocked)return blocked;
   if(job.route&&!available(job.route))return 'channel-unavailable';
   if(begin){job.deliveryHeld=true;job.deliveryDate=clock().date;day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
  }
@@ -257,6 +322,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    if(backgroundPressure())return {state:'blocked',reason:'memory-pressure'};
    let swept=false;for(const j of Object.values(state.jobs))if(j.state==='awaiting-delivery'&&isStaleDelivery(j)){j.state='suppressed';swept=true;}if(swept)save();
    const active=Object.values(state.jobs).find(j=>!terminal.has(j.state)&&!['queued','deferred'].includes(j.state));if(active)return {state:'waiting',jobId:active.id};
+   if(isSilentOwnerLocked())return {state:'blocked',reason:'onboarding-silent-wait'};
    const c=clock(),s=state.settings;
    let job=Object.values(state.jobs).find(j=>['queued','deferred'].includes(j.state)&&j.date===c.date&&!j.cancelRequested);
    if(!job){
@@ -285,11 +351,63 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   job.inputIds??=[job.inputId];if(!job.inputIds.includes(String(inputId)))job.inputIds.push(String(inputId));save();
  }
  function contactReason(){
+  if(isSilentOwnerLocked())return 'onboarding-silent-wait';
   if(activeCall(options))return 'active-call';
   if(backgroundPressure())return 'memory-pressure';
   const blocked=reason({kind:'contact',message:true})??reason({kind:'contact'});if(blocked)return blocked;
   if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
   const resolved=target();return resolved.ok?null:resolved.reason;
+ }
+ function silentIcebreakTarget(){
+  const primary=target();
+  if(primary.ok)return primary;
+  if(state.settings.proactivePlatform==='qq'&&primary.reason==='channel-unavailable'&&options.clawchat?.route){
+   const fallback=resolveDeliveryTarget(options,{automatic:true,preferred:'clawchat',available});
+   if(fallback.ok)return {...fallback,fallbackFrom:'qq'};
+  }
+  return primary;
+ }
+ function silentIcebreakReason(){
+  refreshOnboarding();
+  const o=state.onboarding;
+  if(!o?.eligible)return 'onboarding-ineligible';
+  if(o.ownerTurns>0)return 'owner-already-replied';
+  if(o.silentIcebreak!=='pending')return 'silent-icebreak-'+o.silentIcebreak;
+  const elapsed=now()-o.boundAt;
+  if(elapsed<SILENT_ICEBREAK_MIN_MS)return 'silent-icebreak-too-early';
+  if(elapsed>SILENT_ICEBREAK_MAX_MS){o.silentIcebreak='expired';save();return 'silent-icebreak-expired';}
+  if(activeCall(options))return 'active-call';
+  if(backgroundPressure())return 'memory-pressure';
+  const blocked=reason({kind:'contact',message:true,silentIcebreak:true})??reason({kind:'contact',silentIcebreak:true});
+  if(blocked)return blocked;
+  if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
+  const resolved=silentIcebreakTarget();
+  return resolved.ok?null:resolved.reason;
+ }
+ function queueSilentIcebreak(prompt){
+  const blocked=silentIcebreakReason();
+  assert.equal(blocked,null,'Silent icebreak blocked: '+blocked);
+  const resolved=silentIcebreakTarget(),date=clock().date,index=state.contact.sequence++,id='whalenest-job-'+hash([scope,date,'silent-icebreak',index]);
+  const job=state.jobs[id]={id,date,kind:'contact',onboarding:'silent-icebreak',state:'queued',startedAt:now(),prompt,route:resolved.route,targetBasis:resolved.basis};
+  save();return structuredClone(job);
+ }
+ function shouldGuaranteeFirstVoice(){
+  if(!refreshOnboarding())return false;
+  const o=state.onboarding;
+  return o.ownerTurns>=1&&o.ownerTurns<=FIRST_VOICE_MAX_TURNS&&!o.firstVoiceDone;
+ }
+ function markFirstVoiceDone(){
+  if(!state.onboarding||state.onboarding.firstVoiceDone)return false;
+  state.onboarding.firstVoiceDone=true;save();return true;
+ }
+ function shouldInjectCallHint(){
+  if(!refreshOnboarding())return false;
+  const o=state.onboarding;
+  return o.ownerTurns>=CALL_HINT_MIN_TURNS&&!o.callHintDone;
+ }
+ function markCallHintDone(){
+  if(!state.onboarding||state.onboarding.callHintDone)return false;
+  state.onboarding.callHintDone=true;save();return true;
  }
  function contactState(){return {...state.contact,day:clock().date,count:day().automaticMessages};}
  function saveContact(value){for(const key of ['nextAt','last','nudgedFor'])if(Number.isFinite(value[key]))state.contact[key]=value[key];save();}
@@ -298,15 +416,20 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const job=state.jobs[id]={id,date,kind:'contact',state:'queued',startedAt:now(),prompt,...(cueEventId?{cueEventId:String(cueEventId)}:{}),route:resolved.route,targetBasis:resolved.basis};save();return structuredClone(job);
  }
  async function dispatchJob(id,dispatch){const job=state.jobs[id];assert.ok(job&&['queued','deferred'].includes(job.state),'Job cannot dispatch');
+  const isIcebreak=job.onboarding==='silent-icebreak';
   if(job.kind==='contact'){
-   const stale=Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt);
-   if(stale||activeCall(options)){job.state='suppressed';save();return {state:'suppressed',reason:activeCall(options)?'active-call':'stale-contact'};}
+   const stale=Number.isFinite(job.startedAt)&&(now()-job.startedAt>CONTACT_STALE_MS||state.lastOwnerAt>job.startedAt)||(isIcebreak&&state.onboarding.ownerTurns>0);
+   if(stale||activeCall(options)){
+    job.state='suppressed';
+    if(isIcebreak&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';
+    save();return {state:'suppressed',reason:activeCall(options)?'active-call':'stale-contact'};
+   }
   }
   if(backgroundPressure())return {state:'blocked',reason:'memory-pressure'};
-  const blocked=reason({kind:job.kind})??(job.kind==='contact'?reason({kind:'contact',message:true}):null);if(blocked||job.cancelRequested)return {state:'blocked',reason:blocked??'cancelled'};
+  const blocked=reason({kind:job.kind,silentIcebreak:isIcebreak})??(job.kind==='contact'?reason({kind:'contact',message:true,silentIcebreak:isIcebreak}):null);if(blocked||job.cancelRequested)return {state:'blocked',reason:blocked??'cancelled'};
   if(job.route&&!available(job.route))return {state:'blocked',reason:'channel-unavailable'};
   try{const accepted=await dispatch(structuredClone(job));if(!accepted&&job.state==='queued')job.state='deferred';save();return {state:job.state,jobId:id};}
-  catch(error){job.state=job.inputId?'uncertain':'failed';save();throw error;}
+  catch(error){job.state=job.inputId?'uncertain':'failed';if(isIcebreak&&job.state==='uncertain'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='uncertain';save();throw error;}
  }
  function qqOnboarding(){if(state.qqOnboarding)return null;state.qqOnboarding={id:'whalenest-qq-guide-'+hash(scope),at:now(),state:'offered'};save();return {...state.qqOnboarding};}
  function nativeReceipt(id,{messageId,error,attempt=false,done=false,incomplete=false}={}){
@@ -318,10 +441,11 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(done&&job.deliveryHeld){
    job.state=job.nativeUncertain?'uncertain':job.nativeIncomplete?'suppressed':job.nativeReceipts.length===(job.nativeAttempts??0)&&job.nativeReceipts.length?'confirmed':'uncertain';
    if(job.nativeIncomplete)job.deliveryOutcome='partial';
+   if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak=job.state==='confirmed'?'sent':'uncertain';
   }
   save();return structuredClone(job);
  }
- return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
+ return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,shouldInjectCallHint,markCallHintDone,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
 }
 
 export async function* budgetedStream(policy,request,next,maintenance,background){

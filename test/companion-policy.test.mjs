@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {callStateFile} from '../src/call-state.mjs';
 import {writeState} from '../src/state.mjs';
 import {createCompanionPolicy,budgetedStream,localClock} from '../src/companion-policy.mjs';
+import {onboardingCallHintText} from '../src/companion.mjs';
 import {withCompanionDefaults} from '../src/companion-defaults.mjs';
 import {createMemoryAdapter} from '../src/memory-adapter.mjs';
 import {createMemoryPressure} from '../src/memory-pressure.mjs';
@@ -311,4 +312,225 @@ test('isQuietHours and ignoreQuietHours allow authorized reply notices during qu
  assert.throws(()=>f.policy.reserveNotice({ignoreQuietHours:true}),/paused/);
  f.policy.configure({paused:false,awakeFrom:0,awakeTo:24});
  assert.equal(f.policy.isQuietHours(),false);
+});
+
+test('US-002: fresh clone silent icebreak obeys quiet hours, morning jitter, 1x limit, silent lock, early reply, self-test exclusion, 48h expiry and uncertain crash recovery',async t=>{
+ // 1. Bind at 01:00+08 -> 03:00 quiet-hours -> 09:00 morning-jitter -> post-jitter 1x icebreak -> 24h silent lock -> owner reply unlocks -> 72h graduates
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-icebreak-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-07T17:00:00Z'); // 2026-12-08 01:00+08
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'icebreak-1',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  assert.deepEqual(policy.status().onboarding,{eligible:true,boundAt:at,ownerTurns:0,firstVoiceDone:false,silentIcebreak:'pending',callHintDone:false,graduatedAt:null});
+  assert.equal(policy.silentIcebreakReason(),'silent-icebreak-too-early');
+  assert.equal(policy.contactReason(),'onboarding-silent-wait');
+
+  // 03:00+08 (+2h): blocked by quiet-hours
+  at=Date.parse('2026-12-07T19:00:00Z');
+  assert.equal(policy.silentIcebreakReason(),'quiet-hours');
+  assert.equal((await policy.tick({dispatch:()=>{throw Error('must not dispatch in quiet hours');}})).reason,'quiet-hours');
+
+  // 09:00+08 (+8h): blocked by morning-jitter; browse blocked by onboarding-silent-wait
+  at=Date.parse('2026-12-08T01:00:00Z');
+  const offsets=policy.status().todayOffsets;
+  assert.equal(policy.silentIcebreakReason(),'morning-jitter');
+  assert.equal((await policy.tick({dispatch:()=>{throw Error('must not browse before owner speaks');}})).reason,'onboarding-silent-wait');
+
+  // After morning jitter: silent icebreak allowed once
+  at=Date.parse('2026-12-08T01:00:00Z')+offsets.contact*60_000;
+  assert.equal(policy.silentIcebreakReason(),null);
+  const job=policy.queueSilentIcebreak('温和破冰提示');
+  assert.equal(job.kind,'contact');assert.equal(job.onboarding,'silent-icebreak');
+  await policy.dispatchJob(job.id,j=>{policy.accept(j.id,'s1','in-ice-1');return true;});
+  policy.finish(['in-ice-1'],{text:'主人忙的话先忙你的，有空再来找我唠嗑呀。',completed:true});
+  assert.equal(policy.delivery(job.id,{begin:true}),null);
+  assert.equal(policy.delivery(job.id,{confirmed:true}),null);
+  assert.equal(policy.status().usage.automaticMessages,1);
+  assert.equal(policy.status().onboarding.silentIcebreak,'sent');
+
+  // 24h later, owner still silent: regular contact & browse stay blocked (zero idle burn)
+  at+=24*60*60*1000;
+  assert.equal(policy.silentIcebreakReason(),'silent-icebreak-sent');
+  assert.equal(policy.contactReason(),'onboarding-silent-wait');
+  assert.equal((await policy.tick({dispatch:()=>{throw Error('must stay silent until owner speaks');}})).reason,'onboarding-silent-wait');
+
+  // Self-test message must NOT increment ownerTurns or unlock silent lock
+  policy.input('运维自测：检查状态',{id:'st-1',route});
+  assert.equal(policy.status().onboarding.ownerTurns,0);
+  assert.equal(policy.contactReason(),'onboarding-silent-wait');
+
+  // Real owner message unlocks regular contact & browse
+  policy.input('你好呀，刚忙完',{id:'real-1',route});
+  assert.equal(policy.status().onboarding.ownerTurns,1);
+  assert.equal(policy.contactReason(),'owner-recently-active');
+  at+=3*60*60*1000;
+  assert.equal(policy.contactReason(),null);
+  const browse=await policy.tick({dispatch:j=>{policy.accept(j.id,'s1','in-b');return true;}});
+  assert.equal(policy.getJob(browse.jobId).kind,'browse');
+  policy.finish(['in-b'],{text:'刷到了好玩的',completed:true});policy.delivery(browse.jobId,{begin:true});policy.delivery(browse.jobId,{confirmed:true});
+
+  // After 72h: automatically graduates
+  at=policy.status().onboarding.boundAt+72*60*60*1000;
+  assert.equal(policy.status().onboarding.graduatedAt,at);
+  assert.equal(policy.shouldGuaranteeFirstVoice(),false);
+  assert.equal(policy.shouldInjectCallHint(),false);
+ }
+
+ // 2. Early reply within 30m skips silent icebreak; self-test does not
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-icebreak-early-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T02:00:00Z'); // 10:00+08
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'icebreak-2',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  at+=30*60*1000;
+  policy.input('运维自测',{id:'st-early',route});
+  assert.equal(policy.status().onboarding.ownerTurns,0);
+  assert.equal(policy.status().onboarding.silentIcebreak,'pending');
+  policy.input('我回来啦',{id:'msg-early',route});
+  assert.equal(policy.status().onboarding.ownerTurns,1);
+  assert.equal(policy.status().onboarding.silentIcebreak,'skipped-replied');
+  at+=3*60*60*1000;
+  assert.equal(policy.silentIcebreakReason(),'owner-already-replied');
+ }
+
+ // 3. Exceeding 48h expires silent icebreak
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-icebreak-exp-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T02:00:00Z');
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'icebreak-3',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  at+=48*60*60*1000+60_000;
+  assert.equal(policy.silentIcebreakReason(),'silent-icebreak-expired');
+  assert.equal(policy.status().onboarding.silentIcebreak,'expired');
+ }
+
+ // 4. Crash while silent icebreak is running -> uncertain on restart, never resends
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-icebreak-crash-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T02:00:00Z');
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'icebreak-4',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  at+=3*60*60*1000;
+  const job=policy.queueSilentIcebreak('温和破冰提示');
+  policy.accept(job.id,'s-crash','in-crash');
+  // Simulate crash & restart while job is still 'running'
+  const restarted=createCompanionPolicy(options,route,{now:()=>at+60_000});
+  assert.equal(restarted.getJob(job.id).state,'uncertain');
+  assert.equal(restarted.status().onboarding.silentIcebreak,'uncertain');
+  assert.equal(restarted.silentIcebreakReason(),'silent-icebreak-uncertain');
+ }
+});
+
+test('US-005: existing policy or historical sessions stay 100% immune and rollback preserves old config cleanly',async t=>{
+ // 1. Existing companion-policy.json without onboarding -> eligible: false, custom settings intact
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-old-policy-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const at=Date.parse('2026-12-08T04:00:00Z');
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'old-1',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  // Seed a pre-upgrade policy file (no onboarding field) with custom settings
+  const seed=createCompanionPolicy({...options,clawchat:{route}},route,{now:()=>at-86400_000});
+  seed.configure({awakeFrom:10,maxProactivePerDay:3,idleMinutes:60});
+  const raw=JSON.parse(await (await import('node:fs/promises')).readFile(join(dataDir,'companion-policy.json'),'utf8'));
+  delete raw.onboarding;
+  await writeFile(join(dataDir,'companion-policy.json'),JSON.stringify(raw));
+
+  const upgraded=createCompanionPolicy(options,route,{now:()=>at});
+  assert.equal(upgraded.status().onboarding.eligible,false);
+  assert.equal(upgraded.status().onboarding.silentIcebreak,'ineligible');
+  assert.equal(upgraded.status().settings.awakeFrom,10);
+  assert.equal(upgraded.status().settings.maxProactivePerDay,3);
+  assert.equal(upgraded.status().settings.idleMinutes,60);
+  assert.equal(upgraded.shouldGuaranteeFirstVoice(),false);
+  assert.equal(upgraded.shouldInjectCallHint(),false);
+  assert.equal(upgraded.silentIcebreakReason(),'onboarding-ineligible');
+ }
+
+ // 2. Pre-existing historical runtime.json sessions -> eligible: false
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-old-runtime-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const at=Date.parse('2026-12-08T04:00:00Z');
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'old-2',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  writeState(join(dataDir,'runtime.json'),{schema:1,instanceId:'old-2',sessions:{k1:'s1'},inputs:{},outbox:{}});
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  assert.equal(policy.status().onboarding.eligible,false);
+ }
+
+ // 3. Pre-existing aurabot/sessions.json -> eligible: false
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-old-qq-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const at=Date.parse('2026-12-08T04:00:00Z');
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'old-3',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  writeState(join(dataDir,'aurabot/sessions.json'),{'private:1':{sessionId:'old-qq-s'}});
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  assert.equal(policy.status().onboarding.eligible,false);
+ }
+
+ // 4. Rollback compatibility: legacy reader ignores top-level onboarding without error or losing settings
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-rollback-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const at=Date.parse('2026-12-08T04:00:00Z');
+  const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'rb-1',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
+  const policy=createCompanionPolicy(options,route,{now:()=>at});
+  policy.configure({awakeFrom:10,diaryHour:22});
+  policy.input('第一句',{id:'m1',route});
+  const saved=JSON.parse(await (await import('node:fs/promises')).readFile(join(dataDir,'companion-policy.json'),'utf8'));
+  assert.equal(saved.schema,2,'Schema version must stay 2 for backward compatibility');
+  assert.ok(saved.onboarding&&saved.onboarding.eligible===true);
+  const legacySettingKeys=new Set(['automatic','contactEnabled','callInviteEnabled','proactivePlatform','paused','timezone','awakeFrom','awakeTo','idleMinutes','cooldownMinutes','maxProactivePerDay','maxBrowsePerDay','diaryHour','interests']);
+  for(const k of Object.keys(saved.settings))assert.ok(legacySettingKeys.has(k),'No unknown key in settings: '+k);
+  assert.equal(saved.settings.awakeFrom,10);assert.equal(saved.settings.diaryHour,22);
+ }
+});
+
+test('US-004: 72h turn>=3 capability light hint gates cleanly, forbids private URLs on QQ, and graduates at 72h',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-us004-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let at=Date.parse('2026-12-08T04:00:00Z');
+ const cc={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+ const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+ const options={instanceId:'us004-1',dataDir,owners:[cc,qq],clawchat:{firstBinding:true,route:cc}};
+ const policy=createCompanionPolicy(options,cc,{now:()=>at});
+
+ // Turns 1 & 2: not injected
+ policy.input('第一句',{id:'m1',route:cc});
+ assert.equal(policy.shouldInjectCallHint(),false);
+ policy.input('第二句',{id:'m2',route:qq});
+ assert.equal(policy.shouldInjectCallHint(),false);
+
+ // Turn 3: eligible! If interrupted (not marked done), remains eligible on next turn
+ policy.input('第三句',{id:'m3',route:cc});
+ assert.equal(policy.shouldInjectCallHint(),true);
+ assert.equal(policy.shouldInjectCallHint(),true,'Unfinished turn must not consume callHintDone');
+
+ // Completed turn marks consumed -> Turn 4 zero injection
+ assert.equal(policy.markCallHintDone(),true);
+ assert.equal(policy.status().onboarding.callHintDone,true);
+ policy.input('第四句',{id:'m4',route:cc});
+ assert.equal(policy.shouldInjectCallHint(),false);
+
+ // Verify QQ vs ClawChat hint copy rules (no private URLs on QQ, verbal guide back to ClawChat)
+ const ccHint=onboardingCallHintText('clawchat');
+ assert.match(ccHint,/实时语音电话/);
+ assert.match(ccHint,/唱歌|画画/);
+ const qqHint=onboardingCallHintText('qq');
+ assert.match(qqHint,/ClawChat/);
+ assert.match(qqHint,/严禁输出.*8897.*8898/);
+ assert.doesNotMatch(qqHint,/https?:\/\//);
+
+ // Graduation at 72h blocks unconsumed call hint
+ const dataDir2=await mkdtemp(join(tmpdir(),'whalenest-us004-72h-'));t.after(()=>rm(dataDir2,{recursive:true,force:true}));
+ let at2=Date.parse('2026-12-08T04:00:00Z');
+ const policy2=createCompanionPolicy({...options,dataDir:dataDir2},cc,{now:()=>at2});
+ policy2.input('1',{id:'a1',route:cc});policy2.input('2',{id:'a2',route:cc});policy2.input('3',{id:'a3',route:cc});
+ assert.equal(policy2.shouldInjectCallHint(),true);
+ at2+=72*60*60*1000;
+ assert.equal(policy2.shouldInjectCallHint(),false);
+ assert.equal(policy2.status().onboarding.graduatedAt,at2);
 });

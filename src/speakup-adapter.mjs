@@ -29,8 +29,16 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     const job=policy.queueContact(prepared.prompt,{cueEventId:prepared.cueEventId});
     return policy.dispatchJob(job.id,dispatchContact);
   }
+  async function queueSilentIcebreak(){
+    const owner=getConfig().ownerName||'主人';
+    const prompt=`【系统提醒，不是${owner}说的话】这是你与${owner}首次相识后的一次温和破冰（对方绑定后一直还没发过消息）。沿用你当前的人格和称呼，发 1–2 句轻松、自然、没有压迫感的问候（比如顺口关心对方是不是在忙、有空随时来找你唠嗑），给对方留足轻松回话的台阶。严禁催促、严禁列功能清单或推销、严禁发起通话邀约或输出链接。`;
+    const job=policy.queueSilentIcebreak(prompt);
+    return policy.dispatchJob(job.id,dispatchContact);
+  }
   function wrapModule(){return {...originalSpeakUp,setup(api){
-    return originalSpeakUp.setup({...api,config:projectedConfig,
+    let wrappedTick;
+    const speakUp=originalSpeakUp.setup({...api,config:projectedConfig,
+      every:(interval,_fn,label)=>api.every(interval,()=>wrappedTick(),label),
       speakUpPorts:{now,random,loadState:policy.contactState,saveState:policy.saveContact,
         clockParts:()=>{const c=localClock(now());return {date:c.date,hour:Math.floor(c.minutes/60)};},
         beforeTick:()=>stopped?'closed':policy.contactReason()},
@@ -38,6 +46,16 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
         get lastBotToOwner(){return {at:policy.status().lastAutomaticAt,text:''};},
         pushToSession:(_chat,content)=>track(queue(content))}},
     });
+    wrappedTick=async()=>{
+      if(stopped)return;
+      const cfg=getConfig();
+      if(cfg.ext?.purpose?.enabled!==true&&!api.core?.mutes?.muted?.(ownerChat())&&policy.silentIcebreakReason?.()===null){
+        await track(queueSilentIcebreak());
+        return;
+      }
+      return speakUp.tick();
+    };
+    return {...speakUp,tick:wrappedTick};
   }};}
   async function sendPrepared(job,send){
     if(stopped||job.state!=='awaiting-delivery'||job.deliveryHeld||sending.has(job.id))return;

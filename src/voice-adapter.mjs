@@ -13,6 +13,9 @@ import {nativeOperationId,requireManualOwnerTurn} from './native-tool.mjs';
 import {defineTool,str} from '../vendor/aurabot/src/tools/tools.js';
 import {fetchImage} from '../vendor/aurabot/src/core/net.js';
 import {parseWav} from '../vendor/aurabot/src/voice/wav.js';
+import {activeCall} from './call-state.mjs';
+
+const textOnlyRequest=text=>/(?:不要|不用|别|只用|仅用).{0,6}语音|文字回复|打字回复|只看文字|仅看文字/.test(text??'');
 
 /** Original voice/Hub own the behavior; this port supplies platform I/O and
  * durable identities. It never starts a local model or a second voice engine. */
@@ -45,7 +48,15 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
   request(chatId,text){return {requestId:key(chatId,text)};},
   select(items,args){
    const d=delivery.getStore(),cfg=expressionSettings.project(args.cfg,{paused:policy.status().settings.paused});
-   const select=()=>selectReplyItems(items,{...args,cfg});
+   const userText=String(args.opts?.userText??'');
+   const textOnly=textOnlyRequest(userText);
+   const ownerChatId='private:'+getConfig().ownerQQ;
+   const allowVoice=args.opts?.allowVoice!==false&&!textOnly&&!activeCall(options);
+   const guarantee=Boolean(enabled&&allowVoice&&!args.opts?.backgroundJob&&args.chatId===ownerChatId&&!userText.includes('运维自测')&&cfg.voice.autoChance>0&&policy.shouldGuaranteeFirstVoice?.());
+   const selectCfg=guarantee?{...cfg,voice:{...cfg.voice,autoChance:1}}:cfg;
+   const selectMood=guarantee?()=>{const m=args.mood();return {...m,voice:Math.max(1,m?.voice??1)};}:args.mood;
+   const selectOpts=allowVoice===args.opts?.allowVoice?args.opts:{...args.opts,allowVoice};
+   const select=()=>selectReplyItems(items,{...args,cfg:selectCfg,mood:selectMood,opts:selectOpts});
    if(!d?.operationId)return select();
    const file=join(dir,'choices',hash([options.instanceId,d.chatId,d.operationId])+'.json'),fingerprint=hash(items);
    const old=readState(file,null);if(old){assert.equal(old.fingerprint,fingerprint,'QQ表达回合内容冲突');return old.items;}
@@ -56,7 +67,9 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
    if(old){assert.equal(old.state,'confirmed','QQ语音发送结果不确定，禁止重复发送');current(chatId).index++;return {message_id:old.messageId,replayed:true};}
    writeState(file,{state:'uncertain',requestId:id});
    const result=await send();assert.ok(result?.message_id||result?.messageId,'QQ网关未返回实际语音消息回执');
-   writeState(file,{state:'confirmed',requestId:id,messageId:String(result.message_id??result.messageId)});current(chatId).index++;return result;
+   writeState(file,{state:'confirmed',requestId:id,messageId:String(result.message_id??result.messageId)});
+   if(chatId==='private:'+getConfig().ownerQQ)policy.markFirstVoiceDone?.();
+   current(chatId).index++;return result;
   },
   async transcribe(msg,onebot){
    if(!msg.records?.length)return '';

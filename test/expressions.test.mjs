@@ -6,6 +6,9 @@ import {tmpdir} from 'node:os';
 import {normalize} from '../vendor/aurabot/src/core/config.js';
 import {createMood} from '../vendor/aurabot/src/features/companion.js';
 import {createExpressions} from '../src/expressions.mjs';
+import {createCompanionPolicy} from '../src/companion-policy.mjs';
+import {createExpressionSettings} from '../src/expression-settings.mjs';
+import {createVoiceAdapter} from '../src/voice-adapter.mjs';
 
 function agent(inputId,text='好呀，今天很开心',source='user',reply='今天很开心！'){
  const events=[{seq:0,type:'turn/start',data:{}},{seq:1,type:'user/message',data:{message:{source:{kind:source,connectInputId:inputId},content:[{type:'text',text}]}}},
@@ -97,4 +100,150 @@ test('account and plugin update replies preserve text without automatic mood med
  events[2].data.message.content[0]={type:'tool-call',name:'companion_update',arguments:{action:'check'}};
  assert.equal((await expressions.reply({id:'session',session:{seq:4,eventAt:n=>events[n]}},'qq-login')).state,'skipped');
  assert.equal(sends,0);assert.equal(voices,0);
+});
+
+test('US-003: first 4 owner turns guarantee 1 short voice across ClawChat and QQ, honoring text-only, voiceEnabled, >80 chars, 5th-turn cutoff, TTS failure and old-user immunity',async t=>{
+ // 1. ClawChat turn 1 (120 chars) skipped -> turn 2 (30 chars) 100% voice even with random=0.99 & low mood -> turn 3 (ClawChat + QQ) reverts to 15%
+ {
+  const root=await mkdtemp(join(tmpdir(),'whalenest-us003-cc-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+  let at=Date.parse('2026-12-08T04:00:00Z');
+  const cc={channel:'clawchat',account:'agent',sender:'owner',kind:'private',conversation:'chat'};
+  const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+  const options={instanceId:'us003-cc',dataDir,cwd:root,owners:[cc,qq],clawchat:{firstBinding:true,route:cc},expressions:{enabled:true},speech:{enabled:true,ttsModel:'test'}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>at});
+  const cfg=normalize({ownerQQ:'10000001',botQQ:'20000002',mood:{enabled:true,judge:false},stickers:{caption:false},dryRun:true});
+  const mood=createMood({getConfig:()=>cfg});mood.nudge(-40,'低落'); // voice multiplier < 1
+  const settings=createExpressionSettings(options,cfg);
+  let tts=0,send=0;
+  const expressions=await createExpressions({},options,{getConfig:()=>cfg,mood,policy,settings,random:()=>0.99,
+   speech:{async synthesize(){tts++;return{path:join(root,'audio.wav'),duration:100};}},
+   senderFor:()=>({async send(){return{state:'confirmed',messageId:'ack-'+(++send)};}})});
+  t.after(()=>expressions.dispose());
+  const voice=createVoiceAdapter({},options,{getConfig:()=>cfg,setConfig(){},getNative:()=>null,expressionSettings:settings,policy});
+
+  // Turn 1: 120 chars (> 80) -> text only, does not consume firstVoiceDone
+  policy.input('第一句聊聊',{id:'t1',route:cc});
+  const r1=await expressions.reply(agent('t1','第一句聊聊','user','很'.repeat(120)),'t1');
+  assert.equal(tts,0);assert.equal(r1.replacementText,undefined);assert.equal(policy.status().onboarding.firstVoiceDone,false);
+
+  // Turn 2: 30 chars -> 100% guaranteed voice, confirmed -> replacementText='', firstVoiceDone=true
+  policy.input('第二句短回复',{id:'t2',route:cc});
+  const r2=await expressions.reply(agent('t2','第二句短回复','user','这句只有三十个字不到，刚好听见声音呀！'),'t2');
+  assert.equal(tts,1);assert.equal(send,1);assert.equal(r2.replacementText,'');assert.equal(policy.status().onboarding.firstVoiceDone,true);
+
+  // Turn 3 on ClawChat: reverts to 15% -> random 0.99 stays text
+  policy.input('第三句再聊聊',{id:'t3',route:cc});
+  const r3=await expressions.reply(agent('t3','第三句再聊聊','user','第三句短句回复'),'t3');
+  assert.equal(tts,1);assert.equal(r3.replacementText,undefined);
+
+  // Turn 3/4 on QQ private: shared firstVoiceDone=true -> reverts to 15%, random 0.99 stays text
+  const qqItems=await voice.ports.runDelivery('private:10000001',{operationId:'qq-t3'},()=>
+   voice.ports.select([{kind:'text',value:'QQ这句短回复'}],{cfg,mood:()=>({voice:1,sticker:1}),stickers:{pickForReply:()=>null},opts:{userText:'QQ你好'},chatId:'private:10000001',random:()=>0.99}));
+  assert.equal(qqItems[0].kind,'text');
+ }
+
+ // 2. Reverse cross-channel: QQ private confirms first voice (group does not), then ClawChat reverts to 15%
+ {
+  const root=await mkdtemp(join(tmpdir(),'whalenest-us003-qq-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+  const cc={channel:'clawchat',account:'agent',sender:'owner',kind:'private',conversation:'chat'};
+  const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+  const options={instanceId:'us003-qq',dataDir,cwd:root,owners:[cc,qq],clawchat:{firstBinding:true,route:cc},expressions:{enabled:true},speech:{enabled:true,ttsModel:'test'}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>Date.parse('2026-12-08T04:00:00Z')});
+  const cfg=normalize({ownerQQ:'10000001',botQQ:'20000002',mood:{enabled:true,judge:false},stickers:{caption:false},dryRun:true});
+  const settings=createExpressionSettings(options,cfg);
+  const voice=createVoiceAdapter({},options,{getConfig:()=>cfg,setConfig(){},getNative:()=>null,expressionSettings:settings,policy});
+  policy.input('QQ第一句',{id:'qt1',route:qq});
+
+  // Group chat must NEVER trigger owner onboarding voice guarantee
+  const grp=await voice.ports.runDelivery('group:999',{operationId:'grp-1'},()=>
+   voice.ports.select([{kind:'text',value:'群里短句'}],{cfg,mood:()=>({voice:1,sticker:1}),stickers:{pickForReply:()=>null},opts:{userText:'群里聊'},chatId:'group:999',random:()=>0.99}));
+  assert.equal(grp[0].kind,'text');
+
+  // QQ owner private triggers 100% voice guarantee and send confirmation persists firstVoiceDone
+  await voice.ports.runDelivery('private:10000001',{operationId:'qq-t1'},async()=>{
+   const picked=voice.ports.select([{kind:'text',value:'QQ私聊第一条短语音'}],{cfg,mood:()=>({voice:0.4,sticker:1}),stickers:{pickForReply:()=>null},opts:{userText:'QQ第一句'},chatId:'private:10000001',random:()=>0.99});
+   assert.equal(picked[0].kind,'voice');
+   await voice.ports.send('private:10000001','QQ私聊第一条短语音',async()=>({message_id:'qq-v1'}));
+  });
+  assert.equal(policy.status().onboarding.firstVoiceDone,true);
+
+  // ClawChat turn 2 now reverts to 15%
+  let tts=0;
+  const expressions=await createExpressions({},options,{getConfig:()=>cfg,mood:createMood({getConfig:()=>cfg}),policy,settings,random:()=>0.99,
+   speech:{async synthesize(){tts++;return{path:join(root,'a.wav'),duration:100};}},senderFor:()=>({async send(){return{state:'confirmed',messageId:'cc-1'};}})});
+  t.after(()=>expressions.dispose());
+  policy.input('ClawChat第二句',{id:'ct2',route:cc});
+  await expressions.reply(agent('ct2','ClawChat第二句','user','短回复'),'ct2');
+  assert.equal(tts,0,'QQ confirmed voice must satisfy shared first-voice guarantee');
+ }
+
+ // 3. Explicit text-only, voiceEnabled=false, 5th-turn natural cutoff, TTS failure no retry, and old-instance immunity
+ {
+  const root=await mkdtemp(join(tmpdir(),'whalenest-us003-guards-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+  const cc={channel:'clawchat',account:'agent',sender:'owner',kind:'private',conversation:'chat'};
+  const options={instanceId:'us003-guards',dataDir,cwd:root,owners:[cc],clawchat:{firstBinding:true,route:cc},expressions:{enabled:true},speech:{enabled:true,ttsModel:'test'}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>Date.parse('2026-12-08T04:00:00Z')});
+  const cfg=normalize({mood:{enabled:true,judge:false},stickers:{caption:false},dryRun:true});
+  let tts=0,failTts=false;
+  const expressions=await createExpressions({},options,{getConfig:()=>cfg,mood:createMood({getConfig:()=>cfg}),policy,random:()=>0.99,
+   speech:{async synthesize(){tts++;if(failTts)throw Error('tts failed');return{path:join(root,'a.wav'),duration:100};}},
+   senderFor:()=>({async send(){return{state:'confirmed',messageId:'ok'};}})});
+  t.after(()=>expressions.dispose());
+
+  // Turn 1: explicit "别发语音，我只看文字" -> skipped
+  policy.input('别发语音，我只看文字',{id:'g1',route:cc});
+  await expressions.reply(agent('g1','别发语音，我只看文字','user','好的，我都发文字'),'g1');
+  assert.equal(tts,0);
+
+  // Turn 2: explicit "只看文字" -> skipped
+  policy.input('我只看文字',{id:'g2',route:cc});
+  await expressions.reply(agent('g2','我只看文字','user','明白，纯文字'),'g2');
+  assert.equal(tts,0);
+
+  // Turn 3: voiceEnabled=false -> skipped
+  expressions.configure({voiceEnabled:false});
+  policy.input('第三句',{id:'g3',route:cc});
+  await expressions.reply(agent('g3','第三句','user','短回复'),'g3');
+  assert.equal(tts,0);
+  expressions.configure({voiceEnabled:true});
+
+  // Turn 4: TTS fails -> preserves readable text, does not retry on replay, does not mark firstVoiceDone
+  failTts=true;
+  policy.input('第四句',{id:'g4',route:cc});
+  const r4=await expressions.reply(agent('g4','第四句','user','短回复失败测试'),'g4');
+  assert.equal(tts,1);assert.equal(r4.replacementText,undefined);assert.equal(r4.voice.state,'unconfirmed');
+  await expressions.reply(agent('g4','第四句','user','短回复失败测试'),'g4');
+  assert.equal(tts,1,'Failed TTS must not retry');
+  assert.equal(policy.status().onboarding.firstVoiceDone,false);
+
+  // Turn 5: beyond 4-turn window -> reverts to 15%, no forced guarantee
+  failTts=false;
+  policy.input('第五句',{id:'g5',route:cc});
+  const r5=await expressions.reply(agent('g5','第五句','user','第五句短回复'),'g5');
+  assert.equal(tts,1);assert.equal(r5.replacementText,undefined);
+ }
+
+ // 4. Old instance (eligible=false) never overrides 15% auto voice probability
+ {
+  const root=await mkdtemp(join(tmpdir(),'whalenest-us003-old-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+  const cc={channel:'clawchat',account:'agent',sender:'owner',kind:'private',conversation:'chat'};
+  const options={instanceId:'us003-old',dataDir,cwd:root,owners:[cc],clawchat:{firstBinding:true,route:cc},expressions:{enabled:true},speech:{enabled:true,ttsModel:'test'}};
+  const seed=createCompanionPolicy({...options,clawchat:{route:cc}},cc,{now:()=>Date.parse('2026-12-07T04:00:00Z')});
+  assert.equal(seed.status().onboarding.eligible,false);
+  const policy=createCompanionPolicy(options,cc,{now:()=>Date.parse('2026-12-08T04:00:00Z')});
+  assert.equal(policy.status().onboarding.eligible,false);
+  const cfg=normalize({mood:{enabled:true,judge:false},stickers:{caption:false},dryRun:true});
+  let tts=0;
+  const expressions=await createExpressions({},options,{getConfig:()=>cfg,mood:createMood({getConfig:()=>cfg}),policy,random:()=>0.99,
+   speech:{async synthesize(){tts++;return{path:join(root,'a.wav'),duration:100};}},
+   senderFor:()=>({async send(){return{state:'confirmed',messageId:'ok'};}})});
+  t.after(()=>expressions.dispose());
+  policy.input('老用户第一句',{id:'o1',route:cc});
+  await expressions.reply(agent('o1','老用户第一句','user','老用户短回复'),'o1');
+  assert.equal(tts,0,'Old instance must not override 15% voice probability');
+ }
 });

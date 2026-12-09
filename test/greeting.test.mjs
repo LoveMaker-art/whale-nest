@@ -19,7 +19,9 @@ test('the default first greeting input asks for the persona relationship address
  assert.match(guidance,/只输出简短问候/);
  assert.match(guidance,/不介绍ClawChat或ClawNest/);
  assert.match(guidance,/不列功能/);
- assert.match(guidance,/不作能力邀约，也不追问/);
+ assert.match(guidance,/不作能力邀约/);
+ assert.match(guidance,/轻松好接话的日常轻互动/);
+ assert.doesNotMatch(guidance,/也不追问/);
  assert.equal(readFileSync(new URL('../src/assets/greeting.md',import.meta.url),'utf8'),
   readFileSync(new URL('../deploy/clawchat/greeting.md',import.meta.url),'utf8'));
 });
@@ -44,7 +46,7 @@ test('first greeting follows the current persona and the existing owner address 
 });
 
 test('an exact previous managed input upgrades after its ownership record is lost',async t=>{
- for(const version of ['v1','v2'])for(const form of ['complete','instruction-only'])for(const record of ['missing','reset'])
+ for(const version of ['v1','v2','v3'])for(const form of ['complete','instruction-only'])for(const record of ['missing','reset'])
  await t.test(`${version}/${form}/${record}`,t=>{
  const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-upgrade-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const options={instanceId:'upgrade',dataDir:root,cwd:root};
@@ -64,7 +66,7 @@ test('an exact previous managed input upgrades after its ownership record is los
 });
 
 test('a previous managed input held for the avatar releases the new greeting guidance',async t=>{
- for(const version of ['v1','v2'])for(const form of ['complete','instruction-only'])await t.test(`${version}/${form}`,t=>{
+ for(const version of ['v1','v2','v3'])for(const form of ['complete','instruction-only'])await t.test(`${version}/${form}`,t=>{
  const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-held-upgrade-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const options={instanceId:'held-upgrade',dataDir:root,cwd:root};
  const persona={body:'我是鲸鱼娘。主人与我的关系保持原样。\nPERSONA_LAST_PARAGRAPH'};

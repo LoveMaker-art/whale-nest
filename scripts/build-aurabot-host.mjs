@@ -143,6 +143,18 @@ async function buildBackgroundSources(provenance) {
 
   let hub = await source('chat/hub.js');
   hub = await buildAurabotVoice(root,provenance,hub);
+  hub = replace(hub, "import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, statSync, unlinkSync } from 'node:fs'", "import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, statSync, lstatSync, realpathSync, unlinkSync } from 'node:fs'");
+  hub = replace(hub, "      if (roots.length && !insideRoots(src, roots)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')", `      const isControlledBiliLoginQr = (file) => {
+        try {
+          const qrRoot = realpathSync(resolve(dataDir(), '..', 'media', 'outgoing', 'bili-login'))
+          const st = lstatSync(file)
+          if (st.isSymbolicLink() || !st.isFile()) return false
+          const actual = realpathSync(file)
+          const rel = relative(qrRoot, actual)
+          return Boolean(rel && !rel.startsWith('..') && !isAbsolute(rel) && !rel.includes('/') && !rel.includes('\\\\') && /^whalenest-bili-login-[a-f0-9]{64}\\.png$/i.test(rel))
+        } catch { return false }
+      }
+      if (roots.length && !insideRoots(src, roots) && !isControlledBiliLoginQr(src)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')`);
   hub = replace(hub, '    const offs = []\n    // 联动工具', '    const offs = []\n    if (chat.noTools) {\n      offs.push(agent.ctx.tools.restrict({ allow: [] }))\n      offs.push(agent.ctx.tools.guard(() => "后台选词及感想会话不能执行工具"))\n    } else if (level !== "full") {\n      const inherited = agent.ctx.tools.definitions(agent).map(t => t.name)\n      if (inherited.length) offs.push(agent.ctx.tools.restrict({ deny: inherited }))\n    }\n    // 联动工具');
   hub = replace(hub, 'toolsGeneration, capabilitiesOf })', 'toolsGeneration, capabilitiesOf, background, speech, stickerDelivery, narrateReply })');
   hub = replace(hub, 'let fired = false\n                const isCurrent = () => !disposed && running.has(chat.chatId)',
@@ -217,7 +229,7 @@ async function buildBackgroundSources(provenance) {
   hub = replace(hub, "if (extras && getConfig().voice.emojiSeparate !== false)", "if (!r?.replayed && extras && getConfig().voice.emojiSeparate !== false)");
   hub = replace(hub, '  async function transcribe(msg) {', "  async function transcribe(msg) {\n    if (speech?.enabled) {\n      try { const text = await speech.transcribe(msg, onebot); return text ? '[语音] ' + text : '[发来一条语音，没听清]' }\n      catch (error) { log.debug('平台语音识别未确认：', error.message); return '[发来一条语音，没听清]' }\n    }");
   hub = replace(hub, "deliver(chatId, text, { wantVoice, autoReply, userText: st.lastText || '', own: true })", "deliver(chatId, text, { wantVoice, autoReply, manualMedia, stickerScene, userText: st.lastText || '', own: true, operationId: key + ':' + event.seq })");
-  hub = replace(hub, "      st.lastTurn = d.turn\n      st.text = assistantReplyText(d.message)", "      st.lastTurn = d.turn\n      if (d.message?.content?.some(b => b.type === 'tool-call' && (['qq_send_message', 'qq_send_file', 'qq_send_sticker', 'qq_draw_image', 'companion_update'].includes(b.name) || stickerDelivery?.manualCall(b)))) st.manualMedia = true\n      st.text = assistantReplyText(d.message)");
+  hub = replace(hub, "      st.lastTurn = d.turn\n      st.text = assistantReplyText(d.message)", "      st.lastTurn = d.turn\n      if (d.message?.content?.some(b => b.type === 'tool-call' && (['qq_send_message', 'qq_send_file', 'qq_send_sticker', 'qq_draw_image', 'companion_update', 'bili_login_start'].includes(b.name) || stickerDelivery?.manualCall(b)))) st.manualMedia = true\n      st.text = assistantReplyText(d.message)");
   hub = replace(hub, 'return outputScope.run({ chatId, sources, sent: 0, blocked: false, allowPromptEcho: false }, () => deliverTurn(chatId, text, opts))', 'const run = () => outputScope.run({ chatId, sources, sent: 0, blocked: false, allowPromptEcho: false }, () => deliverTurn(chatId, text, opts))\n    return speech ? speech.runDelivery(chatId, opts, run) : run()');
   hub = replace(hub, "{ force = false, isCurrent = null, throwOnError = false, timeoutMs, quiet = false } = {}", "{ force = false, isCurrent = null, throwOnError = false, timeoutMs, quiet = false, retries } = {}");
   hub = replace(hub, "{ timeoutMs = 180000, noTools = false, key: scope = '' } = {}", "{ timeoutMs = 180000, noTools = false, key: scope = '', backgroundTask } = {}");
@@ -248,7 +260,20 @@ async function buildBackgroundSources(provenance) {
     'const r = await onebot.call(action, params, contactJob ? { retries: 0, ...(timeoutMs ? { timeoutMs } : {}) } : retries !== undefined ? { retries, ...(timeoutMs ? { timeoutMs } : {}) } : timeoutMs ? { timeoutMs } : undefined)\n      if (contactJob) background.sent(contactJob, r)');
   hub = replace(hub, "      bump('errors')\n      log.warn(`发到 ${chatId} 失败：`, error.message)",
     "      if (contactJob) background.sendError(contactJob, error)\n      bump('errors')\n      log.warn(`发到 ${chatId} 失败：`, error.message)");
-  hub = replace(hub, '    pushToSession,\n', '    pushToSession,\n    backgroundBusy: chatId => running.has(chatId) || busy.has(chatId),\n');
+  hub = replace(hub, "  const isBusy = (chatId) => busy.has(chatId) && Date.now() - busy.get(chatId) < BUSY_MAX_MS", `  const isBusy = (chatId) => busy.has(chatId) && Date.now() - busy.get(chatId) < BUSY_MAX_MS
+  const syncActiveTurns = () => {
+    try {
+      const stamp = Date.now()
+      const active = [...new Set([...busy.keys(), ...running])].filter((id) => !busy.has(id) || stamp - busy.get(id) < BUSY_MAX_MS)
+      writeJson(dataDir('qq-active-turns.json'), { active: active.length > 0, count: active.length, pid: process.pid, updatedAt: stamp })
+    } catch {}
+  }`);
+  hub = replace(hub, "    busy.set(chatId, Date.now())", "    busy.set(chatId, Date.now())\n    syncActiveTurns()");
+  hub = replace(hub, "    busy.delete(chatId)\n    running.delete(chatId)", "    busy.delete(chatId)\n    running.delete(chatId)\n    syncActiveTurns()");
+  hub = replace(hub, "      running.add(chat.chatId)", "      running.add(chat.chatId)\n      syncActiveTurns()");
+  hub = replace(hub, "      running.delete(chatId)\n      stopTyping(key)", "      running.delete(chatId)\n      syncActiveTurns()\n      stopTyping(key)");
+  hub = replace(hub, "    busy.clear()\n    running.clear()", "    busy.clear()\n    running.clear()\n    syncActiveTurns()");
+  hub = replace(hub, '    pushToSession,\n', '    pushToSession,\n    hasActiveTurn: () => busy.size > 0 || running.size > 0,\n    backgroundBusy: chatId => running.has(chatId) || busy.has(chatId),\n');
   hub = replace(hub, "    onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })",
     "    background?.ownerInput?.({ kind: msg.kind, chatId: msg.chatId, userId: msg.userId, id: String(msg.messageId), text })\n    onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })");
   hub = hub.replaceAll('import.meta.url', 'new URL("../vendor/aurabot/src/chat/hub.js", import.meta.url).href');

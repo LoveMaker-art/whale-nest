@@ -4,6 +4,7 @@ import {mkdtemp,rm,readFile,readdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createActivities} from '../src/activities.mjs';
+import {createLifeEvents} from '../src/life-events.mjs';
 
 async function fixture(t){
  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-activities-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
@@ -52,4 +53,29 @@ test('configured video thresholds apply to searches and selection; missing metad
  const search=await store.search('海洋',{limit:5});assert.equal(requested.limit,50);assert.equal(search.excluded,3);assert.equal(search.results.length,1);assert.equal(search.results[0].title,'符合条件');
  const activity=await store.run({query:'海洋',requestId:'threshold',sessionId:'native'});assert.equal(activity.video.bvid,'BV1xx411c7mD');filters={minViews:100000,minAgeDays:7};assert.equal((await store.run({query:'海洋',requestId:'empty-after-filters',sessionId:'native'})).state,'empty');assert.equal(f.calls.view,1);
  const targeted=await store.run({link:'BV1xx411c7mE',requestId:'explicit-video',sessionId:'native'});assert.equal(targeted.ok,true,'explicit owner-selected links are not secretly replaced by search filters');
+});
+
+test('P2-1: lifeEvents.record uses private:<sender> sessionKey for QQ route and clawchat:<sessionId> for ClawChat, enabling 5-minute same-session dedup on QQ',async t=>{
+ const f=await fixture(t);
+ const qqRoute={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ f.options.owners=[f.route,qqRoute];
+ let clock=Date.parse('2026-11-15T04:00:00Z');
+ const lifeEvents=createLifeEvents(f.options,{now:()=>clock});
+ const store=createActivities(f.options,f.route,{api:f.api,now:()=>clock,lifeEvents});
+
+ // QQ private chat read records sessionKey = private:10000001
+ await store.run({link:'BV1xx411c7mD',requestId:'qq-read-1',sessionId:'qq-dsh-session',route:qqRoute});
+ const qqEvent=lifeEvents.list().find(e=>e.refId==='BV1xx411c7mD');
+ assert.equal(qqEvent.sessionKey,'private:10000001','QQ activity must record private:<sender> sessionKey');
+ // Within 5 minutes in the same QQ session, formatDailyContext deduplicates it
+ assert.equal(lifeEvents.formatDailyContext({now:clock+2*60*1000,sessionKey:'private:10000001'}),'');
+ // From ClawChat (different sessionKey), it IS injected immediately
+ assert.ok(lifeEvents.formatDailyContext({now:clock+2*60*1000,sessionKey:'clawchat:cc-session'}).includes('海洋资料'));
+ // After 5 minutes on QQ, it IS injected
+ assert.ok(lifeEvents.formatDailyContext({now:clock+6*60*1000,sessionKey:'private:10000001'}).includes('海洋资料'));
+
+ // ClawChat read records sessionKey = clawchat:<sessionId>
+ await store.run({link:'BV1xx411c7mD',requestId:'cc-read-1',sessionId:'cc-dsh-session',route:f.route});
+ const ccEvents=lifeEvents.list().filter(e=>e.sessionKey==='clawchat:cc-dsh-session');
+ assert.equal(ccEvents.length,1,'ClawChat activity must keep clawchat:<sessionId> sessionKey');
 });

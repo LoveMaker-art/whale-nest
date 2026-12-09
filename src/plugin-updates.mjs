@@ -5,7 +5,7 @@ import {defineTool, str} from '../vendor/aurabot/src/tools/tools.js';
 import {humanMessageText} from './memory-adapter.mjs';
 import {nativeOperationId, requireManualOwnerTurn} from './native-tool.mjs';
 import {hash, resolveDeliveryTarget} from './routing.mjs';
-import {connectUpdateHost, resolveUpdateNoticeRoute, updateFiles, updateProgress, updateResultId, updateResultNotice} from './plugin-update-worker.mjs';
+import {connectUpdateHost, readPolicyQuietState, resolveUpdateNoticeRoute, updateFiles, updateProgress, updateResultId, updateResultNotice} from './plugin-update-worker.mjs';
 import {discoverPluginRelease, releaseRepository, updateInterval} from './plugin-release.mjs';
 import {readState, writeState} from './state.mjs';
 import {createOfficialConnectorInspector} from './official-connector-update.mjs';
@@ -37,8 +37,9 @@ export function createPluginUpdates(options, configPath, {
   const enabled=Boolean(config?.repository&&configPath&&options.clawchat?.delivery);
   const scheduleContext={
     lastOwnerAt:()=>offpeak?.lastOwnerAt?.()??0,
-    isQuietHours:at=>offpeak?.isQuietHours?.(at)??false,
+    isQuietHours:at=>offpeak?.isQuietHours?offpeak.isQuietHours(at):readPolicyQuietState(options,at).quietHours,
     hasQuietHours:()=>offpeak?.hasQuietHours?offpeak.hasQuietHours():Boolean(offpeak?.isQuietHours),
+    isPaused:()=>offpeak?.isPaused?offpeak.isPaused():readPolicyQuietState(options,now()).paused,
     activeCall:()=>offpeak?.activeCall?.()??false,
   };
   const effectiveScheduleFor=schedule=>schedule==='night'&&!scheduleContext.hasQuietHours()?'idle':schedule;
@@ -230,7 +231,7 @@ export function createPluginUpdates(options, configPath, {
         else runWorker(latest);
       }
     }
-    if (!notices||busy()) return;
+    if (!notices||busy()||scheduleContext.isPaused()||scheduleContext.isQuietHours(now())) return;
     const previousCheck=checkCache();
     if (previousCheck.scope===checkScope()&&previousCheck.failedUntil>now()) return;
     let cached;

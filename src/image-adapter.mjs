@@ -11,6 +11,7 @@ import originalModule from './aurabot-image-module.generated.mjs';
 import {savePainting} from './aurabot-painting-save.generated.mjs';
 import {listPaintings,paintingPath} from '../vendor/aurabot/src/features/paintings.js';
 import {defineTool,str} from '../vendor/aurabot/src/tools/tools.js';
+import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 import {createHash} from 'node:crypto';
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
@@ -65,12 +66,24 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
  async function deliver(route,sessionId,file,id,signal){
   const path=checkedPainting(file);
   if(route.channel==='clawchat')return senderFor(route,sessionId).send({filePath:path,requestId:id},{signal});
-  const journal=join(options.dataDir,'media/image-deliveries',hash([id,routeKey(route)])+'.json'),old=readState(journal,null);if(old)return old;
+  const journal=join(options.dataDir,'media/image-deliveries',hash([id,routeKey(route)])+'.json'),old=readState(journal,null);
+  if(old&&old.state!=='failed')return old;
+  const native=getNative(),cfg=getConfig();
+  if((native?.onebot&&native.onebot.state!=='connected')||cfg?.enabled===false||cfg?.dryRun===true){
+   const result={state:'failed',requestId:id,file,error:'QQ网关未连接或未启用',message:'QQ网关未连接，作品已保存在本地，可通过 companion_paintings(action=send) 重发，无需重新生图'};
+   writeState(journal,result);return result;
+  }
   writeState(journal,{state:'uncertain',requestId:id,file});
   try{
-   const r=await getNative().hub.sendSegments(route.kind+':'+route.conversation,[{type:'image',data:{file:'base64://'+readFileSync(path).toString('base64')}}],'[作品] '+file,{throwOnError:true,retries:0});
+   const r=await native.hub.sendSegments(route.kind+':'+route.conversation,[{type:'image',data:{file:'base64://'+readFileSync(path).toString('base64')}}],'[作品] '+file,{throwOnError:true,retries:0});
    assert.ok(r?.message_id||r?.messageId,'QQ网关未返回实际图片回执');const result={state:'confirmed',requestId:id,messageId:String(r.message_id??r.messageId),file};writeState(journal,result);return result;
-  }catch{return {state:'uncertain',requestId:id,file,message:'QQ作品发送未确认，保留已有作品，不自动重发'};}
+  }catch(error){
+   const definite=isDefiniteFailure(error)||error?.definitelyNotSent===true;
+   const result=definite
+    ?{state:'failed',requestId:id,file,error:String(error?.message??error).slice(0,300),message:'QQ作品发送失败（已确认未发出），保留本地已有作品，可通过 companion_paintings(action=send) 重发，无需重新生图'}
+    :{state:'uncertain',requestId:id,file,error:String(error?.message??error).slice(0,300),message:'QQ作品发送未确认，保留已有作品，不自动重发'};
+   writeState(journal,result);return result;
+  }
  }
  const ports={enabled:options.image?.enabled===true,generate:(...args)=>client.generate(...args),
   note:(call,fn)=>call.turn.text.includes('运维自测')?undefined:fn(),

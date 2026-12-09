@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,rm,writeFile,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createBiliFeatures} from '../src/bili-tools.mjs';
@@ -9,6 +9,9 @@ import {qrPng} from '../src/qr-png.mjs';
 import {createBiliRules} from '../src/bili-rules.mjs';
 import {seedBiliAccount} from './bili-test-helper.mjs';
 import {createBiliAccount} from '../src/bili-account.mjs';
+import {createHub} from '../src/aurabot-hub.generated.mjs';
+import {normalize} from '../vendor/aurabot/src/core/config.js';
+import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 
 async function fixture(t){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-bili-tools-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));const route={channel:'clawchat',account:'a',sender:'owner',conversation:'dm',kind:'private'},options={instanceId:'test',dataDir,cwd:dataDir,owners:[route],clawchat:{route},activities:{enabled:true,maxDailyBackgroundModelCalls:0}},policy=createCompanionPolicy(options,route),calls=[];
  const account={getCookie:()=>'',status:()=>({state:'logged-out'}),getDeviceId:()=> 'fixture-device',whoami:async()=>({ok:true,state:'logged-out'}),receipts:()=>[],mutate:async(input,action)=>{calls.push(input);return {ok:true,state:'confirmed',receipt:await action({uid:'123'})};},start:async id=>({id}),poll:async id=>({id})};
@@ -48,4 +51,66 @@ test('definite rejection frees a reservation; uncertainty stays charged and conc
 });
 test('reply quotas and legacy receipts are preserved by account, not reset by loading a new runtime',async t=>{const f=await rulesFixture(t);f.rules.configure({inboxPerDay:1,replyPerDay:null,replyGapMin:0});const legacy={id:'legacy',uid:'123',kind:'reply',createdAt:f.now(),state:'uncertain'};f.rules.importReceipts([legacy]);f.rules.importReceipts([legacy]);assert.equal(f.rules.status('123').usage.inbox.today,1);
  assert.equal(f.rules.reserve('next',{kind:'reply',uid:'123',input:{parent:'9'}}).reason,'daily-limit');assert.equal(f.rules.reserve('different-account',{kind:'reply',uid:'456',input:{parent:'9'}}).ok,true);assert.equal(f.rules.reserve('top-level',{kind:'reply',uid:'123',input:{}}).ok,true);
+});
+
+test('P1-2: QQ bili_login_start sends QR directly with receipt check, and hub checkSendableFile allows only controlled bili-login QR PNGs without widening arbitrary paths',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-bili-qr-qq-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ const workspaceDir=join(dataDir,'workspace');await mkdir(workspaceDir,{recursive:true});
+ const aurabotDir=join(dataDir,'aurabot');await mkdir(aurabotDir,{recursive:true});
+ const prevAurabotDir=process.env.AURABOT_DATA_DIR;
+ process.env.AURABOT_DATA_DIR=aurabotDir;
+ t.after(()=>{if(prevAurabotDir===undefined)delete process.env.AURABOT_DATA_DIR;else process.env.AURABOT_DATA_DIR=prevAurabotDir;});
+
+ const qqRoute={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ const options={instanceId:'qr-test',dataDir,cwd:workspaceDir,owners:[qqRoute],qq:{enabled:true},activities:{enabled:true,maxDailyBackgroundModelCalls:0}};
+ const fetchImpl=async(input)=>{
+  assert.ok(String(input).includes('/generate'));
+  return Response.json({code:0,data:{url:'https://passport.bilibili.com/login?key=QR_TEST',qrcode_key:'QR_TEST'}});
+ };
+ const account=createBiliAccount(options,qqRoute,{fetchImpl});
+ const policy=createCompanionPolicy(options,qqRoute);
+ const features=createBiliFeatures(options,qqRoute,{activities:{list:()=>[]},policy,account});
+ const sent=[];
+ let mode='ok';
+ const tools=features.tools('qq-session',{
+  getRoute:()=>qqRoute,
+  deliverLoginQr:async(imagePath)=>{
+   sent.push(imagePath);
+   if(mode==='definite')throw new OneBotError('send_private_msg',{status:'failed',retcode:100,message:'offline'});
+   return {state:'confirmed',messageId:'qq-qr-1'};
+  },
+ });
+ const loginTool=tools.find(tool=>tool.name==='bili_login_start');
+ const mkCtx=id=>({callId:id,agent:{session:{seq:1,eventAt:n=>n===0?{type:'user/message',data:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}}}}:{type:'assistant/message',data:{message:{id:'msg-'+id,content:[{type:'tool-call',id}]}}}}}});
+
+ // 1. Confirmed direct delivery on QQ
+ const first=await loginTool.execute({},mkCtx('qr-1'));
+ assert.equal(first.ok,true);
+ assert.equal(first.qrDelivery,'confirmed');
+ assert.equal(first.messageId,'qq-qr-1');
+ assert.equal(sent.length,1);
+ // Repeat call for same turn/challenge does not resend QR
+ const repeat=await loginTool.execute({},mkCtx('qr-1'));
+ assert.equal(repeat.qrDelivery,'confirmed');
+ assert.equal(sent.length,1);
+
+ // 2. Definite failure is reported cleanly
+ mode='definite';
+ const failed=await loginTool.execute({},mkCtx('qr-2'));
+ assert.equal(failed.qrDelivery,'failed');
+ assert.match(failed.error,/offline/);
+
+ // 3. Hub checkSendableFile allows ONLY controlled bili-login QR PNGs, never arbitrary files or symlinks
+ const cfg=normalize({enabled:true,dryRun:false,botQQ:'20000002',ownerQQ:'10000001',workspaceDir,files:{enabled:true,dirs:[]}});
+ const hub=createHub({getConfig:()=>cfg,onebot:{call:async()=>({})},dsh:{},log:{info(){},warn(){},debug(){},error(){}}});
+ t.after(()=>hub.dispose());
+ assert.doesNotThrow(()=>hub.checkSendableFile(cfg,first.imagePath),'Controlled bili-login QR PNG must be allowed');
+ const secretFile=join(dataDir,'bili','account.json');
+ assert.throws(()=>hub.checkSendableFile(cfg,secretFile),/不在允许发送的目录/,'Arbitrary files under dataDir must remain blocked');
+ const fakeOutside=join(dataDir,'media','outgoing','bili-login','not-a-qr.txt');
+ await writeFile(fakeOutside,'nope');
+ assert.throws(()=>hub.checkSendableFile(cfg,fakeOutside),/不在允许发送的目录/,'Non-QR filenames in bili-login must remain blocked');
+ const linkPath=join(dataDir,'media','outgoing','bili-login','whalenest-bili-login-'+'f'.repeat(64)+'.png');
+ await symlink(secretFile,linkPath);
+ assert.throws(()=>hub.checkSendableFile(cfg,linkPath),/不在允许发送的目录/,'Symlinks inside bili-login must remain blocked');
 });

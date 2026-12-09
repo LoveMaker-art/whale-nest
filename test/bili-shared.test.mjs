@@ -12,6 +12,7 @@ import {createActivities} from '../src/activities.mjs';
 import {protectBiliOwnerRollback} from '../src/runtime-upgrade.mjs';
 import {readBiliReferenceImage} from '../src/bili-media.mjs';
 import {createBiliApi} from '../src/aurabot-bili-api.generated.mjs';
+import biliModule from '../src/aurabot-bili-module.generated.mjs';
 
 function fixture(t){
  const dataDir=mkdtempSync(join(tmpdir(),'whalenest-bili-shared-'));t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
@@ -72,4 +73,38 @@ test('generated original API keeps long platform IDs and accepts a received avat
  }});
  assert.equal((await api.postComment('123','评论')).rpid,'18446744073709551001');
  await api.setFace(Buffer.from([137,80,78,71,13,10,26,10,1]));assert.equal(calls.filter(c=>c.url.includes('/face/update')).length,1);assert.ok(calls.every(c=>c.url.startsWith('https://api.bilibili.com/')));
+});
+
+test('P2-2: qq_list_shots and qq_send_shot are exposed only in verified owner private chat (full) and completely hidden in QQ group chats and non-owner private chats',t=>{
+ const f=fixture(t),factories=[];
+ const cfg={ownerQQ:'10000001',bili:{enabled:true,danmakuEnabled:false},perms:{}};
+ biliModule.setup({
+  core:{hub:{turnSendersAllOwner:()=>true,chatOfSession:()=>''},http:{body:async()=>({}),query:()=>({}),send(){}}},
+  config:()=>cfg,
+  dataDir:(...p)=>join(f.options.dataDir,...p),
+  lazy:()=>({}),
+  log:{info(){},warn(){},debug(){}},
+  dsh:{},
+  on(){},
+  onDispose(){},
+  every(){},
+  route(){},
+  tool(fn){factories.push(fn);},
+ });
+ const namesFor=where=>factories.flatMap(fn=>{const r=fn(where);return Array.isArray(r)?r:r?[r]:[];}).map(t=>t.name);
+ const ownerPrivate=namesFor({chat:{kind:'private',userId:'10000001',chatId:'private:10000001'},level:'full',sessionId:'s1'});
+ assert.ok(ownerPrivate.includes('qq_list_shots'),'Owner private chat must see qq_list_shots');
+ assert.ok(ownerPrivate.includes('qq_send_shot'),'Owner private chat must see qq_send_shot');
+
+ const groupChat=namesFor({chat:{kind:'group',groupId:'999',userId:'10000001',chatId:'group:999'},level:'chat',sessionId:'s2'});
+ assert.ok(!groupChat.includes('qq_list_shots'),'QQ group chat must completely hide qq_list_shots');
+ assert.ok(!groupChat.includes('qq_send_shot'),'QQ group chat must completely hide qq_send_shot');
+
+ const groupFull=namesFor({chat:{kind:'group',groupId:'999',userId:'10000001',chatId:'group:999'},level:'full',sessionId:'s3'});
+ assert.ok(!groupFull.includes('qq_list_shots'),'QQ group chat must hide qq_list_shots even if level=full');
+ assert.ok(!groupFull.includes('qq_send_shot'),'QQ group chat must hide qq_send_shot even if level=full');
+
+ const strangerPrivate=namesFor({chat:{kind:'private',userId:'20000002',chatId:'private:20000002'},level:'chat',sessionId:'s4'});
+ assert.ok(!strangerPrivate.includes('qq_list_shots'),'Non-owner private chat must hide qq_list_shots');
+ assert.ok(!strangerPrivate.includes('qq_send_shot'),'Non-owner private chat must hide qq_send_shot');
 });

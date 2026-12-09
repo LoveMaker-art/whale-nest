@@ -1,4 +1,5 @@
 import {activeCall} from './call-state.mjs';
+import {localClock} from './companion-policy.mjs';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdirSync, readFileSync} from 'node:fs';
@@ -36,6 +37,35 @@ export function updateProgress(options, id) {
 
 export const updateResultId=(id,phase)=>'whalenest-update-result-'+hash([id,phase]);
 
+export const qqActiveTurnsFile=options=>join(resolve(options.dataDir),'aurabot','qq-active-turns.json');
+export function activeQQTurn(options,now=Date.now){
+  const r=readState(qqActiveTurnsFile(options),null);
+  if(!r?.active||!(Number(r.count)>0)||!Number.isSafeInteger(r.pid))return false;
+  if(Number.isFinite(r.updatedAt)&&now()-r.updatedAt>10*60*1000)return false;
+  try{process.kill(r.pid,0);return true;}catch{return false;}
+}
+
+export function readPolicyQuietState(options,at=Date.now()){
+  const state=readState(join(resolve(options.dataDir),'companion-policy.json'),null);
+  const s=state?.settings;
+  if(!s)return {paused:false,quietHours:false,lastOwnerAt:0};
+  let quietHours=false;
+  if(!(s.awakeFrom===0&&s.awakeTo===24)&&Number.isFinite(s.awakeFrom)&&Number.isFinite(s.awakeTo)){
+    const c=localClock(at,s.timezone??'Asia/Shanghai');
+    quietHours=c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60;
+  }
+  return {paused:s.paused===true,quietHours,lastOwnerAt:Number(state.lastOwnerAt)||0};
+}
+
+function shouldDeferWorkerNotice(options,request,progress,nowFn,isQuietHours){
+  if((request.schedule??'now')==='now')return false;
+  const stamp=nowFn(),policy=readPolicyQuietState(options,stamp);
+  const quiet=isQuietHours?Boolean(isQuietHours(stamp)):policy.quietHours;
+  if(!quiet)return false;
+  const settledAt=progress.completedAt??progress.updatedAt??0;
+  return !(policy.lastOwnerAt>settledAt);
+}
+
 export function resolveUpdateNoticeRoute(options, route) {
   if (route && resolveDeliveryTarget(options, {origin: route}).ok) return route;
   const fallback = options.clawchat?.route;
@@ -64,7 +94,7 @@ export function connectUpdateHost(options, {fetchImpl=fetch,run=exec,runSync}={}
     const s=await core.state();
     if (!s.available||!s.connected||s.ownerId!==route.sender||s.conversationId!==route.conversation) return null;
     const {configuration}=core.binding(pluginId);
-    return {idle:s.running===0&&s.queued===0&&!activeCall(options), key:hash({route,binding:configuration}),accountId:s.userId};
+    return {idle:s.running===0&&s.queued===0&&!activeCall(options)&&!activeQQTurn(options), key:hash({route,binding:configuration}),accountId:s.userId};
   }
   async function versions() {
     const runtime=readState(join(options.dataDir,'runtime.json'),null);
@@ -185,7 +215,7 @@ function liveResultDelivery(loadOptions, request) {
   }};
 }
 
-async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,deferTerminalDelivery=false,activate=ensureRuntimeActivation,platform,now=Date.now}={}, suppliedRequest, locked=false) {
+async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,deferTerminalDelivery=false,activate=ensureRuntimeActivation,platform,now=Date.now,isQuietHours}={}, suppliedRequest, locked=false) {
   const files=updateFiles(options), request=suppliedRequest??readState(files.request,null);
   if (request?.id!==id || request.instanceId!==options.instanceId) return;
   const file=updateProgress(options,id);
@@ -370,7 +400,12 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
           }
         } else if (delivery) {
           notices[key]??={id:key,route:noticeRoute,text:resultText(request,progress),state:'pending'};
-          await deliverIntent({outbox:notices},key,delivery,()=>save({notices}));
+          if (shouldDeferWorkerNotice(options,request,progress,now,isQuietHours)) {
+            notices[key]={...notices[key],deferQuietHours:true};
+            save({notices});
+          } else {
+            await deliverIntent({outbox:notices},key,delivery,()=>save({notices}));
+          }
         }
       }
     } catch { /* The durable receipt determines whether a repeat is allowed. */ }
@@ -421,10 +456,16 @@ export async function executePluginUpdate(options,id,dependencies={}) {
         }
       } else if(dependencies.delivery) {
         notices[key]??={id:key,route:noticeRoute,text:resultText(request,progress),state:'pending'};
-        await deliverIntent({outbox:notices},key,dependencies.delivery,()=>{
+        if (shouldDeferWorkerNotice(options,request,progress,nowFn,dependencies.isQuietHours)) {
+          notices[key]={...notices[key],deferQuietHours:true};
           progress={...progress,notices,updatedAt:nowFn()};
           writeState(updateProgress(options,id),progress);
-        });
+        } else {
+          await deliverIntent({outbox:notices},key,dependencies.delivery,()=>{
+            progress={...progress,notices,updatedAt:nowFn()};
+            writeState(updateProgress(options,id),progress);
+          });
+        }
       }
     }
     return progress;

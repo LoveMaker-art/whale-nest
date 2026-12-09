@@ -9,6 +9,7 @@ import {listPaintings} from '../vendor/aurabot/src/features/paintings.js';
 import {createImageAdapter} from '../src/image-adapter.mjs';
 import {prepareRuntimeInput} from '../src/media.mjs';
 import {stickerMaterial} from '../src/sticker-material.mjs';
+import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 
 const route={channel:'clawchat',account:'agent',sender:'owner',conversation:'dm-owner',kind:'private'};
 function actor(turn,text,{callId=turn,source={kind:'user',connectInputId:turn},sessionId='session'}={}){
@@ -71,4 +72,55 @@ test('an unknown send holds its receipt; recover downloads a known result withou
  const held=await f.adapter.managementTool(route,'session').execute({action:'send',file:result.file},actor('retry','请发送已有作品'));assert.equal(held.state,'uncertain');assert.equal(f.counts().sends,1);assert.equal(f.counts().generated,1);
  const g=await fixture(t,{downloadFailure:true}),failed=await g.tool().execute({prompt:'小鱼'},actor('download','请画一张小鱼'));assert.equal(failed.ok,false);
  const restored=await g.adapter.managementTool(route,'session').execute({action:'recover',operationId:failed.operationId},actor('recover','请恢复已有结果'));assert.ok(restored.ok&&restored.file);assert.equal(g.counts().generated,1);assert.equal(g.counts().recoveries,1);assert.equal(g.counts().sends,0);
+});
+
+test('P0-8: QQ deliver distinguishes definite failure (resendable via companion_paintings without re-generating) from uncertain timeout (anti-duplicate held)',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'whalenest-image-qq-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+ const qqRoute={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ const options={instanceId:'image-qq',dataDir,cwd:root,owners:[qqRoute],qq:{enabled:true},image:{enabled:true,model:'qwen-image-3.0'}};
+ const cfg=normalize({enabled:true,dryRun:false,botQQ:'20000002',ownerQQ:'10000001',imageGen:{enabled:true}});
+ const png=await readFile(new URL('./fixtures/media/image.png',import.meta.url));
+ let generated=0,qqSends=0,sendMode='definite';
+ const onebot={state:'connected'};
+ const hub={
+  turnSendersAllOwner:()=>true,canSeeImages:async()=>false,
+  sendSegments:async()=>{
+   qqSends++;
+   if(sendMode==='definite')throw new OneBotError('send_private_msg',{status:'failed',retcode:100,message:'upload rejected'});
+   if(sendMode==='timeout')throw new OneBotError('send_private_msg',{message:'超时'},{uncertain:true});
+   return {message_id:'qq-img-'+qqSends};
+  },
+ };
+ let factory;
+ const adapter=createImageAdapter({},options,{
+  getConfig:()=>cfg,getNative:()=>({hub,onebot}),getRoute:()=>qqRoute,
+  client:{enabled:true,generate:async()=>{generated++;return png;},recover:async()=>png},
+ });
+ adapter.module().setup({core:{hub,local:{active:()=>false}},dsh:{},config:()=>cfg,lazy:()=>({addEvent(){}}),route(){},onDispose(){},log:{info(){},warn(){},debug(){}},tool(fn){factory=fn;}});
+ const qqTool=()=>factory({chat:{chatId:'private:10000001',kind:'private',userId:'10000001'},sessionId:'qq-s'})[0];
+ const qqActor=(id,text)=>actor(id,text,{sessionId:'qq-s',source:{kind:'aurabot',humanText:text,speaker:{role:'owner',chat:'private'}}});
+
+ // 1. Definite failure -> state='failed', companion_paintings(send) resends without regenerating
+ const first=await qqTool().execute({prompt:'海上日出'},qqActor('qq-draw-1','画张海上日出'));
+ assert.equal(first.ok,false);assert.equal(first.saved,true);assert.equal(first.state,'failed');assert.equal(generated,1);assert.equal(qqSends,1);
+ sendMode='ok';
+ const resent=await adapter.managementTool(qqRoute,'qq-s').execute({action:'send',file:first.file},qqActor('qq-resend-1','把刚才画好的发过来'));
+ assert.equal(resent.state,'confirmed');assert.equal(resent.messageId,'qq-img-2');assert.equal(generated,1,'Resending saved artwork must not re-generate');assert.equal(qqSends,2);
+
+ // 2. Gateway offline -> state='failed' without calling sendSegments, resendable once connected
+ onebot.state='disconnected';
+ const offline=await qqTool().execute({prompt:'星空小猫'},qqActor('qq-draw-offline','画只星空小猫'));
+ assert.equal(offline.state,'failed');assert.equal(qqSends,2,'Offline gateway must fail before sendSegments');assert.equal(generated,2);
+ onebot.state='connected';
+ const resentOffline=await adapter.managementTool(qqRoute,'qq-s').execute({action:'send',file:offline.file},qqActor('qq-resend-offline','发给我'));
+ assert.equal(resentOffline.state,'confirmed');assert.equal(generated,2);assert.equal(qqSends,3);
+
+ // 3. Real timeout -> state='uncertain', companion_paintings(send) blocks duplicate send
+ sendMode='timeout';
+ const timedOut=await qqTool().execute({prompt:'森林小屋'},qqActor('qq-draw-timeout','画个森林小屋'));
+ assert.equal(timedOut.state,'uncertain');assert.equal(generated,3);assert.equal(qqSends,4);
+ sendMode='ok';
+ const blocked=await adapter.managementTool(qqRoute,'qq-s').execute({action:'send',file:timedOut.file},qqActor('qq-resend-timeout','再发一遍'));
+ assert.equal(blocked.state,'uncertain');assert.equal(qqSends,4,'Real uncertain timeout must still block duplicate send');
 });

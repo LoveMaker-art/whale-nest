@@ -32,8 +32,10 @@ export default {
     api.every(60_000, () => bili.tick(), '刷B站')
 
     // 看视频谁发的链接都能看，评论要主人开口
-    api.tool(({ chat, sessionId }) => {
-      if (!api.config().bili.enabled || chat.kind === 'system') return []
+    api.tool(({ chat, level, sessionId }) => {
+      const cfg = api.config()
+      if (!cfg.bili.enabled || chat.kind === 'system') return []
+      const ownerPrivate = level === 'full' && chat.kind === 'private' && String(chat.userId) === String(cfg.ownerQQ)
       return [
         defineTool({
           name: 'bili_watch',
@@ -55,8 +57,8 @@ export default {
             return bili.comment(String(link || ''), String(text || ''))
           },
         }),
-        // 截图：刷 B 站看画面时截下来的那些帧，存在本机，随时能挑一张发出来
-        defineTool({
+        // 截图：仅已验证主人私聊暴露，群聊与非主人会话彻底隐藏
+        ...(ownerPrivate ? [defineTool({
           name: 'qq_send_shot',
           description: '把你在 B 站视频里截到的画面发到当前聊天。主人说「发张截图」「给我看看你刷到的」「刚才那个视频长啥样」这类话时用。query 填视频标题里的词或想看的内容，不填就挑最近的一张。',
           properties: { query: str('可选：视频标题关键词，或想看的内容') },
@@ -75,7 +77,7 @@ export default {
             if (!hub.turnSendersAllOwner(sessionId)) return { ok: false, message: '截图只给主人看' }
             return bili.listShots(String(query || ''))
           },
-        }),
+        })] : []),
       ]
     })
 

@@ -277,4 +277,66 @@ test('bridge sessions degrade smoothly when @deepseek-ai/dsh-session-persistence
     sessions.methods.resume({sessionId:'clawchat-legacy'}),
     error=>error===missingErr&&error.code!=='session-not-found',
   );
+  await assert.rejects(
+    sessions.methods.history({sessionId:'clawchat-legacy'}),
+    error=>error===missingErr&&error.code!=='session-not-found',
+  );
+});
+
+test('bridge history maps only exact SessionPersistenceNotFoundError to session-not-found',async t=>{
+  const {createDshBridgeSessions,SessionPersistenceNotFoundError,SessionPersistenceCorruptionError}=await loadBridgeSessionsWithStub(t,{withPersistence:true});
+  let inspectImpl;
+  const ctx={
+    get:()=>undefined,
+    root:{get:()=>undefined},
+    sessionPersistence:{inspect:id=>inspectImpl(id)},
+    agents:{resume:async()=>{throw Error('unexpected');}},
+  };
+  const sessions=createDshBridgeSessions(ctx,{
+    companion:()=>({routeFor:()=>({}),evictBefore:async()=>{},mount:()=>{}}),
+    pageHistoryEvents:(events)=>({events,hasMore:false}),
+  });
+  sessions.captureServices();
+
+  // 1. Normal unowned history succeeds
+  inspectImpl=async id=>({meta:{id},events:[{seq:0,type:'user/message',data:{text:'hi'}}]});
+  const ok=await sessions.methods.history({sessionId:'clawchat-ok'});
+  assert.deepEqual(ok,{header:{id:'clawchat-ok'},events:[{seq:0,type:'user/message',data:{text:'hi'}}],hasMore:false});
+
+  // 2. Matching SessionPersistenceNotFoundError -> session-not-found
+  inspectImpl=async id=>{throw new SessionPersistenceNotFoundError(id);};
+  await assert.rejects(
+    sessions.methods.history({sessionId:'clawchat-missing-history'}),
+    error=>error.code==='session-not-found'&&error.message==='DSH Session clawchat-missing-history does not exist',
+  );
+
+  // 3. Mismatched sessionId -> must NOT map to session-not-found
+  const wrongIdErr=new SessionPersistenceNotFoundError('clawchat-other');
+  inspectImpl=async()=>{throw wrongIdErr;};
+  await assert.rejects(
+    sessions.methods.history({sessionId:'clawchat-target'}),
+    error=>error===wrongIdErr&&error.code!=='session-not-found',
+  );
+
+  // 4. Plain ENOENT -> must NOT map to session-not-found
+  const enoent=Object.assign(new Error('ENOENT: no such file'),{code:'ENOENT'});
+  inspectImpl=async()=>{throw enoent;};
+  await assert.rejects(
+    sessions.methods.history({sessionId:'clawchat-enoent'}),
+    error=>error===enoent&&error.code==='ENOENT',
+  );
+
+  // 5. Text-only "not found" error and corruption error -> must NOT map to session-not-found
+  const textErr=new Error('session "clawchat-text" not found');
+  inspectImpl=async()=>{throw textErr;};
+  await assert.rejects(
+    sessions.methods.history({sessionId:'clawchat-text'}),
+    error=>error===textErr&&error.code!=='session-not-found',
+  );
+  const corruptErr=new SessionPersistenceCorruptionError('clawchat-corrupt');
+  inspectImpl=async()=>{throw corruptErr;};
+  await assert.rejects(
+    sessions.methods.history({sessionId:'clawchat-corrupt'}),
+    error=>error===corruptErr&&error.code!=='session-not-found',
+  );
 });

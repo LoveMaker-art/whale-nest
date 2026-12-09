@@ -17,7 +17,7 @@ async function fixture(t){
   if(method==='create'){state.createEntered.resolve();await state.createGate?.promise;if(state.createError)throw state.createError;state.threads.set(params.sessionId,{cwd:params.cwd});return {sessionId:params.sessionId,header:{cwd:params.cwd}};}
   if(method==='resume'){state.resumeEntered.resolve();await state.resumeGate?.promise;if(state.resumeError)throw state.resumeError;return {sessionId:params.sessionId,header:state.threads.get(params.sessionId)??{cwd:root}};}
   if(method==='archive')throw Object.assign(Error('fixture archive rejected'),{name:'DshBridgeRemoteError',code:state.archiveCode});
-  if(method==='history')return {events:state.history??[]};
+  if(method==='history'){if(state.historyError)throw state.historyError;return {events:state.history??[]};}
   return {recorded:true};
  },onEvent:()=>()=>{},onInteraction:()=>()=>{},onFailure:()=>()=>{},close:async()=>{}};
  const factory=options=>({activate(context){
@@ -48,6 +48,13 @@ async function fixture(t){
      }});
     },
     async readActivity(id){await prepare();return await bridge.request('history',{sessionId:id});},
+    async reconcileInput(id,candidate){
+     state.reconcileCalls??=[];state.reconcileCalls.push({id,candidate});
+     if(state.reconcileError)throw state.reconcileError;
+     if(state.reconcileResult)return state.reconcileResult;
+     await prepare();await bridge.request('history',{sessionId:id});
+     return {outcome:'absent',receipts:{identities:[],complete:true}};
+    },
     async archiveThread(id){await prepare();return await bridge.request('archive',{sessionId:id});},
     close:async()=>{},
    };
@@ -237,6 +244,46 @@ test('prepare passes through non-missing resume errors and leaves create path un
  const fresh=await fCreate.adapter.start(fCreate.context('private-fresh',null));
  await assert.rejects(fresh.prepareVoice(fCreate.input),caught=>caught===createErr&&caught.name!=='RuntimeThreadMissingError');
  await fresh.close();
+});
+
+test('reconcileInput maps DshBridgeRemoteError(session-not-found) to missing receipt and preserves normal outcomes',async t=>{
+ const f=await fixture(t),candidate={messageId:'msg-1'};
+ f.state.reconcileResult={outcome:'accepted',identity:{messageId:'msg-1'},receipts:{identities:[{messageId:'msg-1'}],complete:true}};
+ assert.deepEqual(await f.adapter.reconcileInput('clawchat-ok',candidate),f.state.reconcileResult);
+ assert.deepEqual(f.state.reconcileCalls.at(-1),{id:'clawchat-ok',candidate});
+
+ f.state.reconcileResult={outcome:'absent',receipts:{identities:[],complete:true}};
+ assert.deepEqual(await f.adapter.reconcileInput('clawchat-absent',candidate),f.state.reconcileResult);
+
+ f.state.reconcileResult=undefined;
+ f.state.historyError=Object.assign(new Error('DSH Session clawchat-gone does not exist'),{name:'DshBridgeRemoteError',code:'session-not-found'});
+ assert.deepEqual(
+  await f.adapter.reconcileInput('clawchat-gone',candidate),
+  {outcome:'unknown',receipts:{identities:[],complete:false,missing:true}},
+ );
+});
+
+test('reconcileInput passes through non-missing errors and remains undefined when official adapter omits it',async t=>{
+ const f=await fixture(t),candidate={messageId:'msg-2'};
+ for(const error of [
+  Object.assign(new Error('not owned'),{name:'DshBridgeRemoteError',code:'session-not-owned'}),
+  Object.assign(new Error('internal boom'),{name:'DshBridgeRemoteError',code:'internal-error'}),
+  Object.assign(new Error('local not found'),{name:'Error',code:'session-not-found'}),
+  new Error('plain failure'),
+ ]){
+  f.state.reconcileError=error;
+  await assert.rejects(f.adapter.reconcileInput('clawchat-err',candidate),caught=>caught===error);
+ }
+
+ let provider;
+ const minimalFactory=()=>({activate(context){
+  context.hostCapabilities.get('runtime-provider').register({create(){return {start:async()=>({}),close:async()=>{}};}});
+ }});
+ createWhaleRuntimeEntry(minimalFactory).activate({
+  hostCapabilities:{get:id=>({register:value=>{if(id==='runtime-provider')provider=value;}})},
+ });
+ const minimalAdapter=provider.create({homePath:f.root},{activationGeneration:1});
+ assert.equal(minimalAdapter.reconcileInput,undefined);
 });
 
 test('chat and voice share a reentrant writer gate; cancelling queued work cannot cancel its successor',async()=>{

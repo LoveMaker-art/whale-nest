@@ -172,6 +172,17 @@ export function createWhaleRuntimeEntry(officialFactory,options={}) {
           await target.prepare?.();
           return bridge.run({projection:true},()=>target.readActivity(thread));
         };
+        if(key==='reconcileInput'){
+          if(typeof target.reconcileInput!=='function')return undefined;
+          return async(runtimeThreadId,candidate)=>{
+            try{return await target.reconcileInput(runtimeThreadId,candidate);}
+            catch(error){
+              if(error?.name==='DshBridgeRemoteError'&&error?.code==='session-not-found')
+                return {outcome:'unknown',receipts:{identities:[],complete:false,missing:true}};
+              throw error;
+            }
+          };
+        }
         if(key==='archiveThread')return async thread=>{
           try{return await target.archiveThread(thread);}
           catch(cause){

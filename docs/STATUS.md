@@ -2,23 +2,23 @@
 
 ## 当前交付与待验
 
-截至 2026-12-09 12:35（北京时间），鲸栖 GitHub 正式发行最新版本为 **1.4.3**（GitHub 标签 `v1.4.3` / 固定提交 `98e9c09`，`immutable = true`，含缺失会话自愈 `resume`/`history`/`reconcileInput` 完整适配、最低官方连接器升至 `0.3.3`、全仓私聊去 `@主人`、更新结果与动态对账人格化、停用连接器独立提醒与错峰更新 `now/idle/night`，三份公开资产匿名回下载与更新路径解析全部通过）；本次按指令仅发 GitHub，ClawNest 平台保持 `v1.4.1` 镜像与送审状态不变。测试源机 SSH `44982` 已升至官方连接器 `0.3.3` 并激活同源源码候选 `natural-update-20261209`，全服务健康、ClawChat 去 `@主人` 实发与 Linux Node 24 错峰/交接隔离 E2E 全部通过。
+截至 2026-12-09 15:05（北京时间），鲸栖 GitHub 正式发行最新版本为 **1.4.4**（GitHub 标签 `v1.4.4` / 固定提交 `ee09b78`，`immutable = true`，在 `1.4.3` 缺失会话自愈、`0.3.3` 最低版本基线、全仓私聊去 `@主人`、更新/动态人格化、停用连接器独立提醒与错峰更新基础上，进一步将全仓 5 处 `replyNotice` 事实句统一为自然第一人称表达，三份公开资产匿名回下载与更新路径解析全部通过）。ClawNest 平台已同步完成 `v1.4.4` 洁净构建（模板 `tpl_97f1e2787b6c`、内置官方连接器 `0.3.3`、真实模型冷启动对话冒烟通过、隐私与凭据复扫 `CLEAN`）：镜像 `img-3ce0-009b0634-e3469712`（`clone_code: 3ce0-009b0634-e3469712`）已 `published`，商店商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审（`shop_review_status = submitted`，通过前线上商店仍展示已通过的 `v1.4.1`）。测试源机 SSH `44982` 已通过真实 GitHub 在线自更新升至 `1.4.3`（代际 `118`）并运行官方连接器 `0.3.3`，全服务健康。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.4.3`；`main` 与 `origin/main` 同步，含 `1.4.3` 全部代码、单测与发版记录 | [package.json](../package.json)、Git 标签 `v1.4.3`（`98e9c09`）、干净检出 `npm run check` / `check:vendor` / `test:distribution` 1/1 / `test:deployment` 18/18 全通过 |
-| GitHub 发行 | `1.4.3`／`v1.4.3` 已公开（`immutable = true`），三份资产匿名回下载与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.3)、[版本说明](releases/1.4.3.md)，12 月 9 日 |
-| 源实例 | `44982`（原 `41180`），底包为 GitHub `1.4.2`／代际 `117`，官方连接器已升至 `0.3.3`，当前激活同源源码候选 `natural-update-20261209`（`sourceSha256: 0605e258febb...`，恢复点 `2026-12-09T041940339Z-before-source`） | 12 月 9 日 `0.3.1 → 0.3.3` 完成（重启 0 条 `inbound-recovery-gave-up`）；`source-mode.mjs preflight` & `activate` 通过，ClawChat 私聊去 `@主人` 实发回执 `msg-01M9CGGBYE8WK29DN5NRV588S4`，Linux Node 24 错峰/交接/缺失会话隔离 E2E 通过，全服务 `Running`、`8896` `probeRuntimeReady: true`、`8897/8898` 200、`8897/` 匿名 403、`47822` `connected/available`、`oom=0` |
-| ClawNest 镜像／商品 | `v1.4.1` 镜像 `img-2afc-e6a2095e-2f2befdf`（`clone_code: 2afc-e6a2095e-2f2befdf`）已 `published`；商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审（`shop_review_status = submitted`） | 12 月 8 日审批 `apr_01M99R14BKRXKY0MX55WED8A1Y`（模板 `tpl_31835eec652c`，6 语确认，默认规格 `plus`）；`clawchat_compatible` 为 `null`、商店审核需数天，通过前不视为已上架 |
+| 本地源码 | package 版本 `1.4.4`；`main` 与 `origin/main` 同步，含 `1.4.4` 全部代码、单测与发版记录 | [package.json](../package.json)、Git 标签 `v1.4.4`（`ee09b78`）、受影响回归 137/137 + 干净检出 `npm run check` / `check:vendor` / `test:distribution` 1/1 / `test:deployment` 18/18 全通过 |
+| GitHub 发行 | `1.4.4`／`v1.4.4` 已公开（`immutable = true`），三份资产匿名回下载与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.4)、[版本说明](releases/1.4.4.md)，12 月 9 日 |
+| 源实例 | `44982`（原 `41180`），已通过真实 GitHub 在线自更新升至 `1.4.3`／代际 `118`（旧源码候选自动休眠），官方连接器运行 `0.3.3` | 12 月 9 日 `1.4.2 → 1.4.3` 在线自更新完成，2.8s 触发新进程人格化回归问候（实发回执 `msg-01M9CQ1ZJPAV25RJKWHTW1MAN8`，无 `@主人`）；全服务 `Running`、`8897/8898` 200、`8897/` 匿名 403、`oom=0` |
+| ClawNest 镜像／商品 | `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712`（`clone_code: 3ce0-009b0634-e3469712`）已 `published`；商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审（`shop_review_status = submitted`；当前线上展示已通过的 `v1.4.1` `img-2afc-e6a2095e-2f2befdf`） | 12 月 9 日审批 `apr_01M9CRT9VVARR1H204ARNF6SB7`（模板 `tpl_97f1e2787b6c`，6 语确认，默认规格 `plus`，内置官方连接器 `0.3.3` 与首次启动独立 QQ 凭据生成）；`clawchat_compatible` 为 `null`、商店审核需数天，通过前不视为已上架 |
 | 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，但称呼与邀约措辞仍是 1.3.0 修复前行为，此后未连接 |
 | 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已完整适配 `0.3.3` 缺失会话恢复与回执核对 `missing: true` 协议）、仓库 DSH 依赖 `0.2.2-rc.1`；测试源机运行原版官方 Core `0.3.3`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 已升至 `0.3.3` |
 
 ### 正式包与恢复点
 
-- 独立干净检出（`98e9c09`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
-- 正式包共 514 文件／`10,262,889` 字节，SHA-256 为 `b52048ef0b7c73be39e023a08906037a97644d8d0ecc74ce7553ce326848bfa5`；清单摘要见[版本说明](releases/1.4.3.md)。
+- 独立干净检出（`ee09b78`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
+- 正式包共 514 文件／`10,264,145` 字节，SHA-256 为 `2d1484b7da171b5045608938c57d1f31beafb8cb7dde7f05d4d4a39933670324`；清单摘要见[版本说明](releases/1.4.4.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-07T074133446Z-before-source`（当前源候选前最近恢复点；旧冻结与冗余验证目录已按用户要求清理，释放 6.6 GB）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。
@@ -51,7 +51,7 @@
 | B 站与日记 | 公开资料及评论 → 经历 → 私人日记已验；真实字幕正文、登录后操作和自动浏览完整周期按样本补验，日记公开发布另需授权 |
 | 歌曲 | 既有真实创作、保存、发送及播放记录保持；本次重构未重做付费生成、手机哼唱实网、旋律还原和完整听感验收 |
 | 回退 | 本地／隔离恢复回归及现场恢复点已具备；不把它们记成生产现场“保留新增数据回退”已执行 |
-| ClawNest | `v1.4.1` 镜像 `img-2afc-e6a2095e-2f2befdf` 已发布且商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已提交商店审核（`submitted`），需等待平台审核结论；审核通过前不视为已上架 |
+| ClawNest | `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712`（`clone_code: 3ce0-009b0634-e3469712`）已发布且商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已提交商店审核（`submitted`），需等待平台审核结论；审核通过前线上商店仍展示 `v1.4.1`，不视为已上架 |
 
 ## 实例设置
 
@@ -84,7 +84,7 @@
 
 ### 后续交付规则
 
-当前 `44982` 已运行正式版 `1.4.1`（代际 `116`），ClawNest `v1.4.1` 镜像已发布并提交商店审核（`apr_01M99R14BKRXKY0MX55WED8A1Y`，可随时用 `clawnest-creator approval get` 跟进审核结果）。
+当前 `44982` 已运行正式版 `1.4.3`（代际 `118`）与官方连接器 `0.3.3`，GitHub 最新正式版为 `1.4.4`，ClawNest `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712` 已发布并提交商店审核（`apr_01M9CRT9VVARR1H204ARNF6SB7`，可随时用 `clawnest creator approval get` 跟进审核结果）。
 后续新功能仍按“本地修改与回归 → 测试机源码验收 → 获准打包与公开发行”推进，沿用[开发说明](DEVELOPMENT.md)。
 现行架构见[架构设计](ARCHITECTURE.md)，能力与技术入口见[规格索引](technical/README.md)。
 

@@ -17,6 +17,7 @@ export const recoverableSongJob = record => record.jobId || (record.phase === 'p
 
 const MiB=1024*1024;
 const mp3Endpoint=jobId=>'/api/jobs/'+encodeURIComponent(jobId)+'/audio.mp3';
+const isTruncated=value=>value&&typeof value==='object'?Object.values(value).some(Boolean):Boolean(value);
 function formatSongByteLimit(bytes){
  if(bytes>=MiB&&bytes%MiB===0)return (bytes/MiB)+' MiB ';
  if(bytes>=MiB)return Number((bytes/MiB).toFixed(2))+' MiB（'+bytes+' 字节）';
@@ -195,7 +196,7 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
   if (r.phase==='plan' && r.grafted) return pollPlan(r,{},signal);
   const {response}=await call('/api/jobs/'+encodeURIComponent(known),{record:r,signal}),job=await response.json();
   r.stage=String(job.stage??'').slice(0,100);r.updatedAt=new Date().toISOString();delete r.error;
-  if(job.truncated!==undefined)r.truncated=!!job.truncated;
+  if(job.truncated!==undefined)r.truncated=isTruncated(job.truncated);
   if(job.has_score!==undefined)r.hasScore=!!job.has_score;
   if (r.phase === 'plan') return pollPlan(r,job,signal);
   if(job.status==='succeeded'){r.state='ready';audioPath(r,job);}
@@ -222,7 +223,7 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
    const {response:jobResponse}=await call('/api/jobs/'+encodeURIComponent(r.jobId),{record:r,signal});
    const job=await jobResponse.json();
    r.stage=String(job.stage??r.stage??'').slice(0,100);r.updatedAt=new Date().toISOString();
-   if(job.truncated!==undefined)r.truncated=!!job.truncated;
+   if(job.truncated!==undefined)r.truncated=isTruncated(job.truncated);
    if(job.has_score!==undefined)r.hasScore=!!job.has_score;
    if(job.status!=='succeeded')throw Error('原歌曲任务尚未完成');
    audioPath(r,job);save(r);return job;
@@ -235,7 +236,7 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
    }
    const job=await jobResponse.json();
    r.stage=String(job.stage??r.stage??'').slice(0,100);r.updatedAt=new Date().toISOString();
-   if(job.truncated!==undefined)r.truncated=!!job.truncated;
+   if(job.truncated!==undefined)r.truncated=isTruncated(job.truncated);
    if(job.has_score!==undefined)r.hasScore=!!job.has_score;
    if(job.status==='succeeded'){audioPath(r,job);save(r);}
    const mp3Status=typeof job.mp3_status==='string'&&job.mp3_status.trim()?job.mp3_status.trim().toLowerCase():undefined;
@@ -243,7 +244,8 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
    if(mp3Status==='failed')return {retry:false,message:'平台歌曲 MP3 编码失败（mp3_status=failed），已保留原平台任务，不回退 WAV'};
    return {retry:false,message:'平台 MP3 接口返回 HTTP 404（任务状态：'+(job.status??'unknown')+'，mp3_status：'+(mp3Status??'未提供')+'），请核实音乐服务版本、路由及 mp3_status 状态，已保留原平台任务'};
   }
-  if(!r.downloadPath||r.downloadPath!==expectedPath||r.mp3Status==='failed')await refreshJob();
+  const stalePending=['pending','converting'].includes(r.mp3Status)&&(Boolean(r.error||r.pollingHeld)||!r.updatedAt||now()-Date.parse(r.updatedAt)>=retryDelayMs);
+  if(!r.downloadPath||r.downloadPath!==expectedPath||r.mp3Status==='failed'||stalePending)await refreshJob();
   let response;
   while(true){
    signal?.throwIfAborted();

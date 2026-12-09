@@ -396,3 +396,25 @@ test('download completion preserves independently confirmed exports and tags',as
  const latest=f.client.inspect(id);latest.tags=['保留'];latest.exports={lyrics:{state:'confirmed',messageId:'export-ack'}};f.client.save(latest);
  release();const saved=await pending;assert.equal(saved.state,'saved');assert.deepEqual(saved.tags,['保留']);assert.equal(saved.exports.lyrics.messageId,'export-ack');
 });
+
+test('object truncated flags evaluate false when all branches are false and stale pending recovery refreshes immediately',async t=>{
+ const f=await fixture(t);await f.client.create(parameters,{requestId:id,route});
+ const record=f.client.inspect(id);
+ record.state='ready';record.mp3Status='pending';record.downloadPath='/api/jobs/song-job-1/audio.mp3';
+ record.pollingHeld=true;record.error='等待平台 MP3 转码超时，已保留原平台任务，请稍后重试或恢复';
+ f.client.save(record);
+ const delays=[];
+ const recovered=createSongClient(f.options,{
+  sleep:async ms=>{delays.push(ms);},
+  fetchImpl:async url=>url.endsWith('/audio.mp3')
+   ? new Response(audio)
+   : Response.json({status:'succeeded',mp3_status:'ready',mp3_url:'/api/jobs/song-job-1/audio.mp3',truncated:{abc:false,semantic:false},duration_seconds:2})
+ });
+ const saved=await recovered.download(id);
+ assert.equal(saved.state,'saved');assert.equal(saved.truncated,false);assert.deepEqual(delays,[]);
+
+ const t2=await fixture(t);await t2.client.create(parameters,{requestId:id,route});
+ const c2=createSongClient(t2.options,{fetchImpl:async()=>Response.json({status:'succeeded',truncated:{abc:false,semantic:true}})});
+ const polled=await c2.poll(id);
+ assert.equal(polled.truncated,true);
+});

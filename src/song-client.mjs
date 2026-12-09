@@ -224,7 +224,7 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
    r.stage=String(job.stage??r.stage??'').slice(0,100);r.updatedAt=new Date().toISOString();
    if(job.truncated!==undefined)r.truncated=!!job.truncated;
    if(job.has_score!==undefined)r.hasScore=!!job.has_score;
-   assert.equal(job.status,'succeeded','原歌曲任务尚未完成');
+   if(job.status!=='succeeded')throw Error('原歌曲任务尚未完成');
    audioPath(r,job);save(r);return job;
   }
   async function verifyOn404(){
@@ -295,7 +295,7 @@ export function createSongClient(options,{fetchImpl=fetch,requestTimeoutMs=30000
      pending.push(b);
      if(head.length>=12){
       const detected=sniffMedia(head);
-      assert.equal(detected,'audio/mpeg','平台 MP3 接口返回的不是有效的 MP3 音频（检测到 '+detected+'），已保留原平台任务');
+      if(detected!=='audio/mpeg')throw Error('平台 MP3 接口返回的不是有效的 MP3 音频（检测到 '+detected+'），已保留原平台任务');
       headChecked=true;
       for(const buf of pending)await writeChunk(buf);
       pending=[];

@@ -145,7 +145,10 @@ test('mp3_url validation rejects foreign, query, hash, and mismatched paths; leg
   return Response.json({status:'succeeded',audio_url:'/api/jobs/song-job-1/audio.wav',duration_seconds:1.25});
  }});
  await client.poll(id);
- await assert.rejects(client.download(id),/MP3/);
+ await assert.rejects(client.download(id),error=>{
+  assert.equal(error.message,'平台 MP3 接口返回的不是有效的 MP3 音频（检测到 audio/wav），已保留原平台任务');
+  return true;
+ });
  assert.equal(client.inspect(id).state,'ready');
  assert.equal(seen.some(u=>u.endsWith('/audio.wav')),false);
  assert.equal((await readdir(join(disguised.options.dataDir,'media/outgoing/songs'))).some(n=>n.endsWith('.part')||n.endsWith('.mp3')),false);

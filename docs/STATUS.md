@@ -2,29 +2,30 @@
 
 ## 当前交付与待验
 
-截至 2026-12-08 17:20（北京时间），鲸栖 GitHub 正式发行最新版本为 **1.4.2**（GitHub 标签 `v1.4.2` / 固定提交 `e3344fa`，`immutable = true`，含通知策略优化：默认 `23:00–09:00` 静默、日记 2h 冷却上限、隔夜日记/超 3h 分享静默不补发、统一早间队列放行错峰，三份公开资产与更新路径解析验收通过）；本次按指令仅发 GitHub，ClawNest 平台保持 `v1.4.1` 镜像与送审状态不变。测试源机 SSH `44982` 已先期激活同源源码候选 `notify-opt-20261208`（`awakeTo=23`）并通过 Linux 策略与全服务健康验收。
+截至 2026-12-09 12:35（北京时间），鲸栖 GitHub 正式发行最新版本为 **1.4.3**（GitHub 标签 `v1.4.3` / 固定提交 `98e9c09`，`immutable = true`，含缺失会话自愈 `resume`/`history`/`reconcileInput` 完整适配、最低官方连接器升至 `0.3.3`、全仓私聊去 `@主人`、更新结果与动态对账人格化、停用连接器独立提醒与错峰更新 `now/idle/night`，三份公开资产匿名回下载与更新路径解析全部通过）；本次按指令仅发 GitHub，ClawNest 平台保持 `v1.4.1` 镜像与送审状态不变。测试源机 SSH `44982` 已升至官方连接器 `0.3.3` 并激活同源源码候选 `natural-update-20261209`，全服务健康、ClawChat 去 `@主人` 实发与 Linux Node 24 错峰/交接隔离 E2E 全部通过。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.4.2`；本地 `main`（`42f55a6`）含 `1.4.2` 后新增的缺失会话自愈（`0.3.1` 协议适配）、升级中断预期提示与重置避坑说明（未推送 `origin/main`） | [package.json](../package.json)、Git 标签 `v1.4.2`、本地受影响回归 137/137 + `realtime-layout` 10/10 + `npm run check` / `check:vendor` 全通过 |
-| GitHub 发行 | `1.4.2`／`v1.4.2` 已公开（`immutable = true`），三份资产匿名回下载与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.2)、[版本说明](releases/1.4.2.md)，12 月 8 日 |
-| 源实例 | `44982`（原 `41180`），底包已通过真实 GitHub 在线自更新升至 `1.4.2`／代际 `117`，当前激活同源源码候选 `runtime-recovery-20261208`（`sourceSha256: 3656ad9d7f73...`，恢复点 `2026-12-08T111311521Z-before-source`），磁盘 25%（余 7.4G） | 12 月 8 日 `1.4.1 → 1.4.2` 在线自更新完成；`source-mode.mjs preflight` & `activate` 通过，Linux 真实 `SessionPersistenceNotFoundError → RuntimeThreadMissingError` E2E 通过，`8896/8897/8898/47822` 全 200、`8897/` 匿名 403、`oom=0`、唯一 SDK |
+| 本地源码 | package 版本 `1.4.3`；`main` 与 `origin/main` 同步，含 `1.4.3` 全部代码、单测与发版记录 | [package.json](../package.json)、Git 标签 `v1.4.3`（`98e9c09`）、干净检出 `npm run check` / `check:vendor` / `test:distribution` 1/1 / `test:deployment` 18/18 全通过 |
+| GitHub 发行 | `1.4.3`／`v1.4.3` 已公开（`immutable = true`），三份资产匿名回下载与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.3)、[版本说明](releases/1.4.3.md)，12 月 9 日 |
+| 源实例 | `44982`（原 `41180`），底包为 GitHub `1.4.2`／代际 `117`，官方连接器已升至 `0.3.3`，当前激活同源源码候选 `natural-update-20261209`（`sourceSha256: 0605e258febb...`，恢复点 `2026-12-09T041940339Z-before-source`） | 12 月 9 日 `0.3.1 → 0.3.3` 完成（重启 0 条 `inbound-recovery-gave-up`）；`source-mode.mjs preflight` & `activate` 通过，ClawChat 私聊去 `@主人` 实发回执 `msg-01M9CGGBYE8WK29DN5NRV588S4`，Linux Node 24 错峰/交接/缺失会话隔离 E2E 通过，全服务 `Running`、`8896` `probeRuntimeReady: true`、`8897/8898` 200、`8897/` 匿名 403、`47822` `connected/available`、`oom=0` |
 | ClawNest 镜像／商品 | `v1.4.1` 镜像 `img-2afc-e6a2095e-2f2befdf`（`clone_code: 2afc-e6a2095e-2f2befdf`）已 `published`；商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审（`shop_review_status = submitted`） | 12 月 8 日审批 `apr_01M99R14BKRXKY0MX55WED8A1Y`（模板 `tpl_31835eec652c`，6 语确认，默认规格 `plus`）；`clawchat_compatible` 为 `null`、商店审核需数天，通过前不视为已上架 |
 | 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，但称呼与邀约措辞仍是 1.3.0 修复前行为，此后未连接 |
-| 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已适配 `0.3.1` 缺失会话恢复协议）、仓库 DSH 依赖 `0.2.2-rc.1`；最近实例运行原版官方 Core `0.3.1`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 保持 `0.2.27` |
+| 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已完整适配 `0.3.3` 缺失会话恢复与回执核对 `missing: true` 协议）、仓库 DSH 依赖 `0.2.2-rc.1`；测试源机运行原版官方 Core `0.3.3`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 已升至 `0.3.3` |
 
 ### 正式包与恢复点
 
-- 独立干净检出（`e3344fa`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
-- 正式包共 514 文件／`10,242,597` 字节，SHA-256 为 `d507fedc4db917855976ec63dc8a32b850ba0d958dbb9e806b6551dc5e15d5a7`；清单摘要见[版本说明](releases/1.4.2.md)。
+- 独立干净检出（`98e9c09`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
+- 正式包共 514 文件／`10,262,889` 字节，SHA-256 为 `b52048ef0b7c73be39e023a08906037a97644d8d0ecc74ce7553ce326848bfa5`；清单摘要见[版本说明](releases/1.4.3.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-07T074133446Z-before-source`（当前源候选前最近恢复点；旧冻结与冗余验证目录已按用户要求清理，释放 6.6 GB）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。
 
 ### 已完成的实机验收
 
+- 12 月 9 日 `0.3.3` 适配、全仓去 `@主人`/系统腔与错峰更新 `44982` 实机验收及 `1.4.3` GitHub 发行：`44982` 官方连接器由 `0.3.1` 升至 `0.3.3`（重启后 `inbound-recovery-gave-up` 为 0）；先后激活源码候选 `connect-033-20261209` 与 `natural-update-20261209`（519 文件），Linux 真实持久化模块 E2E 验通 `history() → session-not-found → reconcileInput(missing: true)`，实发 ClawChat 私聊直连消息（回执 `msg-01M9CGGBYE8WK29DN5NRV588S4`）无 `@主人`，Node 24 隔离 E2E 验通错峰预约（`idle/night`）、夜间静默持有与早醒先开口放行、主进程 `handover` 交接及 0 条连接器独立提醒；`1.4.3`（`v1.4.3` / `98e9c09`，`immutable = true`）三份公开资产匿名回下载逐字节一致，远端匿名更新路径解析（`1.0.0 → 1.1.0 → 1.4.3`、`1.1.0..1.4.2 → 1.4.3`、同版去重、`stable`/`beta`、最低平台 `0.3.3`）全绿。
 - 12 月 8 日 `1.4.2` 在线自更新与缺失会话自愈源码候选实机验收：`44982` 通过私聊完成真实 GitHub 在线自更新（`1.4.1` 代际 `116` → `1.4.2` 代际 `117`），随后激活源码候选 `runtime-recovery-20261208`（509 文件），Linux 真实 `@deepseek-ai/dsh-session-persistence` 隔离 E2E 验通 `SessionPersistenceNotFoundError → session-not-found → RuntimeThreadMissingError`（匹配官方 `0.3.1` 自动切新会话契约），全服务 `Running`、`8896/8897/8898/47822` 全 200、`8897/` 匿名 403、`oom=0`。
 - 12 月 8 日通知策略优化源码候选与 `44982` 实机验收：针对 `44982` 实测“18:07 分享触发 4h 冷却导致 21:37 日记跨夜并于次日 09:00:08 准点放行”根因，修改默认静默窗为 `23:00–09:00`、日记推送冷却上限 2h、隔夜日记与跨夜/超 3h 分享自动静默抑制、`reason({ message: true })` 统一施加早间错峰；本地受影响回归 64/64 通过，`44982` 部署源码候选 `notify-opt-20261208`（509 文件）并同步 `awakeTo=23`，Linux 隔离策略复核与 `8896/8897/8898/47822` 全 200、`8897/` 匿名 403、`oom=0` 全部通过。
 - 12 月 7 日 `1.4.1` 在线自更新与实机验收：`44982` 执行真实 GitHub 在线自更新（`1.4.0` 代际 `115` → `1.4.1` 代际 `116`），返回 `phase = completed`、`runtimeActivation.state = ready`、`workspaceInstructions.version = 1.4.1`、`source.type = github`；实机检查 `8896`/`8897`/`8898`/`47822` 全 200、`8897` 匿名 403、`oom = 0`、`stickers = 100`、磁盘 24%，并现场验证 `humanMessageText` 剥离 `<clawchat_agent_behavior>` 与每日错峰偏移（`contact 19m / browse 167m / diary 37m`）生效；公开解析器已验 `1.0.0 → 1.1.0 → 1.4.1`、`1.1.0 / 1.2.4 / 1.3.0 / 1.4.0 → 1.4.1` 与已装 `1.4.1` 不重复更新（`stable`/`beta` 均通过）。

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {executePluginUpdate,updateFiles,updateProgress} from '../src/plugin-update-worker.mjs';
+import {executePluginUpdate,updateFiles,updateProgress,updateResultId} from '../src/plugin-update-worker.mjs';
 import {plannedUpdateStepId} from '../src/plugin-update-orchestrator.mjs';
 import {hash} from '../src/routing.mjs';
 import {readState,writeState} from '../src/state.mjs';
@@ -364,4 +364,19 @@ test('joint authorization survives an updater handoff and the child observes its
  f.state.active=true;f.state.installed={...f.state.installed,activationGeneration:f.state.installed.activationGeneration+1};
  status={...native('0.2.27'),job:{id:'official',target:id('0.2.27'),status:'succeeded'}};
  assert.equal((await f.run({platform})).phase,'completed');assert.equal(f.calls.length,2);assert.equal(submissions,1);
+});
+
+test('multi-step update with deferTerminalDelivery only writes handover on the final root completion',async t=>{
+ const f=await fixture(t);
+ const first=await f.run({deferTerminalDelivery:true});
+ assert.equal(first.phase,'handoff-pending');
+ assert.equal(f.notices.length,0);
+ assert.equal(f.child(0).notices,undefined,'Intermediate child step must not create handover notice');
+ f.state.workerVersion=f.steps[0].version;
+ const final=await f.run({deferTerminalDelivery:true});
+ assert.equal(final.phase,'completed');
+ assert.equal(f.notices.length,0,'Final root completion hands over to main process');
+ assert.ok(Number.isFinite(final.completedAt));
+ const key=updateResultId(f.request.id,'completed');
+ assert.equal(final.notices[key].state,'handover');
 });

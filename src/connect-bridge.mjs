@@ -164,12 +164,26 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
       await drain();
       await core.qqConnection?.afterTurn(id);
       await core.tickPluginUpdates({notices:false});
+      await drain();
+      scheduleUpdateCheck();
     }).catch(() => { console.error('[whalenest-connect] scheduled delivery requires reconciliation'); });
   });
-  let cycleFlight;
+  let cycleFlight, updateRetryTimer;
+  function scheduleUpdateCheck() {
+    if (closed || updateRetryTimer || !core.pluginUpdateActive?.()) return;
+    updateRetryTimer = setTimeout(() => {
+      updateRetryTimer = null;
+      if (closed) return;
+      void enqueue(async () => {
+        await core.tickPluginUpdates({ notices: false });
+        await drain();
+      }).catch(() => {}).finally(scheduleUpdateCheck);
+    }, 5000);
+    updateRetryTimer.unref();
+  }
   const cycle=()=>{
     if(closed||cycleFlight)return cycleFlight;
-    cycleFlight=(async()=>{await enqueue(reconcile);if(!closed)await core.tickPluginUpdates();if(!closed)await core.tickBiliInbox();if(!closed)await enqueue(drain);if(!closed)await core.tickBackground();if(!closed)await enqueue(drain);})().finally(()=>{cycleFlight=null;});return cycleFlight;
+    cycleFlight=(async()=>{await enqueue(reconcile);if(!closed){await core.tickPluginUpdates();scheduleUpdateCheck();}if(!closed)await core.tickBiliInbox();if(!closed)await enqueue(drain);if(!closed)await core.tickBackground();if(!closed)await enqueue(drain);})().finally(()=>{cycleFlight=null;});return cycleFlight;
   };
   const retry = setInterval(() => { void cycle()?.catch(() => {}); }, 30000);
   retry.unref();
@@ -195,7 +209,7 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
   if(firstBinding)void ready.then(()=>requestBindingReload(options,configPath)).catch(()=>{});
   const dispose = async () => {
     if (closed) return;
-    closed = true; clearInterval(retry); offSchedule(); offEvents();
+    closed = true; clearInterval(retry); clearTimeout(updateRetryTimer); offSchedule(); offEvents();
     clearTimeout(welcomeTimer); welcomeAbort.abort();
     await welcome?.close();
     for(const v of voiceFlights.values())v.controller.abort();

@@ -89,16 +89,66 @@ function isRelease(entry, release) {
     (entry.source.apiBase===undefined||entry.source.apiBase==='https://api.github.com');
 }
 
+export function updateResultNotice(job, progress) {
+  const phase = progress.phase;
+  const kind = 'plugin-update-result:' + phase;
+  const schedule = job.schedule ?? 'now';
+  const offpeakNote = schedule === 'night'
+    ? '这次是主人预约夜间错峰自动更新的。'
+    : schedule === 'idle'
+      ? '这次是主人预约空闲后错峰自动更新的。'
+      : '';
+  const targetVersion = job.release?.version ?? '';
+  if (phase === 'cancelled') {
+    if (progress.reason === 'schedule-expired') {
+      const fallback = '之前预约的鲸栖 ' + targetVersion + ' 错峰更新已经超过 48 小时，一直没等到合适的空闲窗口，先自动取消啦。想升级时随时告诉我再安排就好。';
+      const facts = '主人预约的鲸栖 ' + targetVersion + ' 错峰更新超过 48 小时未等到合适的空闲窗口，已自动取消，当前版本保持不变；主人想升级时可以重新确认。';
+      return { kind, facts, fallback };
+    }
+    const platformDone = progress.platform?.state === 'done';
+    const fallback = '这次鲸栖更新已经取消啦。' + (platformDone ? '官方平台已完成更新，鲸栖这边保留原版本。' : '当前版本保持不变。');
+    const facts = '这次鲸栖 ' + targetVersion + ' 更新已取消。' + (platformDone ? '官方平台已完成更新，鲸栖保留原版本。' : '鲸栖保留原版本。');
+    return { kind, facts, fallback };
+  }
+  if (progress.reason?.startsWith('platform-')) {
+    if (phase === 'failed') {
+      const fallback = '这次更新还没能完成：官方平台暂未达到目标要求，鲸栖这边保持原版本没有切换，稍后可以再检查确认。';
+      const facts = '这次鲸栖 ' + targetVersion + ' 更新失败：官方平台未达到目标版本要求，鲸栖未切换，保留原版本。可以稍后检查更新后重新确认。';
+      return { kind, facts, fallback };
+    }
+    const fallback = '官方平台的升级结果还在核实中，鲸栖这边还没切换，也不会重复提交平台升级。';
+    const facts = '官方平台升级结果仍在核实，鲸栖尚未切换，也不会重复提交平台升级。';
+    return { kind, facts, fallback };
+  }
+  if (phase === 'completed') {
+    const fallback = schedule !== 'now'
+      ? '趁你休息或空闲的时候，我已经悄悄升级到鲸栖 ' + targetVersion + ' 啦，现在一切正常，随时可以接着聊。'
+      : '我已经更新到鲸栖 ' + targetVersion + ' 啦，回来继续陪你聊天。';
+    const facts = offpeakNote + '鲸栖已成功更新到版本 ' + targetVersion + '，已恢复在线，可以继续正常聊天。';
+    return { kind, facts, fallback };
+  }
+  if (phase === 'rolled-back') {
+    const fallback = '这次更新没能顺利启用，已经安全切回鲸栖 ' + progress.version + '，现在可以正常继续聊天。';
+    const facts = offpeakNote + '更新到 ' + targetVersion + ' 时未能正常启用，已自动安全回退到原版本 ' + progress.version + '，聊天不受影响。';
+    return { kind, facts, fallback };
+  }
+  if (progress.reason === 'legacy-connector-task-manual') {
+    const fallback = '之前的旧任务曾请求变更官方连接器，现已停止自动接续。请通过官方入口核实该操作的结果，鲸栖不会再次升级或回退连接器。';
+    const facts = '旧任务曾请求变更官方连接器，现已停止自动接续。请主人通过官方入口核实操作结果；鲸栖不会再次升级或回退连接器。';
+    return { kind, facts, fallback };
+  }
+  if (phase === 'failed') {
+    const fallback = '这次更新还没能完成。' + (progress.version ? '目前仍是鲸栖 ' + progress.version + '。' : '') + '想了解详情可以让我查一下更新进度。';
+    const facts = offpeakNote + '鲸栖 ' + targetVersion + ' 更新失败。' + (progress.version ? '当前仍运行版本 ' + progress.version + '。' : '') + '可以查看更新进度确认状态。';
+    return { kind, facts, fallback };
+  }
+  const fallback = '这次更新的结果还在核对中，可以让我帮你查一下更新进度。';
+  const facts = '鲸栖 ' + targetVersion + ' 的更新结果尚未最终确认，仍在核对中，可以查询更新进度。';
+  return { kind, facts, fallback };
+}
+
 function resultText(job, progress) {
-  if(progress.phase==='cancelled')return '这次鲸栖更新已取消。'+(progress.platform?.state==='done'?'平台已经完成更新，鲸栖保留原版本。':'');
-  if(progress.reason?.startsWith('platform-'))return progress.phase==='failed'
-    ?'这次更新未完成：平台没有达到目标要求，鲸栖没有切换。可以检查更新后重新确认。'
-    :'平台升级的结果正在核实，鲸栖尚未切换；不会重复提交平台升级。';
-  if (progress.phase==='completed') return '鲸栖已经更新到 '+job.release.version+'，原私聊可以继续使用。';
-  if (progress.phase==='rolled-back') return '这次更新未能启用，已经切回 '+progress.version+'。可以继续在这里聊天。';
-  if (progress.reason==='legacy-connector-task-manual') return '旧任务曾请求变更官方连接器，现已停止自动接续。请通过官方入口核实该操作的结果；鲸栖不会再次升级或回退连接器。';
-  if (progress.phase==='failed') return '这次更新尚未完成。'+(progress.version?'当前版本为 '+progress.version+'。':'')+'你可以说「查看更新进度」确认目前的版本。';
-  return '这次更新的结果还在核对。你可以说「查看更新进度」。';
+  return updateResultNotice(job, progress).fallback;
 }
 
 function liveResultDelivery(loadOptions, request) {
@@ -128,7 +178,7 @@ function liveResultDelivery(loadOptions, request) {
   }};
 }
 
-async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,activate=ensureRuntimeActivation,platform,now=Date.now}={}, suppliedRequest, locked=false) {
+async function executeSinglePluginUpdate(options, id, {host,discover=discoverPluginRelease,wait=delay,delivery,deferTerminalDelivery=false,activate=ensureRuntimeActivation,platform,now=Date.now}={}, suppliedRequest, locked=false) {
   const files=updateFiles(options), request=suppliedRequest??readState(files.request,null);
   if (request?.id!==id || request.instanceId!==options.instanceId) return;
   assert.ok(resolveDeliveryTarget(options,{origin:request.route}).ok,'Update requester is no longer the verified owner');
@@ -139,7 +189,13 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
   let progress;
   try {progress=readState(file,{phase:'queued'});}
   catch (error) {unlock();throw error;}
-  const save=fields=>{progress={...progress,...fields,updatedAt:Date.now()};writeState(file,progress);};
+  const save=fields=>{
+    const stamp=now();
+    const nextPhase=fields.phase??progress.phase;
+    const completedAt=terminal.has(nextPhase)?(fields.completedAt??progress.completedAt??stamp):progress.completedAt;
+    Object.assign(progress,fields,completedAt!==undefined?{completedAt}:{},{updatedAt:stamp});
+    writeState(file,progress);
+  };
   const release=request.release;
   function cancelled() {
     const latest=readState(files.request,null);
@@ -294,11 +350,18 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
       : {phase:'uncertain',reason:'reconciliation'});
   } finally {
     try {
-      if (delivery&&(terminal.has(progress.phase)||progress.phase==='uncertain')) {
+      if (terminal.has(progress.phase)||progress.phase==='uncertain') {
         const key=updateResultId(id,progress.phase);
         const notices=progress.notices??{};
-        notices[key]??={id:key,route:request.route,text:resultText(request,progress),state:'pending'};
-        await deliverIntent({outbox:notices},key,delivery,()=>save({notices}));
+        if (deferTerminalDelivery&&terminal.has(progress.phase)) {
+          if (!notices[key]||notices[key].state==='pending') {
+            notices[key]={id:key,route:request.route,text:resultText(request,progress),state:'handover'};
+            save({notices,completedAt:progress.completedAt??now()});
+          }
+        } else if (delivery) {
+          notices[key]??={id:key,route:request.route,text:resultText(request,progress),state:'pending'};
+          await deliverIntent({outbox:notices},key,delivery,()=>save({notices}));
+        }
       }
     } catch { /* The durable receipt determines whether a repeat is allowed. */ }
     finally {unlock();}
@@ -309,6 +372,8 @@ async function executeSinglePluginUpdate(options, id, {host,discover=discoverPlu
 export async function executePluginUpdate(options,id,dependencies={}) {
   const files=updateFiles(options),request=readState(files.request,null);
   if(request?.id!==id||request.instanceId!==options.instanceId)return;
+  const existing=readState(updateProgress(options,id),null);
+  if(existing?.phase==='scheduled')return existing;
   if(!request.plan)return executeSinglePluginUpdate(options,id,dependencies,request);
   assert.ok(resolveDeliveryTarget(options,{origin:request.route}).ok,'Update requester is no longer the verified owner');
   mkdirSync(files.directory,{recursive:true,mode:0o700});
@@ -322,15 +387,28 @@ export async function executePluginUpdate(options,id,dependencies={}) {
       readProgress:jobId=>readState(updateProgress(options,jobId),null),
       writeProgress:(jobId,value)=>writeState(updateProgress(options,jobId),value),
       isCurrentWorker:dependencies.isCurrentWorker??(entry=>isInstalledUpdateWorker(entry,fileURLToPath(import.meta.url))),
-      runStep:child=>executeSinglePluginUpdate(options,child.id,{...dependencies,host,delivery:undefined},child,true),
+      runStep:child=>executeSinglePluginUpdate(options,child.id,{...dependencies,host,delivery:undefined,deferTerminalDelivery:false},child,true),
     });
-    if(dependencies.delivery&&(terminal.has(progress.phase)||progress.phase==='uncertain')) {
+    const nowFn=dependencies.now??Date.now;
+    if(terminal.has(progress.phase)&&progress.completedAt===undefined) {
+      progress={...progress,completedAt:nowFn(),updatedAt:nowFn()};
+      writeState(updateProgress(options,id),progress);
+    }
+    if(terminal.has(progress.phase)||progress.phase==='uncertain') {
       const key=updateResultId(id,progress.phase),notices=progress.notices??{};
-      notices[key]??={id:key,route:request.route,text:resultText(request,progress),state:'pending'};
-      await deliverIntent({outbox:notices},key,dependencies.delivery,()=>{
-        progress={...progress,notices,updatedAt:Date.now()};
-        writeState(updateProgress(options,id),progress);
-      });
+      if(dependencies.deferTerminalDelivery&&terminal.has(progress.phase)) {
+        if(!notices[key]||notices[key].state==='pending') {
+          notices[key]={id:key,route:request.route,text:resultText(request,progress),state:'handover'};
+          progress={...progress,notices,completedAt:progress.completedAt??nowFn(),updatedAt:nowFn()};
+          writeState(updateProgress(options,id),progress);
+        }
+      } else if(dependencies.delivery) {
+        notices[key]??={id:key,route:request.route,text:resultText(request,progress),state:'pending'};
+        await deliverIntent({outbox:notices},key,dependencies.delivery,()=>{
+          progress={...progress,notices,updatedAt:nowFn()};
+          writeState(updateProgress(options,id),progress);
+        });
+      }
     }
     return progress;
   }finally{unlock();}
@@ -343,7 +421,7 @@ if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)
   if(request?.id===id){
     const deadline=Date.now()+660000;
     while(true){
-      await executePluginUpdate(load(),id,{delivery:liveResultDelivery(load,request)});
+      await executePluginUpdate(load(),id,{delivery:liveResultDelivery(load,request),deferTerminalDelivery:true});
       const current=readState(updateFiles(options).request,null);if(current?.id!==id)break;
       const parent=readState(updateProgress(options,id),null),child=parent?.activeStep
         ?readState(updateProgress(options,parent.activeStep.id),null):parent;

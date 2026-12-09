@@ -32,10 +32,10 @@ async function fixture(t,{minimum=true,version='0.2.26',mode='ok'}={}){
 }
 test('insufficient platform requires explicit joint consent and actually running target before the Whale switch',async t=>{
  const f=await fixture(t);const offer=await f.check();assert.equal(offer.needsConfirmation,true);assert.equal(offer.confirmAction,'confirm_joint');
- assert.match(offer.interruption,/1[-–]2\s*分钟/);assert.match(offer.interruption,/切换期间.*报错/);assert.match(offer.interruption,/更新完成通知/);
+ assert.match(offer.interruption,/1[-–]2\s*分钟/);assert.match(offer.interruption,/短暂延迟|重连/);assert.match(offer.interruption,/更新完.*告诉/);assert.doesNotMatch(offer.interruption,/切换中报错/);
  const rejected=await f.confirm();assert.equal(rejected.state,'confirmation-required');assert.equal(rejected.confirmAction,'confirm_joint');assert.equal(readState(updateFiles(f.options).request,null),null);
  const job=await f.service.perform(f.route,{action:'confirm_joint',version:'1.0.1'},'好的，一起升吧');
- assert.match(job.interruption,/1[-–]2\s*分钟/);assert.match(job.interruption,/更新完成通知/);
+ assert.match(job.interruption,/1[-–]2\s*分钟/);assert.match(job.interruption,/更新完.*告诉/);
  assert.equal((await f.invoke()).phase,'platform-updating');assert.deepEqual(f.effects.filter(x=>x.includes(':')),['platform:upgrade']);
  await f.confirm(true);await f.invoke();assert.equal(f.effects.filter(x=>x==='platform:upgrade').length,1);
  f.complete();assert.equal((await f.invoke()).phase,'completed');assert.deepEqual(f.effects.filter(x=>x.includes(':')),['platform:upgrade','whale:replace']);
@@ -54,7 +54,7 @@ test('a legacy Whale-only task pauses and a later owner joint confirmation resum
  const f=await fixture(t);const id='a'.repeat(64);writeState(updateFiles(f.options).request,{id,instanceId:f.options.instanceId,route:f.route,release:f.release,confirmedAt:0});
  assert.equal((await f.invoke()).phase,'awaiting-platform-confirmation');assert.equal(f.effects.includes('platform:upgrade'),false);
  assert.equal((await f.service.perform(f.route,{action:'status'},'查看更新进度')).confirmAction,'confirm_joint');
- const resumed=await f.confirm(true);assert.match(resumed.interruption,/1[-–]2\s*分钟/);assert.match(resumed.interruption,/更新完成通知/);assert.equal((await f.invoke()).phase,'platform-updating');f.complete();assert.equal((await f.invoke()).phase,'completed');
+ const resumed=await f.confirm(true);assert.match(resumed.interruption,/1[-–]2\s*分钟/);assert.match(resumed.interruption,/更新完.*告诉/);assert.equal((await f.invoke()).phase,'platform-updating');f.complete();assert.equal((await f.invoke()).phase,'completed');
 });
 test('cancellation before submission releases the task and accepted platform cancellation only stops the Whale step',async t=>{
  const a=await fixture(t);await a.check();const first=await a.confirm(true);
@@ -193,4 +193,15 @@ test('direct installation enforces only the target minimum before stopping and n
  assertPlatformMinimumSync({}, {},{run});assert.equal(calls,0);
  assert.throws(()=>assertPlatformMinimumSync({cwd:'/tmp'},release,{run}),/at least 0.2.27/);assert.equal(calls,1);
  assertPlatformMinimumSync({cwd:'/tmp'},release,{run:()=>JSON.stringify(status('0.2.99'))});
+});
+
+test('confirm_joint supports offpeak schedule while pinning platform authorization and release digest',async t=>{
+ const f=await fixture(t);await f.check();
+ const scheduled=await f.service.perform(f.route,{action:'confirm_joint',version:'1.0.1',schedule:'idle'},'等我不聊了一起升');
+ assert.equal(scheduled.state,'scheduled');
+ assert.equal(scheduled.schedule,'idle');
+ const persisted=readState(updateFiles(f.options).request);
+ assert.equal(persisted.schedule,'idle');
+ assert.equal(persisted.release.sha256,f.release.sha256);
+ assert.ok(persisted.authorization?.platform?.length===1);
 });

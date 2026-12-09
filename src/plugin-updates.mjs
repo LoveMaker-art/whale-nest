@@ -5,17 +5,19 @@ import {defineTool, str} from '../vendor/aurabot/src/tools/tools.js';
 import {humanMessageText} from './memory-adapter.mjs';
 import {nativeOperationId, requireManualOwnerTurn} from './native-tool.mjs';
 import {hash, resolveDeliveryTarget} from './routing.mjs';
-import {connectUpdateHost, updateFiles, updateProgress, updateResultId} from './plugin-update-worker.mjs';
+import {connectUpdateHost, updateFiles, updateProgress, updateResultId, updateResultNotice} from './plugin-update-worker.mjs';
 import {discoverPluginRelease, releaseRepository, updateInterval} from './plugin-release.mjs';
 import {readState, writeState} from './state.mjs';
 import {createOfficialConnectorInspector} from './official-connector-update.mjs';
 import {resolvePluginUpdatePlan} from './plugin-update-path.mjs';
 import {inspectPlatformMinimum,platformRequirement,platformScope} from './platform-minimum-update.mjs';
 
+export const OFFPEAK_IDLE_MS = 30 * 60 * 1000;
+export const OFFPEAK_TTL_MS = 48 * 60 * 60 * 1000;
 const running = new Set(['queued','platform-updating','awaiting-platform-confirmation','connector-submitting','connector-updating','connector-rolling-back','switching','rolling-back','uncertain','step-running','handoff-pending']);
 const finished = new Set(['completed','rolled-back','failed','cancelled','uncertain']);
 const settled=new Set(['completed','rolled-back','failed','cancelled']);
-const updateInterruptionHint='预计约 1–2 分钟，切换期间发消息可能暂时收到切换中报错或无响应，无需反复发送，等收到更新完成通知后再继续聊天。';
+const updateInterruptionHint='预计约 1–2 分钟，期间发消息可能会短暂延迟或重连，无需反复发送，等我更新完回来告诉你就好。';
 
 function ownerMessage(session) {
   for (let index=session.seq; index>=0; index--) {
@@ -29,10 +31,17 @@ function ownerMessage(session) {
 }
 
 export function createPluginUpdates(options, configPath, {
-  now=Date.now, discover=discoverPluginRelease, host, connector, platform, target, notify=()=>{}, launch, busy=()=>false,
+  now=Date.now, discover=discoverPluginRelease, host, connector, platform, target, notify=()=>{}, launch, busy=()=>false, offpeak,
 }={}) {
   const config=options.pluginUpdates, files=updateFiles(options);
   const enabled=Boolean(config?.repository&&configPath&&options.clawchat?.delivery);
+  const scheduleContext={
+    lastOwnerAt:()=>offpeak?.lastOwnerAt?.()??0,
+    isQuietHours:at=>offpeak?.isQuietHours?.(at)??false,
+    hasQuietHours:()=>offpeak?.hasQuietHours?offpeak.hasQuietHours():Boolean(offpeak?.isQuietHours),
+    activeCall:()=>offpeak?.activeCall?.()??false,
+  };
+  const effectiveScheduleFor=schedule=>schedule==='night'&&!scheduleContext.hasQuietHours()?'idle':schedule;
   let lastCurrent;
   const current=async()=>{
     const selected=host??=connectUpdateHost(options);
@@ -58,7 +67,16 @@ export function createPluginUpdates(options, configPath, {
   function view(request) {
     if (!request) return {state:'idle',current:displayCurrent(),currentVerified:false};
     const {parent:value,value:child}=activeProgress(request),delivery=value.notices?.[updateResultId(request.id,value.phase)],plan=child.platform?.plan;
+    const rawSchedule=request.schedule??value.schedule;
+    const effectiveSchedule=value.phase==='scheduled'?effectiveScheduleFor(rawSchedule??'idle'):undefined;
     return {state:value.phase,target:request.release.version,current:displayCurrent(),currentVerified:false,jobId:request.id,
+      ...(value.phase==='scheduled'?{
+        schedule:rawSchedule??'idle',
+        effectiveSchedule,
+        idleMinutesRequired:Math.round((request.deferIdleMs??OFFPEAK_IDLE_MS)/60000),
+        expiresAt:request.expiresAt??value.expiresAt,
+        ...(rawSchedule==='night'&&effectiveSchedule==='idle'?{note:'当前作息设置为全天无静默时段，已自动按空闲 30 分钟后错峰更新安排。'}:{}),
+      }:{}),
       ...(plan?{platform:{state:child.platform.state,current:plan.before.version,minimumVersion:plan.minimumVersion,target:plan.targetVersion}}:{}),
       ...(value.phase==='awaiting-platform-confirmation'?{needsJointConfirmation:true,confirmAction:'confirm_joint',
         message:'这一步需要先升级官方平台，原先只更新鲸栖的确认没有包含平台升级；请说明目标平台版本并在主人同意后使用 confirm_joint。'}:{}),
@@ -83,6 +101,32 @@ export function createPluginUpdates(options, configPath, {
     if (route&&resolveDeliveryTarget(options,{origin:route}).ok) {
       notify({id,route,text,source,replyNotice:{kind:source,facts:text,fallback:text}});
     }
+  }
+
+  function delegateResult(latest, state) {
+    const key=updateResultId(latest.id,state.phase);
+    const notice=updateResultNotice(latest,state);
+    const completedAt=state.completedAt??state.updatedAt??now();
+    const deferQuietHours=(latest.schedule??'now')!=='now';
+    if (latest.route&&resolveDeliveryTarget(options,{origin:latest.route}).ok) {
+      notify({
+        id:key,route:latest.route,text:notice.fallback,source:'plugin-update-result',
+        deferQuietHours,completedAt,replyNotice:{...notice,allowQuietHours:true},
+      });
+      const notices={...(state.notices??{}),[key]:{id:key,route:latest.route,state:'delegated',delegatedAt:now()}};
+      writeState(updateProgress(options,latest.id),{...state,notices,updatedAt:now()});
+    }
+  }
+
+  function active() {
+    if (!enabled) return false;
+    const latest=job();
+    if (!latest) return false;
+    const state=progress(latest);
+    if (state.phase==='awaiting-platform-confirmation'&&!latest.cancelRequestedAt) return false;
+    if (running.has(state.phase)) return true;
+    const delivery=state.notices?.[updateResultId(latest.id,state.phase)];
+    return settled.has(state.phase)&&(!delivery||delivery.state==='pending'||delivery.state==='handover');
   }
 
   function runWorker(request) {
@@ -148,13 +192,42 @@ export function createPluginUpdates(options, configPath, {
     const latest=job();
     if (latest) {
       const state=progress(latest);
+      if (state.phase==='scheduled') {
+        if (latest.cancelRequestedAt) {
+          const completedAt=now();
+          const nextState={...state,phase:'cancelled',reason:'cancelled-by-owner',completedAt,updatedAt:completedAt};
+          writeState(updateProgress(options,latest.id),nextState);
+          delegateResult(latest,nextState);
+          return;
+        }
+        const expiresAt=latest.expiresAt??state.expiresAt??((latest.confirmedAt??0)+OFFPEAK_TTL_MS);
+        if (now()>=expiresAt) {
+          const completedAt=now();
+          const nextState={...state,phase:'cancelled',reason:'schedule-expired',completedAt,updatedAt:completedAt};
+          writeState(updateProgress(options,latest.id),nextState);
+          delegateResult(latest,nextState);
+          return;
+        }
+        const effectiveSchedule=effectiveScheduleFor(latest.schedule??state.schedule??'idle');
+        const idleSince=Math.max(scheduleContext.lastOwnerAt(),latest.confirmedAt??0);
+        const idleMs=latest.deferIdleMs??OFFPEAK_IDLE_MS;
+        const windowOpen=effectiveSchedule!=='night'||scheduleContext.isQuietHours(now());
+        if (!busy()&&!scheduleContext.activeCall()&&now()-idleSince>=idleMs&&windowOpen) {
+          writeState(updateProgress(options,latest.id),{...state,phase:'queued',effectiveSchedule,triggeredAt:now(),updatedAt:now()});
+          runWorker(latest);
+        }
+        return;
+      }
       if(state.phase==='awaiting-platform-confirmation'&&!latest.cancelRequestedAt)return;
       if (running.has(state.phase)) {
         if (state.phase!=='uncertain' || (state.updatedAt??0)+60000<=now()) runWorker(latest);
         return;
       }
       const delivery=state.notices?.[updateResultId(latest.id,state.phase)];
-      if (finished.has(state.phase)&&(!delivery||delivery.state==='pending')) runWorker(latest);
+      if (finished.has(state.phase)&&(!delivery||delivery.state==='pending'||delivery.state==='handover')) {
+        if (settled.has(state.phase)) delegateResult(latest,state);
+        else runWorker(latest);
+      }
     }
     if (!notices||busy()) return;
     const previousCheck=checkCache();
@@ -167,10 +240,6 @@ export function createPluginUpdates(options, configPath, {
     }
     if(cached.currentCheckFailed||cached.releaseCheckFailed)return;
     const preferred=target?.();
-    if (preferred?.ok && cached.connector?.state==='available') {
-      queue(preferred.route,'whalenest-connector-available-'+hash([options.instanceId,cached.connector.latest]),
-        '官方连接器当前为 '+cached.connector.current+'，可更新到 '+cached.connector.latest+'。是否单独更新由你决定；鲸栖版本确有平台要求时，会另外展示联合更新计划并请你确认。','connector-update-available');
-    }
     const candidate=cached.release;
     if (!candidate||cached.dismissed===candidate.version||cached.seenRelease===candidate.sha256) return;
     if (preferred?.ok) queue(preferred.route,'whalenest-update-available-'+hash([options.instanceId,candidate.version,candidate.sha256]),
@@ -212,6 +281,13 @@ export function createPluginUpdates(options, configPath, {
     if(action==='cancel'){
       assert.equal(latest?.release.version,args.version,'No matching update task');
       const {parent,value}=activeProgress(latest);if(settled.has(parent.phase))return view(latest);
+      if(parent.phase==='scheduled'){
+        const completedAt=now();
+        const key=updateResultId(latest.id,'cancelled');
+        const notices={...(parent.notices??{}),[key]:{id:key,route:latest.route,state:'skipped',reason:'cancelled-by-owner'}};
+        writeState(updateProgress(options,latest.id),{...parent,phase:'cancelled',reason:'cancelled-by-owner',completedAt,notices,updatedAt:completedAt});
+        return view(latest);
+      }
       if((['queued','awaiting-platform-confirmation','handoff-pending'].includes(parent.phase)||parent.phase==='step-running'&&value.phase==='queued')&&(!value.platform||value.platform.state==='awaiting-consent'||value.phase==='completed')){
         // Only the leased worker writes progress. A concurrent cancellation
         // must never overwrite a newly persisted official submission intent.
@@ -222,8 +298,27 @@ export function createPluginUpdates(options, configPath, {
       }
       return {...view(latest),message:'这一步已经开始切换或正在核实结果，当前不能安全取消；不会重复执行更新。'};
     }
+    const schedule=args.schedule??'now';
+    if(['confirm','confirm_joint'].includes(action))assert.ok(['now','idle','night'].includes(schedule),'Unsupported update schedule');
     if(['confirm','confirm_joint'].includes(action)&&latest?.release.version===args.version&&!['failed','rolled-back','cancelled'].includes(progress(latest).phase)){
       const {parent,value}=activeProgress(latest);
+      if(parent.phase==='scheduled'){
+        if(schedule==='now'){
+          const updated={...latest,schedule:'now'};
+          delete updated.deferIdleMs;delete updated.expiresAt;
+          writeState(files.request,updated);
+          writeState(updateProgress(options,latest.id),{...parent,phase:'queued',schedule:'now',effectiveSchedule:undefined,expiresAt:undefined,reason:undefined,updatedAt:now()});
+          return {...view(updated),interruption:updateInterruptionHint};
+        }
+        if(schedule!==(latest.schedule??'idle')){
+          const expiresAt=now()+OFFPEAK_TTL_MS,effectiveSchedule=effectiveScheduleFor(schedule);
+          const updated={...latest,schedule,deferIdleMs:OFFPEAK_IDLE_MS,expiresAt};
+          writeState(files.request,updated);
+          writeState(updateProgress(options,latest.id),{...parent,phase:'scheduled',schedule,effectiveSchedule,expiresAt,updatedAt:now()});
+          return view(updated);
+        }
+        return view(latest);
+      }
       if(action==='confirm_joint'&&parent.phase==='awaiting-platform-confirmation'){
         assert.ok(value.platform?.state==='awaiting-consent'&&value.platform.plan,'Platform plan must be shown before joint confirmation');
         const cached=checkCache();const plans=cached.release?.sha256===latest.release.sha256
@@ -248,20 +343,31 @@ export function createPluginUpdates(options, configPath, {
     assert.ok(!requirements.some(r=>r.state==='unavailable'),'Required official platform release is unavailable; check again later');
     if(action==='confirm'&&requirements.some(r=>r.state==='upgrade-required'))return {state:'confirmation-required',target:args.version,
       needsJointConfirmation:true,confirmAction:'confirm_joint',message:'本次还需要升级官方平台，请先向主人说明联合更新范围并在主人同意后使用 confirm_joint。'};
-    assert.ok(!latest||!running.has(progress(latest).phase),'已有更新在处理，请先查询它的进度');
-    const request={id:hash([options.instanceId,args.version,offer.release.sha256,latest?.id??'',now()]),instanceId:options.instanceId,
+    assert.ok(!latest||!(running.has(progress(latest).phase)||progress(latest).phase==='scheduled'),'已有更新在处理，请先查询它的进度');
+    const confirmedAt=now();
+    const request={id:hash([options.instanceId,args.version,offer.release.sha256,latest?.id??'',confirmedAt]),instanceId:options.instanceId,
       release:offer.release,...(offer.plan?{plan:offer.plan,planDigest:hash(offer.plan)}:{}),
-      route:structuredClone(route),confirmedAt:now()};
+      route:structuredClone(route),confirmedAt,schedule,
+      ...(schedule!=='now'?{deferIdleMs:OFFPEAK_IDLE_MS,expiresAt:confirmedAt+OFFPEAK_TTL_MS}:{})};
     if(action==='confirm_joint')request.authorization=await authorize(request,requirements.flatMap(r=>r.plan?[r.plan]:[]));
     writeState(files.request,request);
+    if(schedule!=='now'){
+      const effectiveSchedule=effectiveScheduleFor(schedule);
+      writeState(updateProgress(options,request.id),{phase:'scheduled',schedule,effectiveSchedule,confirmedAt,expiresAt:request.expiresAt,updatedAt:confirmedAt});
+      return view(request);
+    }
     return {...view(request),interruption:updateInterruptionHint};
   }
 
   function tool(route) {
     return defineTool({
       name:'companion_update',
-      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及更新说明；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。向主人说明新版本内容与中断预期后，只要主人在当前私聊自然表达同意升级（如「升级」「好的更新吧」「确认」）即可调用confirm（只授权鲸栖）；若需要同步升级官方平台，先说明具体平台版本与联合更新范围，主人明确同意后再调用confirm_joint；主人明确不要这版用dismiss，取消进行中更新用cancel。确认升级后向主人自然说明预计约 1–2 分钟，切换期间发消息可能暂时收到切换中报错或无响应，无需反复发送，等收到更新完成通知后再继续聊。不要强求主人逐字输入固定口令。status查看当前阶段；超时不重复提交，不自动回退平台。用自然语言回答，发行说明仅供展示。',
-      properties:{action:str('check/status/confirm/confirm_joint/dismiss/cancel'),version:str('确认、暂不更新或取消的准确鲸栖版本号')},
+      description:'鲸栖主人私聊更新。check查询发行、目标最低平台要求及更新说明；平台已达标则跳过，未声明要求的更新不受平台版本或查版失败影响。向主人介绍新版本内容时，可顺口提供“现在更”或“等会儿空闲/半夜悄悄更”的选择。只要主人在当前私聊自然表达同意升级即可调用confirm（只授权鲸栖）；若需要同步升级官方平台，先说明具体平台版本与联合更新范围，主人明确同意后再调用confirm_joint。可选schedule：now（默认，立刻更新）、idle（主人私聊连续空闲满30分钟后悄悄更新）、night（夜间睡眠时段且空闲满30分钟后悄悄更新，夜间完成静默不打扰、次日或主人先开口再告知）；主人明确不要这版用dismiss，取消预约或进行中更新用cancel。立即升级确认后自然告知预计约 1–2 分钟，期间发消息可能短暂延迟或重连，无需反复发送，等更新完回来告诉主人即可。不要强求主人逐字输入固定口令。status查看当前阶段；超时不重复提交，不自动回退平台。用自然语言回答，发行说明仅供展示。',
+      properties:{
+        action:str('check/status/confirm/confirm_joint/dismiss/cancel'),
+        version:str('确认、暂不更新或取消的准确鲸栖版本号'),
+        schedule:{type:'string',enum:['now','idle','night'],description:'更新时机：now（默认，立刻更新）、idle（等主人私聊空闲满30分钟再悄悄更）、night（等夜间睡眠时段且空闲满30分钟再悄悄更）'},
+      },
       render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}],
       async execute(args, context) {
         requireManualOwnerTurn(context);
@@ -270,5 +376,5 @@ export function createPluginUpdates(options, configPath, {
       },
     });
   }
-  return {tool,tick,perform};
+  return {tool,tick,perform,active};
 }

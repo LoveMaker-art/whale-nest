@@ -44,7 +44,13 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  const perTaskMode=rawLimit===0?false:(rawCeiling!==undefined||rawLimit===undefined||rawLimit===LEGACY_SHARED_CEILING||rawLimit>=DEFAULT_SAFETY_CEILING);
  const limit=rawLimit===0?0:(rawCeiling!==undefined?rawCeiling:(rawLimit===undefined||rawLimit===LEGACY_SHARED_CEILING?DEFAULT_SAFETY_CEILING:rawLimit));
  assert.ok(Number.isInteger(limit)&&limit>=0&&limit<=100,'Invalid background request ceiling');
- const save=()=>writeState(file,state),clock=()=>localClock(now(),state.settings.timezone);
+ const save=()=>writeState(file,state),clock=(at=now())=>localClock(at,state.settings.timezone);
+ function isQuietHours(at=now()){
+  const s=state.settings;
+  if(s.awakeFrom===0&&s.awakeTo===24)return false;
+  const c=clock(at);
+  return c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60;
+ }
  for(const job of Object.values(state.jobs))if(job.state==='running')job.state='uncertain';
  for(const job of Object.values(state.jobs))if(job.kind==='share'&&!terminal.has(job.state)&&!job.deliveryHeld&&job.state!=='uncertain'){
   job.cancelRequested=true;job.state='cancelled';job.retiredReason='original-speakup-replaces-share';
@@ -161,12 +167,12 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(Object.hasOwn(bucket.byKind,job.kind))bucket.byKind[job.kind]++;
   state.reservations[id]={jobId,kind:job.kind,date,state:'uncertain',createdAt:now()};save();return id;
  }
- function maintenanceReason(kind=null){
-  const s=state.settings,c=clock();
+ function maintenanceReason(kind=null,{ignoreQuietHours=false}={}){
+  const s=state.settings;
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(backgroundPressure())return 'memory-pressure';
   if(s.paused)return 'paused';
-  if(c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60)return 'quiet-hours';
+  if(!ignoreQuietHours&&isQuietHours())return 'quiet-hours';
   const blocked=budgetBlocked(kind);
   if(blocked)return blocked;
   return null;
@@ -193,8 +199,8 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.qq_social++;
   state.reservations[id]={kind:'qq-social',runId:context.runId,date,state:'uncertain',createdAt:now()};save();return id;
  }
- function reserveNotice(){
-  const blocked=maintenanceReason('reply_notice');
+ function reserveNotice({ignoreQuietHours=false}={}){
+  const blocked=maintenanceReason('reply_notice',{ignoreQuietHours});
   assert.equal(blocked,null,'Notice model request blocked: '+blocked);
   const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.reply_notice++;
   state.reservations[id]={kind:'reply-notice',date,state:'uncertain',createdAt:now()};save();return id;
@@ -315,7 +321,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }
   save();return structuredClone(job);
  }
- return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
+ return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
 }
 
 export async function* budgetedStream(policy,request,next,maintenance,background){

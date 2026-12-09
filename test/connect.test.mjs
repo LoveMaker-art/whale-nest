@@ -68,8 +68,10 @@ test('Existing Core bridge owns Aurabot sessions and native schedule cold activa
   assert.ok(delivered.messageId.startsWith('fixture-ack-'));
   const receipts = (await readFile(join(dir.root, 'delivered.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].tool, 'clawchat_send_message');
   assert.equal(receipts[0].input.chatId, 'dm-alice');
-  assert.equal(receipts[0].input.mentions[0].userId, 'alice');
+  assert.equal(receipts[0].input.chatType, 'direct');
+  assert.equal(receipts[0].input.mentions, undefined);
   await bridge.turn(id, 'read-blue', 'RECALL_BLUE 蓝莓蛋糕');
   const after = await bridge.request('history', { sessionId: id });
   assert.ok(JSON.stringify(after.events).includes('RECALLED_BLUE'));

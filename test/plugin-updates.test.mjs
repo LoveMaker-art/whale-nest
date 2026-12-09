@@ -9,7 +9,10 @@ import {queryPlatformPlugins} from '../src/platform-query.mjs';
 import {installedPlugin} from '../src/platform-client.mjs';
 import {createOfficialConnectorInspector} from '../src/official-connector-update.mjs';
 import {createPluginUpdates} from '../src/plugin-updates.mjs';
-import {connectUpdateHost,executePluginUpdate,updateFiles,updateProgress} from '../src/plugin-update-worker.mjs';
+import {createCompanionPolicy} from '../src/companion-policy.mjs';
+import {createReplyNarrator} from '../src/reply-notice.mjs';
+import {checkUpdateDeliveryGate} from '../src/companion.mjs';
+import {connectUpdateHost,executePluginUpdate,updateFiles,updateProgress,updateResultId,updateResultNotice} from '../src/plugin-update-worker.mjs';
 import {readState,writeState} from '../src/state.mjs';
 import {ensureRuntimeActivation} from '../src/runtime-activation.mjs';
 import {planWorkspaceInstructions,applyWorkspaceInstructions} from '../src/workspace-instructions.mjs';
@@ -481,16 +484,19 @@ test('connector checks remain visible when Whale Nest has no release or its rele
   }
 });
 
-test('automatic checks notify about the connector without a Whale Nest release and retain the six-hour cache',async t=>{
+test('automatic checks do not push independent connector updates while retaining the six-hour cache and check visibility',async t=>{
   const f=await fixture(t);let checks=0;
   const notices=new Map();
   const service=createPluginUpdates(f.options,'fixture',{host:f.host,discover:async()=>null,
     connector:{check:async()=>{checks++;return {state:'available',current:'0.2.26',latest:'0.2.27'};}},
     target:()=>({ok:true,route:clawchat}),notify:intent=>notices.set(intent.id,intent)});
   await service.tick();await service.tick();
-  assert.equal(checks,1);assert.equal(notices.size,1);
-  assert.equal([...notices.values()][0].source,'connector-update-available');
-  assert.match([...notices.values()][0].text,/你决定/);
+  assert.equal(checks,1);
+  assert.equal(notices.size,0,'Background tick must not push independent connector reminders');
+  const checked=await service.perform(clawchat,{action:'check'},'检查更新');
+  assert.equal(checked.state,'current');
+  assert.equal(checked.connector.state,'available');
+  assert.equal(checked.connector.latest,'0.2.27');
 });
 
 test('Whale Nest rejection and rollback never roll back the independently managed connector',async t=>{
@@ -635,9 +641,283 @@ test('confirmation accepts natural replies with ClawChat headers and manual chec
   assert.equal(confirmed.target, next);
   for (const hint of [checked.interruption, confirmed.interruption]) {
     assert.match(hint, /1[-–]2\s*分钟/);
-    assert.match(hint, /切换期间.*报错/);
-    assert.match(hint, /更新完成通知/);
+    assert.match(hint, /短暂延迟|重连/);
+    assert.match(hint, /更新完.*告诉/);
+    assert.doesNotMatch(hint, /切换中报错/);
   }
   assert.match(tool.description, /1[-–]2\s*分钟/);
-  assert.match(tool.description, /更新完成通知/);
+  assert.match(tool.description, /schedule|空闲|半夜/);
+  assert.doesNotMatch(tool.description, /切换中报错/);
+});
+
+test('worker deferTerminalDelivery marks terminal outcomes as handover with completedAt while still delivering uncertain fallback', async t => {
+  for (const mode of ['ok', 'unhealthy', 'rejected']) {
+    const f = await fixture(t, mode);
+    let directCalls = 0;
+    const delivery = { async sendText() { directCalls++; return { messageId: 'direct' }; } };
+    await f.service.perform(clawchat, { action: 'check' }, '检查更新');
+    const job = await f.service.perform(clawchat, { action: 'confirm', version: next }, '升级');
+    const result = await executePluginUpdate(f.options, job.jobId, { ...f, delivery, deferTerminalDelivery: true });
+    const expectedPhase = mode === 'ok' ? 'completed' : mode === 'unhealthy' ? 'rolled-back' : 'failed';
+    assert.equal(result.phase, expectedPhase, mode);
+    assert.equal(directCalls, 0, 'Terminal outcome should be handed over to main process');
+    assert.ok(Number.isFinite(result.completedAt), 'Terminal outcome must persist completedAt');
+    const key = updateResultId(job.jobId, expectedPhase);
+    assert.equal(result.notices[key].state, 'handover');
+    const notice = updateResultNotice(readState(updateFiles(f.options).request), result);
+    assert.equal(notice.kind, 'plugin-update-result:' + expectedPhase);
+    assert.ok(notice.facts.length > 0 && notice.fallback.length > 0);
+  }
+  // Uncertain outcome still sends directly via worker fallback delivery.
+  const u = await fixture(t, 'unknown');
+  let uncertainCalls = 0;
+  const uDelivery = { async sendText() { uncertainCalls++; return { messageId: 'fallback-uncertain' }; } };
+  await u.service.perform(clawchat, { action: 'check' }, '检查更新');
+  const uJob = await u.service.perform(clawchat, { action: 'confirm', version: next }, '升级');
+  const uResult = await executePluginUpdate(u.options, uJob.jobId, { ...u, delivery: uDelivery, deferTerminalDelivery: true });
+  assert.equal(uResult.phase, 'uncertain');
+  assert.equal(uncertainCalls, 1, 'Uncertain outcome must still use worker direct fallback delivery');
+});
+
+test('main process tick hands over worker terminal notices into outbox with replyNotice once', async t => {
+  for (const schedule of ['now', 'idle']) {
+    const f = await fixture(t);
+    let clock = 1_000_000;
+    const queued = [];
+    const service = createPluginUpdates(f.options, join(f.options.dataDir, 'instance.json'), {
+      now: () => clock,
+      host: f.host,
+      connector: f.connector,
+      discover: f.discover,
+      target: () => ({ ok: true, route: qq }),
+      offpeak: { lastOwnerAt: () => clock - 35 * 60_000, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => false },
+      notify: intent => queued.push(intent),
+      launch: () => {},
+    });
+    await service.perform(clawchat, { action: 'check' }, '检查更新');
+    const job = await service.perform(clawchat, { action: 'confirm', version: next, schedule }, '升级');
+    if (schedule === 'idle') {
+      clock += 31 * 60_000;
+      await service.tick({ notices: false });
+    }
+    await executePluginUpdate(f.options, job.jobId, { ...f, now: () => clock, delivery: undefined, deferTerminalDelivery: true });
+    await service.tick({ notices: false });
+    await service.tick({ notices: false });
+    assert.equal(queued.length, 1, schedule);
+    assert.equal(queued[0].source, 'plugin-update-result');
+    assert.deepEqual(queued[0].route, clawchat);
+    assert.equal(queued[0].deferQuietHours, schedule !== 'now');
+    assert.equal(queued[0].completedAt, clock);
+    assert.equal(queued[0].replyNotice.kind, 'plugin-update-result:completed');
+    assert.equal(queued[0].replyNotice.allowQuietHours, true);
+    const saved = readState(updateProgress(f.options, job.jobId));
+    assert.equal(saved.notices[updateResultId(job.jobId, 'completed')].state, 'delegated');
+  }
+});
+
+test('offpeak schedule idle waits for 30m idle (including confirmedAt floor), no busy/call, and supports status/cancel/upgrade/expiry', async t => {
+  const f = await fixture(t);
+  let clock = 10_000_000, lastOwnerAt = clock - 60 * 60_000, isBusy = false, inCall = false;
+  const launches = [], queued = [];
+  const service = createPluginUpdates(f.options, join(f.options.dataDir, 'instance.json'), {
+    now: () => clock,
+    host: f.host,
+    connector: f.connector,
+    discover: f.discover,
+    busy: () => isBusy,
+    offpeak: { lastOwnerAt: () => lastOwnerAt, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => inCall },
+    launch: id => { launches.push(id); },
+    notify: intent => queued.push(intent),
+  });
+  await service.perform(clawchat, { action: 'check' }, '检查更新');
+  const scheduled = await service.perform(clawchat, { action: 'confirm', version: next, schedule: 'idle' }, '等我不聊了再更');
+  assert.equal(scheduled.state, 'scheduled');
+  assert.equal(scheduled.schedule, 'idle');
+  assert.equal(scheduled.effectiveSchedule, 'idle');
+  assert.equal(scheduled.idleMinutesRequired, 30);
+  assert.equal(scheduled.expiresAt, clock + 48 * 60 * 60_000);
+  const status = await service.perform(clawchat, { action: 'status' }, '查看更新进度');
+  assert.equal(status.state, 'scheduled');
+  assert.equal(status.schedule, 'idle');
+  assert.equal(status.idleMinutesRequired, 30);
+  assert.equal(status.expiresAt, scheduled.expiresAt);
+
+  // Even when lastOwnerAt was 60m ago, confirmedAt protects against immediate trigger.
+  await service.tick({ notices: false });
+  assert.equal(launches.length, 0);
+
+  // Owner chats at +10m; at +35m only 25m idle since last message -> still waiting.
+  clock += 10 * 60_000;
+  lastOwnerAt = clock;
+  clock += 25 * 60_000;
+  await service.tick({ notices: false });
+  assert.equal(launches.length, 0);
+
+  // At +40m (30m idle), active call or busy still blocks.
+  clock += 5 * 60_000;
+  inCall = true;
+  await service.tick({ notices: false });
+  assert.equal(launches.length, 0);
+  inCall = false;
+  isBusy = true;
+  await service.tick({ notices: false });
+  assert.equal(launches.length, 0);
+
+  // Once idle, not busy, no call -> transitions to queued and launches worker.
+  isBusy = false;
+  await service.tick({ notices: false });
+  assert.deepEqual(launches, [scheduled.jobId]);
+  assert.equal(readState(updateProgress(f.options, scheduled.jobId)).phase, 'queued');
+  assert.equal(readState(updateFiles(f.options).request).schedule, 'idle');
+
+  // Cancel during scheduled: immediate cancelled without launching worker or async push.
+  const c = await fixture(t);
+  let cClock = 20_000_000;
+  const cLaunches = [], cNotices = [];
+  const cService = createPluginUpdates(c.options, join(c.options.dataDir, 'instance.json'), {
+    now: () => cClock, host: c.host, connector: c.connector, discover: c.discover,
+    offpeak: { lastOwnerAt: () => cClock, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => false },
+    launch: id => { cLaunches.push(id); }, notify: intent => cNotices.push(intent),
+  });
+  await cService.perform(clawchat, { action: 'check' }, '检查更新');
+  const cJob = await cService.perform(clawchat, { action: 'confirm', version: next, schedule: 'idle' }, '晚点更');
+  const cancelled = await cService.perform(clawchat, { action: 'cancel', version: next }, '取消更新');
+  assert.equal(cancelled.state, 'cancelled');
+  assert.equal(cancelled.reason, 'cancelled-by-owner');
+  await cService.tick({ notices: false });
+  assert.equal(cLaunches.length, 0);
+  assert.equal(cNotices.length, 0);
+
+  // In-place upgrade from scheduled -> now keeps same jobId and clears expiresAt.
+  const uJob = await cService.perform(clawchat, { action: 'confirm', version: next, schedule: 'idle' }, '晚点更');
+  const upgraded = await cService.perform(clawchat, { action: 'confirm', version: next, schedule: 'now' }, '算了现在更吧');
+  assert.equal(upgraded.jobId, uJob.jobId);
+  assert.equal(upgraded.state, 'queued');
+  assert.equal(readState(updateFiles(c.options).request).schedule, 'now');
+  assert.equal(readState(updateFiles(c.options).request).expiresAt, undefined);
+  await cService.tick({ notices: false });
+  assert.deepEqual(cLaunches, [uJob.jobId]);
+
+  // 48h expiry closes scheduled job to cancelled with schedule-expired notice.
+  const e = await fixture(t);
+  let eClock = 30_000_000;
+  const eNotices = [], eLaunches = [];
+  const eService = createPluginUpdates(e.options, join(e.options.dataDir, 'instance.json'), {
+    now: () => eClock, host: e.host, connector: e.connector, discover: e.discover,
+    offpeak: { lastOwnerAt: () => eClock, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => false },
+    launch: id => { eLaunches.push(id); }, notify: intent => eNotices.push(intent),
+  });
+  await eService.perform(clawchat, { action: 'check' }, '检查更新');
+  const eJob = await eService.perform(clawchat, { action: 'confirm', version: next, schedule: 'idle' }, '晚点更');
+  eClock += 48 * 60 * 60_000;
+  await eService.tick({ notices: false });
+  assert.equal(eLaunches.length, 0);
+  const expiredState = readState(updateProgress(e.options, eJob.jobId));
+  assert.equal(expiredState.phase, 'cancelled');
+  assert.equal(expiredState.reason, 'schedule-expired');
+  assert.equal(eNotices.length, 1);
+  assert.equal(eNotices[0].source, 'plugin-update-result');
+  assert.equal(eNotices[0].deferQuietHours, true);
+  assert.equal(eNotices[0].replyNotice.kind, 'plugin-update-result:cancelled');
+});
+
+test('offpeak schedule night waits for quiet hours and degrades to idle when no quiet hours exist', async t => {
+  const f = await fixture(t);
+  let clock = 40_000_000, quiet = false;
+  const launches = [];
+  const service = createPluginUpdates(f.options, join(f.options.dataDir, 'instance.json'), {
+    now: () => clock, host: f.host, connector: f.connector, discover: f.discover,
+    offpeak: { lastOwnerAt: () => clock - 60 * 60_000, isQuietHours: () => quiet, hasQuietHours: () => true, activeCall: () => false },
+    launch: id => { launches.push(id); },
+  });
+  await service.perform(clawchat, { action: 'check' }, '检查更新');
+  const job = await service.perform(clawchat, { action: 'confirm', version: next, schedule: 'night' }, '半夜自己更');
+  assert.equal(job.state, 'scheduled');
+  assert.equal(job.schedule, 'night');
+  assert.equal(job.effectiveSchedule, 'night');
+  clock += 60 * 60_000;
+  await service.tick({ notices: false });
+  assert.equal(launches.length, 0, 'Daytime must not trigger night schedule even when idle > 30m');
+  quiet = true;
+  await service.tick({ notices: false });
+  assert.deepEqual(launches, [job.jobId]);
+
+  // When awakeFrom=0, awakeTo=24 (hasQuietHours=false), night degrades to idle with explicit note.
+  const g = await fixture(t);
+  let gClock = 50_000_000;
+  const gOwnerAt = gClock;
+  const gLaunches = [];
+  const gService = createPluginUpdates(g.options, join(g.options.dataDir, 'instance.json'), {
+    now: () => gClock, host: g.host, connector: g.connector, discover: g.discover,
+    offpeak: { lastOwnerAt: () => gOwnerAt, isQuietHours: () => false, hasQuietHours: () => false, activeCall: () => false },
+    launch: id => { gLaunches.push(id); },
+  });
+  await gService.perform(clawchat, { action: 'check' }, '检查更新');
+  const degraded = await gService.perform(clawchat, { action: 'confirm', version: next, schedule: 'night' }, '半夜自己更');
+  assert.equal(degraded.state, 'scheduled');
+  assert.equal(degraded.schedule, 'night');
+  assert.equal(degraded.effectiveSchedule, 'idle');
+  assert.match(degraded.note, /30\s*分钟/);
+  gClock += 30 * 60_000;
+  await gService.tick({ notices: false });
+  assert.deepEqual(gLaunches, [degraded.jobId]);
+});
+
+test('quiet-hours delivery gate holds offpeak results until awake or owner speaks, while immediate results narrate and ignore proactivePlatform', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'whalenest-update-gate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let at = Date.parse('2026-12-07T16:00:00Z'); // 00:00+08 quiet hours
+  const options = {
+    instanceId: 'gate-test', dataDir: dir, cwd: dir, owners: [clawchat, qq],
+    clawchat: { route: clawchat }, qq: { enabled: true }, activities: { automatic: true, maxDailyBackgroundModelCalls: 10 },
+  };
+  const policy = createCompanionPolicy(options, clawchat, { now: () => at, available: () => true });
+  // Switch proactivePlatform to qq: plugin-update-result must still return to original clawchat route, unlike plugin-update-available.
+  policy.configure({ proactivePlatform: 'qq' });
+  const availableNotice = { id: 'avail-1', route: clawchat, source: 'plugin-update-available' };
+  assert.equal(checkUpdateDeliveryGate(availableNotice, policy, {}, () => at), 'suppressed');
+
+  const immediateResult = {
+    id: 'res-now', route: clawchat, source: 'plugin-update-result',
+    deferQuietHours: false, completedAt: at,
+    replyNotice: { kind: 'plugin-update-result:completed', facts: '鲸栖已更新到 1.4.3', fallback: '我已经更新到 1.4.3 啦。', allowQuietHours: true },
+  };
+  assert.equal(checkUpdateDeliveryGate(immediateResult, policy, {}, () => at), null, 'Immediate update delivers even during quiet hours and regardless of proactivePlatform');
+
+  // Narrator with allowQuietHours narrates even during quiet hours.
+  let llmCalls = 0;
+  const narrator = createReplyNarrator({
+    get: () => ({
+      stream() {
+        llmCalls++;
+        return (async function* () {
+          yield { type: 'text-delta', text: '升级好回来啦，咱们接着聊。' };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        })();
+      },
+    }),
+  }, { policy, getConfig: () => ({ model: { provider: 'fixture', model: 'test' } }), getPersona: () => ({ name: '大肥鱼', body: '温和陪伴人格' }) });
+  assert.equal(await narrator(immediateResult.replyNotice), '升级好回来啦，咱们接着聊。');
+  assert.equal(llmCalls, 1);
+
+  // Offpeak result during quiet hours is held silently until morning OR owner speaks first.
+  const completedAt = at;
+  const offpeakResult = {
+    id: 'res-offpeak', route: clawchat, source: 'plugin-update-result',
+    deferQuietHours: true, completedAt,
+    replyNotice: { kind: 'plugin-update-result:completed', facts: '夜间错峰已更新到 1.4.3', fallback: '昨晚趁你休息悄悄升级好啦。', allowQuietHours: true },
+  };
+  assert.equal(checkUpdateDeliveryGate(offpeakResult, policy, {}, () => at), 'quiet-hours');
+  // Morning arrives (09:00+08 = 01:00Z): released!
+  at = Date.parse('2026-12-08T01:00:00Z');
+  assert.equal(checkUpdateDeliveryGate(offpeakResult, policy, {}, () => at), null);
+  // Back to quiet hours (01:00+08 = 17:00Z), still held until owner speaks after completedAt.
+  at = Date.parse('2026-12-07T17:00:00Z');
+  const nightCompletedAt = at;
+  const offpeakNight = { ...offpeakResult, completedAt: nightCompletedAt };
+  assert.equal(checkUpdateDeliveryGate(offpeakNight, policy, {}, () => at), 'quiet-hours');
+  // Owner speaks at 01:05+08: lastOwnerAt > completedAt -> immediately released!
+  at += 5 * 60_000;
+  policy.input('睡不着聊会儿', { id: 'owner-msg-1', route: clawchat });
+  assert.equal(checkUpdateDeliveryGate(offpeakNight, policy, {}, () => at), null);
 });

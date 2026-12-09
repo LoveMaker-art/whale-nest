@@ -137,3 +137,38 @@ test('native ASR input triggers the native voice tool and one audio delivery, wi
  await session.close();session=null;await adapter.close();adapter=null;await bridge.close();bridge=await bootBridge(dir);
  const prepared=await prepareRuntimeInput(input,context,dir.options,createSpeechClient(dir.options));await bridge.request('resume',{sessionId:runtimeId,whalenestChatId:'dm-alice'});await bridge.request('prompt',{sessionId:runtimeId,inputId:input.turnId,text:prepared.prompt});assert.deepEqual(calls,{asr:1,tts:1});assert.equal((await readFile(join(dir.root,'delivered.jsonl'),'utf8')).trim().split('\n').length,1);
 });
+
+test('US-004 native: 72h turn-3 light capability hint injects once on turn 3, consumes on turn/end completed, and skips self-tests and turn 4',{timeout:90000},async t=>{
+ const dir=await bridgeDirectory();
+ dir.options.onboarding={enabled:true};
+ await writeFile(dir.configPath,JSON.stringify(dir.options));
+ const bridge=await bootBridge(dir);
+ t.after(async()=>{await bridge.close();await rm(dir.root,{recursive:true,force:true});});
+ const sessionId='onboarding-hint-native';
+ await bridge.request('create',{sessionId,whalenestChatId:'dm-alice',cwd:dir.root,model:dir.options.model});
+ const readTrace=async()=>(await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+ const latestContext=row=>JSON.stringify(row.messages.findLast(m=>m.source?.kind==='runtime-context')??'');
+
+ // Self-test must not count toward ownerTurns or trigger hint
+ await bridge.turn(sessionId,'st-0','运维自测：预检');
+ assert.equal((await bridge.control('policyState')).onboarding.ownerTurns,0);
+
+ // Turn 1 & Turn 2: zero injection
+ await bridge.turn(sessionId,'turn-1','今天天气真好');
+ await bridge.turn(sessionId,'turn-2','你在干嘛呀');
+ let traces=await readTrace();
+ assert.equal(traces.filter(r=>latestContext(r).includes('前72小时轻提示')).length,0);
+ assert.equal((await bridge.control('policyState')).onboarding.callHintDone,false);
+
+ // Turn 3: injected once in Turn 3's runtime-context and marked consumed on turn/end completed
+ await bridge.turn(sessionId,'turn-3','平时我们还能玩点啥');
+ traces=await readTrace();
+ assert.equal(latestContext(traces.at(-1)).includes('前72小时轻提示'),true);
+ assert.equal((await bridge.control('policyState')).onboarding.callHintDone,true);
+
+ // Turn 4: zero new injection in Turn 4's runtime-context
+ await bridge.turn(sessionId,'turn-4','晚饭吃什么好');
+ traces=await readTrace();
+ assert.equal(latestContext(traces.at(-1)).includes('前72小时轻提示'),false);
+ assert.equal(traces.filter(r=>latestContext(r).includes('前72小时轻提示')).length,1);
+});

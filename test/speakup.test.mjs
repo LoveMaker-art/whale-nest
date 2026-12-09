@@ -132,3 +132,50 @@ test('contact novelty suppression finishes before QQ dispatch and does not consu
  assert.equal(sends,0);assert.equal(f.policy.getJob(job.id).state,'suppressed');
  assert.equal(f.policy.status().usage.automaticMessages,0);assert.deepEqual(f.policy.getJob(job.id).nativeReceipts,undefined);
 });
+
+test('US-002: silent icebreak fires once past morning jitter without callInvite and falls back to ClawChat when QQ is offline',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-speakup-icebreak-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let at=Date.parse('2026-12-07T17:00:00Z'),connected=true; // 2026-12-08 01:00+08
+ const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+ const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+ const options={instanceId:'ice-speakup',dataDir,owners:[cc,qq],clawchat:{firstBinding:true,route:cc},qq:{enabled:true}};
+ const now=()=>at,available=r=>r.channel!=='qq'||connected;
+ const policy=createCompanionPolicy(options,cc,{now,available});
+ policy.configure({proactivePlatform:'qq'});
+ connected=false; // QQ offline -> silent icebreak must fall back to ClawChat!
+
+ const dispatched=[];
+ const adapter=createSpeakUpAdapter({},options,{policy,now,random:()=>0.99,
+  getConfig:()=>({enabled:false,ownerQQ:'10000001',ownerName:'主人',speakUp:{minIntervalMinutes:60,maxIntervalMinutes:180}}),
+  getNative:()=>({}),dispatch:job=>{dispatched.push(job);policy.accept(job.id,'cc','ice-in-1');return true;}});
+ t.after(()=>adapter.dispose());
+ const definition=adapter.wrapModule();
+ const speakup=definition.setup({config:()=>({}),core:{mutes:{muted:()=>false}},log:{info(){}},use:()=>null,every(){},route(){}});
+
+ // 03:00+08 -> quiet-hours, 0 dispatches
+ at=Date.parse('2026-12-07T19:00:00Z');
+ await speakup.tick();assert.equal(dispatched.length,0);
+
+ // 09:00+08 sharp -> morning-jitter, 0 dispatches
+ at=Date.parse('2026-12-08T01:00:00Z');
+ await speakup.tick();assert.equal(dispatched.length,0);
+
+ // Past morning-jitter -> fires 1 gentle silent icebreak immediately without waiting for random nextAt, falling back to ClawChat
+ const offsets=policy.status().todayOffsets;
+ at=Date.parse('2026-12-08T01:00:00Z')+offsets.contact*60_000;
+ await speakup.tick();
+ assert.equal(dispatched.length,1);
+ assert.equal(dispatched[0].onboarding,'silent-icebreak');
+ assert.equal(dispatched[0].route.channel,'clawchat','Offline QQ must fall back to ClawChat for silent icebreak');
+ assert.doesNotMatch(dispatched[0].prompt,/\[约电话|可选约电话/);
+ // Duplicate tick while active -> blocked
+ await speakup.tick();assert.equal(dispatched.length,1);
+ // Confirm delivery
+ policy.finish(['ice-in-1'],{text:'主人忙的话先忙你的，有空随时来找我唠嗑呀。',completed:true});
+ assert.equal(policy.delivery(dispatched[0].id,{begin:true}),null);
+ assert.equal(policy.delivery(dispatched[0].id,{confirmed:true}),null);
+ assert.equal(policy.status().onboarding.silentIcebreak,'sent');
+ // 24h later -> stays completely silent
+ at+=24*60*60*1000;
+ await speakup.tick();assert.equal(dispatched.length,1);
+});

@@ -14,6 +14,9 @@ import {createExpressionSettings} from './expression-settings.mjs';
 import {selectReplyItems} from './aurabot-expression.generated.mjs';
 import {createStickers} from './stickers.mjs';
 import {initializeDefaultStickers} from './default-stickers.mjs';
+import {activeCall} from './call-state.mjs';
+
+const textOnlyRequest=text=>/(?:不要|不用|别|只用|仅用).{0,6}语音|文字回复|打字回复|只看文字|仅看文字/.test(text??'');
 
 const messageOf=e=>e.data.message??e.data;
 const textOf=m=>(m.content??[]).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
@@ -119,8 +122,14 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
       controller.signal.throwIfAborted();
       if(!record){
         const effects=mood.effects();
-        const items=selectReplyItems([{kind:'text',value:text}],{cfg:settingsStore.project(getConfig()),mood:()=>effects,stickers:store,random,
-          opts:{userText,wantVoice:wantsVoice(userText),allowVoice:!!(allowVoice&&options.speech?.enabled&&options.speech?.ttsModel)}});
+        const projected=settingsStore.project(getConfig(),{paused:policy.status().settings.paused});
+        const textOnly=textOnlyRequest(userText);
+        const voiceAllowed=Boolean(allowVoice&&!textOnly&&!activeCall(options)&&options.speech?.enabled&&options.speech?.ttsModel);
+        const guarantee=Boolean(voiceAllowed&&!userText.includes('运维自测')&&projected.voice.autoChance>0&&policy.shouldGuaranteeFirstVoice?.());
+        const selectCfg=guarantee?{...projected,voice:{...projected.voice,autoChance:1}}:projected;
+        const selectMood=guarantee?()=>({...effects,voice:Math.max(1,effects.voice)}):()=>effects;
+        const items=selectReplyItems([{kind:'text',value:text}],{cfg:selectCfg,mood:selectMood,stickers:store,random,
+          opts:{userText,wantVoice:wantsVoice(userText),allowVoice:voiceAllowed}});
         const voice=items.some(i=>i.kind==='voice');
         const hasImage=/!\[[^\]]*\]\(/.test(text);
         const pick=scene&&!hasImage&&stickerSelection.pick(route,scene,store);
@@ -136,6 +145,7 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
         writeState(file,record);
       }
       const voiceConfirmed=confirmedVoice(record.voiceResult);
+      if(voiceConfirmed&&!userText.includes('运维自测'))policy.markFirstVoiceDone?.();
       if((afterReply||voiceConfirmed)&&record.stickerId&&!record.stickerResult){
         const item=store.library().items.find(i=>i.md5===record.stickerId);
         record.stickerResult={state:'unconfirmed'};

@@ -56,6 +56,13 @@ import {withCompanionDefaults} from './companion-defaults.mjs';
 let active = false;
 const enabledModules = new Set(['memory', 'mood', 'bili', 'stickers', 'speakup', 'diary', 'voice', 'companion-management']);
 
+export function onboardingCallHintText(channel = 'clawchat') {
+  if (channel === 'qq') {
+    return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句想打实时语音电话、听歌或画画时可以回 ClawChat 找你（仅用口语指路回 ClawChat，严禁输出任何 8897、8898 或私有网页链接，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+  }
+  return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句你平时还能陪主人打实时语音电话、一起唱歌或画画（保持当前人格口语，最多一句，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+}
+
 export function checkUpdateDeliveryGate(intent, policy, settings = {}, now = Date.now) {
   if (intent.source === 'plugin-update-available' && !settings.confirmed && intent.route.channel !== policy.status().settings.proactivePlatform) return 'suppressed';
   if (intent.noticeDeadline && !settings.confirmed && now() >= intent.noticeDeadline) return 'suppressed';
@@ -401,8 +408,22 @@ export async function createCompanion(ctx, options, ports = {}) {
       save();
     }
     const nativePersonaMounted=new WeakSet();
+    const callHintArmed=new Map();
     const offStickerGuide=ctx.systemPrompt.context({name:'whalenest-sticker-scene',order:915,interpolate:false,
       text:({agent})=>agent?stickerSelection.guide(String(agent.session.id)):''});
+    const offOnboardingHint=ctx.systemPrompt.context({name:'whalenest-onboarding-hint',order:916,interpolate:false,
+      text:({agent})=>{
+        if(!agent)return '';
+        const armed=callHintArmed.get(String(agent.session.id));
+        return armed?onboardingCallHintText(armed.channel):'';
+      }});
+    const offOnboardingEvents=ctx.on('session/event',(session,event)=>{
+      if(event?.type!=='turn/end')return;
+      const id=String(session.id),armed=callHintArmed.get(id);
+      if(!armed||(event.data?.turn!==undefined&&event.data.turn!==armed.turn))return;
+      callHintArmed.delete(id);
+      if(event.data?.reason?.kind==='completed')policy.markCallHintDone();
+    });
     const offPermissions = ctx.on('agent/pre-step', async ({ agent, messages, turn, step }, next) => {
       const id=String(agent.session.id);
       const authoritative=mounted.has(agent)
@@ -413,7 +434,25 @@ export async function createCompanion(ctx, options, ports = {}) {
       const userMessages=messages.filter(message=>message.role==='user');
       const texts=userMessages.filter(authoritative).map(message=>humanMessageText(message.source.humanText??
         message.content.filter(block=>block.type==='text').map(block=>block.text).join('\n')));
-      if (step===1) stickerSelection.prepare(id,turn,texts.length===userMessages.length?texts:[]);
+      if (step===1) {
+        stickerSelection.prepare(id,turn,texts.length===userMessages.length?texts:[]);
+        const lastUser=userMessages.at(-1);
+        const lastUserText=lastUser?humanMessageText(lastUser.source?.humanText??lastUser.content.filter(block=>block.type==='text').map(block=>block.text).join('\n')):'';
+        let hintChannel=null;
+        if(lastUser&&!lastUserText.includes('运维自测')&&!policy.nativeJob(agent.session)){
+          if(mounted.has(agent)){
+            if(turns.get(id)?.owner&&!voiceSessions.has(id)&&lastUser.source?.kind==='user'&&!isVoiceInput(lastUser.source.connectInputId)){
+              hintChannel=state.externalRoutes?.[id]?.channel==='qq'?'qq':'clawchat';
+            }
+          }else if(native.hub.chatOfSession(id)==='private:'+getConfig().ownerQQ){
+            if(lastUser.source?.kind==='aurabot'&&!lastUser.source.taskId&&lastUser.source.speaker?.role==='owner'){
+              hintChannel='qq';
+            }
+          }
+        }
+        if(hintChannel&&policy.shouldInjectCallHint())callHintArmed.set(id,{turn,channel:hintChannel});
+        else callHintArmed.delete(id);
+      }
       else if (texts.length!==userMessages.length||texts.some(blocksAutomaticSticker)) stickerSelection.stop(id);
       if (mounted.has(agent)) ctx.permissionPresets.set(agent.session, turns.get(String(agent.id))?.owner ? 'danger-full-access' : 'workspace-write');
       else if(native.hub.chatOfSession(String(agent.id))){
@@ -657,7 +696,7 @@ export async function createCompanion(ctx, options, ports = {}) {
             const parsed = parseCallInviteReply(text);
             if (deduped === '[沉默]') {
               finalText = '[沉默]';
-            } else if (parsed.invited && route.channel === 'clawchat' && canInviteCall(options, { now: nowFn(), route, enabled: policy.status().settings.callInviteEnabled !== false })) {
+            } else if (parsed.invited && job.onboarding !== 'silent-icebreak' && route.channel === 'clawchat' && canInviteCall(options, { now: nowFn(), route, enabled: policy.status().settings.callInviteEnabled !== false })) {
               finalText = formatCallInviteMessage(parsed.cleanText, realtimeCallUrl(options, route));
               callInvite = { jobId: job.id, memo: parsed.memo, message: parsed.cleanText };
             } else {
@@ -721,7 +760,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         await native.dispose();
         await memoryAdapter.close();
         offPermissions();
-        offBudget(); offStickerGuide();
+        offBudget(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
         await biliFeatures?.inbox.dispose();
         for (const handle of handles.values()) await handle.dispose();
         handles.clear(); unlinkSync(lease); active = false;

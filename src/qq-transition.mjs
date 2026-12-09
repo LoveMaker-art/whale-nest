@@ -143,13 +143,31 @@ export function applyQQTransition(options, configPath) {
     }
   }
   const runtime = readState(runtimeFile, before.runtime);
+  const suppressedJobIds = new Set();
   if (runtime) {
     assert.ok([job.beforeFingerprint, fingerprint(next.owners)].includes(runtime.ownersFingerprint), '运行身份在迁移期间发生冲突');
     runtime.ownersFingerprint = fingerprint(next.owners); runtime.sharedMemoryOwnerId = to;
     for (const intent of Object.values(runtime.outbox ?? {})) if (intent.route?.channel === 'qq' && intent.state === 'pending') {
       intent.state = 'suppressed'; intent.reason = 'qq-association-changed';
+      if (intent.companionJobId) suppressedJobIds.add(intent.companionJobId);
     }
     writeState(runtimeFile, runtime);
+  }
+  const policyFile = join(root, 'companion-policy.json');
+  if (existsSync(policyFile)) {
+    const policyState = readState(policyFile, null);
+    if (policyState?.jobs && typeof policyState.jobs === 'object') {
+      let policyChanged = false;
+      for (const policyJob of Object.values(policyState.jobs)) {
+        if (!policyJob || typeof policyJob !== 'object' || policyJob.state !== 'awaiting-delivery' || policyJob.deliveryHeld) continue;
+        if (suppressedJobIds.has(policyJob.id) || policyJob.route?.channel === 'qq') {
+          policyJob.state = 'suppressed';
+          policyJob.reason = 'qq-association-changed';
+          policyChanged = true;
+        }
+      }
+      if (policyChanged) writeState(policyFile, policyState);
+    }
   }
   if (job.action === 'link' && (before.config.botQQ !== job.botQQ || from !== to)) {
     const map = readState(join(root, 'aurabot/sessions.json'), {chats: {}});

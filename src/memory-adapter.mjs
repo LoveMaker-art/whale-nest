@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, write
 import { join } from 'node:path';
 import { defineTool, str } from '../vendor/aurabot/src/tools/tools.js';
 import { matchesMemoryKeyword } from '../vendor/aurabot/src/features/memory.js';
-import {withCompanionDefaults} from './companion-defaults.mjs';
+import {withCompanionDefaults, defaultTimezone} from './companion-defaults.mjs';
 import { readState, writeState } from './state.mjs';
 import { chatFor, hash, senderKey } from './routing.mjs';
 import { persistedEvents } from './native-replay.mjs';
@@ -18,16 +18,41 @@ export const humanMessageText = text => {
   while (CLAWCHAT_LEADING_BLOCK.test(out)) out = out.replace(CLAWCHAT_LEADING_BLOCK, '');
   return out.trim();
 };
-const dayKey = at => {
-  const d = new Date(at);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+function zoneClock(at, timeZone = defaultTimezone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(at)).map(p => [p.type, p.value]));
+  return {
+    year: Number(parts.year), month: Number(parts.month), day: Number(parts.day),
+    hour: Number(parts.hour), minute: Number(parts.minute), second: Number(parts.second),
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+  };
+}
+function zoneOffsetMinutes(at, timeZone = defaultTimezone) {
+  const c = zoneClock(at, timeZone);
+  const asUtc = Date.UTC(c.year, c.month - 1, c.day, c.hour, c.minute, c.second);
+  return Math.round((asUtc - Math.floor(at / 1000) * 1000) / 60000);
+}
+export function alignConsolidateTimes(times, timeZone = defaultTimezone, at = Date.now()) {
+  if (!Array.isArray(times)) return times;
+  const delta = zoneOffsetMinutes(at, timeZone) - (-new Date(at).getTimezoneOffset());
+  if (delta === 0) return [...times];
+  return times.map(item => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(item ?? '').trim());
+    if (!match) return item;
+    const total = ((Number(match[1]) * 60 + Number(match[2]) - delta) % 1440 + 1440) % 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  });
+}
 
 /** Supplies the original synchronous chatlog Interface. Only authenticated new
  * ClawChat owner inputs are captured; a durable native user event admits them.
  * The original memory module remains the sole fact/recall implementation. */
-export function createMemoryAdapter(ctx, options, policy) {
+export function createMemoryAdapter(ctx, options, policy, { now = Date.now } = {}) {
   options=withCompanionDefaults(options);
+  const timezone = () => policy?.status?.()?.settings?.timezone || defaultTimezone;
+  const dayKey = at => zoneClock(at, timezone()).date;
   const directory = join(options.dataDir, 'aurabot', 'chatlog');
   const stateFile = join(options.dataDir, 'memory-history.json');
   const state = readState(stateFile, { schema: 1, instanceId: options.instanceId, pending: {}, cursors: {} });
@@ -132,7 +157,7 @@ export function createMemoryAdapter(ctx, options, policy) {
     blockedReason: !automatic ? 'memory-automatic-disabled' : policy.maintenanceReason('memory'),
     dailyModelRequestLimit: policy.status().dailyModelRequestLimit, usage: policy.status().usage,
     ...(lastError ? { lastError } : {}),
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    timezone: timezone() });
 
   function manage(args = {}) {
     assert.ok(memory, 'Memory module is not ready');
@@ -180,7 +205,7 @@ export function createMemoryAdapter(ctx, options, policy) {
       const previous = state.pending[key];
       if (previous) { assert.equal(previous.text, text, 'Memory input identity changed'); return; }
       state.pending[key] = { sessionId: String(sessionId), inputId, ...(messageId ? { messageId: String(messageId) } : {}),
-        text, route: structuredClone(route), at: Date.now() };
+        text, route: structuredClone(route), at: now() };
       save();
     },
     refresh: () => exclusive(refresh).catch(error => {
@@ -190,7 +215,18 @@ export function createMemoryAdapter(ctx, options, policy) {
     consolidate: () => run(() => memory.consolidate({ includeToday: true })),
     wrapModule(definition) {
       return { ...definition, setup(api, ...args) {
-        return definition.setup({ ...api, every(ms, fn, label) {
+        const config = typeof api.config === 'function' ? () => {
+          const current = api.config();
+          if (!current || typeof current !== 'object') return current;
+          const mem = current.memory && typeof current.memory === 'object' ? current.memory : {};
+          const dailyConsolidate = mem.dailyConsolidate === undefined ? automatic : mem.dailyConsolidate;
+          const rawTimes = Array.isArray(mem.consolidateTimes) && mem.consolidateTimes.length
+            ? mem.consolidateTimes
+            : options.memory?.consolidateTimes;
+          const consolidateTimes = alignConsolidateTimes(rawTimes, timezone(), now());
+          return { ...current, memory: { ...mem, dailyConsolidate, ...(consolidateTimes ? { consolidateTimes } : {}) } };
+        } : api.config;
+        return definition.setup({ ...api, ...(config ? { config } : {}), every(ms, fn, label) {
           return api.every(ms, () => {
             if (scheduledFlight || closed) return;
             scheduledFlight = run(fn).finally(() => { scheduledFlight = undefined; });

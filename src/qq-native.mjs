@@ -25,9 +25,25 @@ export function qqSocialModule(def,ports={}){return {...def,setup(api){
  ports.bind?.(result);return result;
 }};}
 
+const dayInZone = (at, zone = 'Asia/Shanghai') => {
+ const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts(new Date(at)).map(x => [x.type, x.value]));
+ return `${p.year}-${p.month}-${p.day}`;
+};
+
 /** The only additional QQ entry replaces the absent original manual web route. */
 export function createQQNative(options,getNative,{policy,now=Date.now}={}){
  const active=new AsyncLocalStorage(),contexts=new Map(),automaticFile=join(options.dataDir,'qq-native/automatic-social.json');let backend,busy=false;
+ const todayOf=(at=now())=>dayInZone(at,policy?.status?.().settings?.timezone??'Asia/Shanghai');
+ function settleExpiredAutomatic(record,{persist=false}={}){
+  if(!record||!['running','held'].includes(record.state))return record;
+  if(busy&&record.state==='running')return record;
+  const stamp=record.finishedAt??record.startedAt;
+  const recordDay=record.date??(Number.isFinite(stamp)?todayOf(stamp):null);
+  if(!recordDay||recordDay===todayOf())return record;
+  const settled={...record,state:'expired',previousState:record.state,settledReason:'day-rollover',settledAt:now()};
+  if(persist)writeState(automaticFile,settled);
+  return settled;
+ }
  function controlReason(){
   const n=getNative(),cfg=n?.getConfig();
   if(!cfg?.qzoneSocial.enabled)return 'social-disabled';
@@ -36,9 +52,10 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
   const s=policy.status().settings;if(s.paused)return 'paused';
   // Only the common clock/window applies here; private-message targets and
   // their idle/cooldown counters do not route QQ space interactions.
-  const reason=policy.maintenanceReason();return reason==='daily-model-limit'||reason==='background-model-disabled'?null:reason;
+  const reason=policy.maintenanceReason('qq_social');
+  return ['daily-model-limit','daily-qq-social-limit','background-model-disabled'].includes(reason)?null:reason;
  }
- const reason=()=>controlReason()??policy?.maintenanceReason()??null;
+ const reason=()=>controlReason()??policy?.maintenanceReason('qq_social')??null;
  function save(call){writeState(automaticFile,call.record);}
  function allowed(){const call=active.getStore();return !!call&&!call.uncertain&&!controlReason();}
  function modelContext(request){
@@ -49,9 +66,10 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
  async function tick(run){
   const blocked=reason();if(blocked)return {state:'blocked',reason:blocked};
   if(busy)return {state:'blocked',reason:'busy'};
-  const previous=readState(automaticFile,null);if(previous&&['running','held'].includes(previous.state))return {state:'held',operationId:previous.runId,reason:'previous-run-unconfirmed'};
+  const previous=settleExpiredAutomatic(readState(automaticFile,null),{persist:true});
+  if(previous&&['running','held'].includes(previous.state))return {state:'held',operationId:previous.runId,reason:'previous-run-unconfirmed'};
   const cfg=getNative().getConfig();if(now()-backend.state().lastRun<cfg.qzoneSocial.intervalMin*60000)return {state:'blocked',reason:'interval'};
-  busy=true;const runId='whalenest-qq-social-auto-'+randomUUID(),call={kind:'qq-social',runId,requests:0,effects:0,uncertain:false,record:{runId,state:'running',startedAt:now()}};call.allowed=()=>!call.uncertain&&!controlReason();save(call);
+  busy=true;const runId='whalenest-qq-social-auto-'+randomUUID(),startedAt=now(),call={kind:'qq-social',runId,requests:0,effects:0,uncertain:false,record:{runId,state:'running',date:todayOf(startedAt),startedAt}};call.allowed=()=>!call.uncertain&&!controlReason();save(call);
   try{
    const result=await active.run(call,run),interrupted=!result.ok;
    call.record={...call.record,state:call.uncertain||interrupted&&call.effects?'held':interrupted?'blocked':'completed',requests:call.requests,effects:call.effects,result,finishedAt:now()};save(call);return {...result,state:call.record.state,operationId:runId};
@@ -71,15 +89,24 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
    }catch(error){if(call&&write){call.uncertain=true;save(call);}throw error;}
   },
  };
- function status(){const n=getNative(),last=readState(automaticFile,null);return {configured:options.qq?.nativeModules===true,connected:n?.onebot.state==='connected',
+ function status(){const n=getNative(),last=settleExpiredAutomatic(readState(automaticFile,null),{persist:true});return {configured:options.qq?.nativeModules===true,connected:n?.onebot.state==='connected',
   modules:QQ_NATIVE_MODULES.filter(id=>n?.modules.use(id)),automaticSocial:n?.getConfig().qzoneSocial.enabled===true,budgetConnected:!!policy,automaticBlockedReason:reason()??(last&&['running','held'].includes(last.state)?'previous-run-unconfirmed':null),lastAutomaticRun:last};}
- function socialTool(){return defineTool({name:'qq_qzone_social',description:'仅QQ主人私聊管理原QQ空间互动。status查看记录和额度阻断原因；run在主人明确要求空间点赞、评论或回复时执行原模块一轮，产生实际社交动作及前台模型用量。update用enabled开关自动互动，开启必须有主人明确要求；自动模型请求纳入共同后台额度及暂停/作息，不连带开启其他活动。普通浏览不代表互动授权，未知不重做。',
-  properties:{action:str('status/run/update'),enabled:bool('update时设置空间自动互动开关')},render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],
+ function socialTool(){return defineTool({name:'qq_qzone_social',description:'仅QQ主人私聊管理原QQ空间互动。status查看记录和额度阻断原因；run在主人明确要求空间点赞、评论或回复时执行原模块一轮，产生实际社交动作及前台模型用量。update用enabled开关自动互动，开启必须有主人明确要求；自动模型请求纳入共同后台额度及暂停/作息，不连带开启其他活动。reset在主人明确要求解除未确认阻塞（held/running）时安全重置自动互动阻塞状态，绝不重发旧动作。普通浏览不代表互动授权，未知不重做。',
+  properties:{action:str('status/run/update/reset'),enabled:bool('update时设置空间自动互动开关')},render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],
   async execute(args,exec){
    nativeOperationId(exec);requireManualOwnerTurn(exec);const source=nativeTurnSource(exec.agent.session);
    assert.equal(source?.kind,'aurabot','QQ专属工具只接受原QQ会话');
    const native=getNative(),social=native.modules.use('qzone-social');assert.ok(social,'原QQ空间互动模块未加载');
    const action=args.action??'status';if(action==='status')return {ok:true,...status(),...social.state()};
+   if(action==='reset'){
+    if(busy)return {ok:false,message:'自动空间互动正在执行中，暂不能重置'};
+    const last=readState(automaticFile,null);
+    if(last&&['running','held'].includes(last.state)){
+     writeState(automaticFile,{...last,state:'reset',previousState:last.state,resetAt:now(),resetBy:'owner'});
+     return {ok:true,reset:true,previousRunId:last.runId,...status()};
+    }
+    return {ok:true,reset:false,...status()};
+   }
    if(action==='update'){
     assert.equal(typeof args.enabled,'boolean','需要明确的自动开关值');
     if(args.enabled)assert.ok(policy,'开启需要共同额度已接通');

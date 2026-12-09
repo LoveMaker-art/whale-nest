@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {createQQGateway} from '../src/qq-gateway.mjs';
 import {createQQConnection} from '../src/qq-connection.mjs';
+import {qqManagementMessage} from '../src/qq-management-message.mjs';
 import {applyQQTransition,finishQQTransition,recoverQQTransition,qqManagementFile} from '../src/qq-transition.mjs';
 import {reloadQQConnection} from '../src/qq-reload.mjs';
 import {writeState,readState} from '../src/state.mjs';
@@ -383,4 +384,232 @@ test('one slow background login check cannot queue repeated checks ahead of an o
  const result=await Promise.race([query,delay(600).then(()=>null)]);
  assert.ok(result,'Owner status must not sit behind a backlog of background checks');
  assert.equal(slowCalls,1);
+});
+
+test('queued QQ transitions return reloadAfterTurn with explicit guidance and accurate disconnect/unlink wording',async t=>{
+  const f=fixture(t),{config,state}=await loginServer(t);
+  state.online=true;
+  f.options.qq={enabled:true,gateway:config};
+  f.options.owners.push({channel:'qq',account:'20000002',sender:'30000003'});
+  f.nativeConfig.enabled=true;
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native});
+  t.after(()=>manager.close());
+  const disc=await manager.execute({action:'disconnect',confirm:true},f.actor('确认断开QQ','disc-1'));
+  assert.equal(disc.change.state,'queued');
+  assert.equal(disc.reloadAfterTurn,true);
+  assert.match(disc.nextStep ?? '',/结束本轮回复|afterTurn/);
+  assert.match(qqManagementMessage(disc),/断开QQ聊天/);
+  assert.doesNotMatch(qqManagementMessage(disc),/启用QQ聊天/);
+  assert.match(qqManagementMessage({change:{state:'queued',action:'unlink'}}),/解除QQ关联/);
+  assert.doesNotMatch(qqManagementMessage({change:{state:'queued',action:'unlink'}}),/启用QQ聊天/);
+});
+
+test('botNickname from gateway/OneBot is persisted and exposed while hardcoded persona names are absent',async t=>{
+  const f=fixture(t);
+  f.options.qq.gateway={type:'llbot',url:'http://127.0.0.1:3080',token:'private-token'};
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+    fetchImpl:async()=>new Response(JSON.stringify({success:true,data:{online:true,uin:'20000002',nick:'小鲸鱼测试号'}}))});
+  t.after(()=>manager.close());
+  const res=await manager.execute({action:'start_login'},f.actor('连接QQ','nick-1'));
+  assert.equal(res.login.state,'online');
+  assert.equal(res.login.botNickname,'小鲸鱼测试号');
+  assert.equal(manager.status().login.botNickname,'小鲸鱼测试号');
+  const connSrc=readFileSync(new URL('../src/qq-connection.mjs',import.meta.url),'utf8');
+  const msgSrc=readFileSync(new URL('../src/qq-management-message.mjs',import.meta.url),'utf8');
+  assert.equal(connSrc.includes('大肥鱼'),false,'qq-connection.mjs must not hardcode 大肥鱼');
+  assert.equal(msgSrc.includes('大肥鱼'),false,'qq-management-message.mjs must not hardcode 大肥鱼');
+  assert.match(qqManagementMessage({login:{state:'online',botNickname:'小鲸鱼测试号'}}),/小鲸鱼测试号/);
+});
+
+test('SnowLuma gateway treats user_id 0 as reconnecting and noticeOnline honestly reports wrong-account',async t=>{
+  let loginId=0;
+  const gateway=createQQGateway({type:'snowluma',url:'http://127.0.0.1:5099',token:'private-console-password',
+    onebot:{httpUrl:'http://127.0.0.1:3000',httpToken:'private-onebot-token'}},{fetchImpl:async url=>{
+    const p=new URL(url).pathname;
+    if(p==='/api/login')return Response.json({success:true,token:'tok'});
+    if(p==='/api/qq-list')return Response.json({list:[{uin:'20000002'}]});
+    if(p==='/get_login_info')return Response.json({status:'ok',data:{user_id:loginId,nickname:''}});
+    return Response.json({status:'ok',data:{online:true}});
+  }});
+  assert.deepEqual(await gateway.status(),{state:'reconnecting'});
+  loginId='0';
+  assert.deepEqual(await gateway.status(),{state:'reconnecting'});
+
+  const f=fixture(t),{config,state}=await loginServer(t,'napcat');
+  f.options.qq={enabled:true,gateway:config};
+  f.options.owners.push({channel:'qq',account:'20000002',sender:'30000003'});
+  f.nativeConfig.enabled=true;
+  f.native.onebot.state='stopped';
+  f.native.qqConnectionState=()=>({verified:false,wrongAccount:true});
+  const notices=[];
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+    queueNotification:n=>notices.push(n),
+    mediaSender:()=>({send:async()=>({state:'confirmed',messageId:'qr-1'})})});
+  t.after(()=>manager.close());
+  await manager.execute({action:'connect'},f.actor('连接QQ','wrong-notice'));
+  state.online=true;
+  await manager.execute({action:'poll'},f.actor());
+  assert.equal(notices.length,1);
+  assert.match(notices[0].text,/不一致/);
+});
+
+test('tool preserves non-qqCode error details, switch_bot preflight keeps state intact, poll keeps failed and avoids duplicate online notice',async t=>{
+  const f=fixture(t),{config,state}=await loginServer(t,'napcat');
+  f.options.qq.gateway=config;
+  let clock=100000;
+  const notices=[];
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,now:()=>clock,
+    queueNotification:n=>notices.push(n),
+    mediaSender:()=>({send:async()=>({state:'confirmed',messageId:'qr-2'})})});
+  t.after(()=>manager.close());
+  // Already online when login() runs -> poll() must not send duplicate online push notification
+  state.online=true;
+  const onlineRes=await manager.execute({action:'start_login'},f.actor('连接QQ','already-online'));
+  assert.equal(onlineRes.login.state,'online');
+  clock+=4000;
+  await manager.execute({action:'poll'},f.actor());
+  assert.equal(notices.length,0,'Already-online login must not push a duplicate online notice on poll');
+
+  // switch_bot preflight failure on napcat (no logout API) must preserve existing login state
+  await assert.rejects(manager.execute({action:'switch_bot',confirm:true},f.actor('换号','switch-napcat')),/退出接口/);
+  assert.equal(manager.status().login.state,'online','Preflight switch_bot failure must not corrupt login state');
+
+  // tool wrapper preserves non-qqCode error detail
+  const tool=manager.tool(f.options.clawchat.route,'cc-session');
+  const events=[
+    {type:'user/message',data:{message:{id:'u1',source:{kind:'user'},content:[{type:'text',text:'换号'}]}}},
+    {type:'assistant/message',data:{message:{id:'a1',content:[{type:'tool-call',id:'call-1'}]}}},
+  ];
+  const toolRes=await tool.execute({action:'switch_bot',confirm:true},
+    {callId:'call-1',agent:{session:{id:'cc-session',seq:1,eventAt:i=>events[i]}}});
+  assert.equal(toolRes.ok,false);
+  assert.match(toolRes.detail ?? '',/退出接口/);
+
+  // Explicit failed login state must not be overwritten back to waiting by poll()
+  state.online=false;state.qrURL='https://qq.com.invalid.example/bad';
+  const failedRes=await manager.execute({action:'refresh_login'},f.actor('刷新','prep-fail'));
+  assert.equal(failedRes.login.state,'failed');
+  state.qrURL=undefined;clock+=4000;
+  const polled=await manager.execute({action:'poll'},f.actor());
+  assert.equal(polled.login.state,'failed','poll() must not overwrite explicit failed state back to waiting');
+});
+
+test('bindingNotice drops legacy fixed command and proofClient reconnect error does not kill waiting listener',async t=>{
+  const f=fixture(t);
+  f.options.qq.gateway={type:'llbot',url:'http://127.0.0.1:3080',token:'private-token',onebot:{wsUrl:'ws://127.0.0.1:3001'}};
+  let onStateCb, onEventCb, stopped=0, failNext=false;
+  const notices=[];
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+    queueNotification:n=>notices.push(n),
+    fetchImpl:async()=>Response.json({success:true,data:{online:true,uin:'20000002',nick:'测试机器人'}}),
+    makeOneBot:cfg=>{onStateCb=cfg.onState;onEventCb=cfg.onEvent;return {
+      start(){queueMicrotask(()=>cfg.onState('connected'));},
+      stop(){stopped++;},
+      async call(){if(failNext){failNext=false;throw new Error('transient timeout');}return {user_id:'20000002',nickname:'测试机器人'};},
+    };}});
+  t.after(()=>manager.close());
+  const link=await manager.execute({action:'begin_link',ownerQQ:'10000001'},f.actor('绑定','p26-1'));
+  assert.equal(link.association.state,'waiting');
+  assert.equal(stopped,0);
+  // Simulate reconnect with transient get_login_info failure
+  onStateCb('reconnecting');
+  failNext=true;
+  onStateCb('connected');
+  await delay(30);
+  assert.equal(stopped,0,'Transient get_login_info error on reconnect must not stop proofClient');
+  assert.equal(manager.status().association.state,'waiting');
+  // Reconnect succeeds -> listener still accepts owner verification
+  onStateCb('connected');
+  await delay(30);
+  onEventCb({post_type:'message',message_type:'private',self_id:20000002,user_id:10000001,message_id:77,message:link.verificationText});
+  await manager.execute({action:'poll'},f.actor());
+  assert.equal(manager.status().association.state,'verified');
+  assert.equal(notices.length,1);
+  assert.equal(notices[0].replyNotice.commands,undefined,'Legacy fixed command must not be emitted');
+  assert.doesNotMatch(notices[0].replyNotice.facts ?? '',/确认口令|确认关联/);
+});
+
+test('login does not overwrite login/request.json twice when SnowLuma gateway is already reachable',async t=>{
+  const f=fixture(t);
+  const qrDir=join(f.root,'snow-login');mkdirSync(qrDir,{recursive:true});
+  const qrFile=join(qrDir,'qr.json'),reqFile=join(qrDir,'request.json');
+  const oldEnv=process.env.CLAWNEST_INSTANCE_ID;process.env.CLAWNEST_INSTANCE_ID='inst-1';
+  t.after(()=>{if(oldEnv===undefined)delete process.env.CLAWNEST_INSTANCE_ID;else process.env.CLAWNEST_INSTANCE_ID=oldEnv;});
+  const identity={account:'local-agent',agent:'ag',owner:'alice',conversation:'dm-alice'};
+  f.options.clawchat.firstBinding=true;
+  writeState(join(f.options.dataDir,'first-binding.json'),{identity,platformInstanceId:'inst-1',avatar:{state:'confirmed'}});
+  writeState(join(f.options.dataDir,'binding-core.json'),{instanceId:f.options.instanceId,coreEpoch:'e1',platformInstanceId:'inst-1',state:'prepared',identity,pid:process.pid});
+  writeState(join(f.options.dataDir,'binding-runtime.json'),{coreEpoch:'e1',identity,pid:process.pid});
+  f.options.qq.gateway={type:'snowluma',url:'http://127.0.0.1:5099',token:'private-password',loginQrFile:qrFile,loginRequestFile:reqFile};
+  const seenIds=[];
+  const timer=setInterval(()=>{
+    if(existsSync(reqFile)){
+      const req=readState(reqFile,null);
+      if(req?.id&&!seenIds.includes(req.id)){
+        seenIds.push(req.id);
+        writeState(qrFile,{requestId:req.id,phase:'scanned',updatedAt:Date.now()});
+      }
+    }
+  },15);
+  t.after(()=>clearInterval(timer));
+  let statusSawRequestFile=false;
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+    fetchImpl:async url=>{
+      const p=new URL(url).pathname;
+      if(p==='/api/qq-list')statusSawRequestFile||=existsSync(reqFile);
+      return Response.json(p==='/api/login'?{success:true,token:'t'}:{list:[]});
+    }});
+  t.after(()=>manager.close());
+  const res=await manager.execute({action:'start_login'},f.actor('登录QQ','no-double-req'));
+  assert.equal(res.login.state,'scanned');
+  assert.equal(statusSawRequestFile,false,'login() must not pre-write request.json when gateway status is already reachable');
+  assert.equal(seenIds.length,1,'login() + gateway().qr() must write request.json with a single requestId');
+});
+
+test('aurabot-host filters get_login_info user_id 0/\'0\' without tripping wrongAccount and exposes botNickname',async t=>{
+  const hostSrc=readFileSync(new URL('../src/aurabot-host.generated.mjs',import.meta.url),'utf8');
+  assert.match(hostSrc,/rawUin\s*=\s*String\(info\?\.user_id\s*\?\?\s*''\)\.trim\(\)/);
+  assert.match(hostSrc,/\/\^\[1-9\]\\d\*\$\/\.test\(rawUin\)/);
+  assert.match(hostSrc,/\/\^\[1-9\]\\d\*\$\/\.test\(evSelf\)/);
+  assert.match(hostSrc,/botNickname/);
+});
+
+test('stale unrequested queued transition expires cleanly instead of permanently locking companion_qq',async t=>{
+  const f=fixture(t),{config}=await loginServer(t);
+  f.options.qq={enabled:true,gateway:config};
+  f.options.owners.push({channel:'qq',account:'20000002',sender:'30000003'});
+  f.nativeConfig.enabled=true;
+  let clock=100000;
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,now:()=>clock});
+  t.after(()=>manager.close());
+  const staged=await manager.execute({action:'disconnect',confirm:true},f.actor('断开','stale-q-1'));
+  assert.equal(staged.change.state,'queued');
+  // afterTurn never ran -> after 2+ minutes, status/poll settles queued to failed so user can retry
+  clock+=125000;
+  const after=await manager.execute({action:'status'},f.actor('查状态','stale-q-2'));
+  assert.equal(after.change.state,'failed');
+  const retried=await manager.execute({action:'disconnect',confirm:true},f.actor('再断开','stale-q-3'));
+  assert.equal(retried.change.state,'queued');
+});
+
+test('applyQQTransition suppresses matching awaiting-delivery jobs in companion-policy.json alongside QQ outbox',t=>{
+  const f=fixture(t),root=f.options.dataDir,id='suppress-policy-jobs';
+  const oldFingerprint=hash(f.options.owners.map(senderKey).sort());
+  writeState(join(root,'runtime.json'),{instanceId:f.options.instanceId,ownersFingerprint:oldFingerprint,sharedMemoryOwnerId:'1',
+    outbox:{qqOut:{state:'pending',route:{channel:'qq'},companionJobId:'whalenest-job-qq1'}}});
+  writeState(join(root,'companion-policy.json'),{schema:2,scope:'test',settings:{},days:{},reservations:{},jobs:{
+    'whalenest-job-qq1':{id:'whalenest-job-qq1',kind:'browse',state:'awaiting-delivery',route:{channel:'qq',account:'20000002',sender:'10000001'}},
+    'whalenest-job-qq2':{id:'whalenest-job-qq2',kind:'contact',state:'awaiting-delivery',route:{channel:'qq',account:'20000002',sender:'10000001'}},
+    'whalenest-job-cc':{id:'whalenest-job-cc',kind:'browse',state:'awaiting-delivery',route:{channel:'clawchat',account:'local-agent',sender:'alice'}},
+    'whalenest-job-held':{id:'whalenest-job-held',kind:'contact',state:'awaiting-delivery',deliveryHeld:true,route:{channel:'qq',account:'20000002',sender:'10000001'}},
+  }});
+  writeState(qqManagementFile(f.options),{schema:1,instanceId:f.options.instanceId,transition:{id,state:'queued',action:'link',
+    instanceId:f.options.instanceId,actor:f.actor().route,configPath:f.configPath,beforeFingerprint:oldFingerprint,
+    previousOwnerId:'1',ownerQQ:'10000001',botQQ:'20000002',onebot:{wsUrl:'ws://127.0.0.1:1234'}}});
+  applyQQTransition(f.options,f.configPath);
+  const policy=readState(join(root,'companion-policy.json'));
+  assert.equal(policy.jobs['whalenest-job-qq1'].state,'suppressed');
+  assert.equal(policy.jobs['whalenest-job-qq2'].state,'suppressed');
+  assert.equal(policy.jobs['whalenest-job-cc'].state,'awaiting-delivery','Non-QQ awaiting-delivery jobs remain untouched');
+  assert.equal(policy.jobs['whalenest-job-held'].state,'awaiting-delivery','Already deliveryHeld QQ jobs preserve receipt state');
 });

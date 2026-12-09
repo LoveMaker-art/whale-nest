@@ -142,3 +142,64 @@ test('humanMessageText strips all leading ClawChat system context wrappers witho
   const withVoice = '<clawchat_turn_context>\n{"origin":"clawchat"}\n</clawchat_turn_context>\n\n你好\n\n<clawchat_voice_transcript>\nVoice message a.ogg: 你好\n</clawchat_voice_transcript>';
   assert.equal(humanMessageText(withVoice), '你好\n\n<clawchat_voice_transcript>\nVoice message a.ogg: 你好\n</clawchat_voice_transcript>');
 });
+
+test('UTC container aligns consolidateTimes and chatlog dayKey to policy Asia/Shanghai timezone and defaults missing dailyConsolidate', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const adapterUrl = new URL('../src/memory-adapter.mjs', import.meta.url).href;
+  const code = `
+    import assert from 'node:assert/strict';
+    import { mkdtempSync, rmSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    import { createMemoryAdapter, alignConsolidateTimes } from ${JSON.stringify(adapterUrl)};
+
+    assert.equal(new Date().getTimezoneOffset(), 0, 'Subprocess must run in UTC');
+    // 2026-12-09 21:00 Asia/Shanghai == 2026-12-09 13:00 UTC
+    const utcNow = Date.UTC(2026, 11, 9, 13, 0, 0);
+    assert.deepEqual(alignConsolidateTimes(['21:00'], 'Asia/Shanghai', utcNow), ['13:00']);
+
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-utc-mem-'));
+    try {
+      const owner = { channel: 'clawchat', account: 'agent', sender: 'alice' };
+      const route = { ...owner, kind: 'private', conversation: 'dm' };
+      const events = [{ seq: 0, type: 'user/message', data: { id: 'm1', source: { kind: 'user', connectInputId: 'in1' } } }];
+      const policy = {
+        maintenanceReason: () => null,
+        status: () => ({ settings: { timezone: 'Asia/Shanghai' }, dailyModelRequestLimit: 20, usage: { modelRequests: 0 } }),
+      };
+      // 2026-12-09 17:30 UTC == 2026-12-10 01:30 Asia/Shanghai
+      const lateNightUtc = Date.UTC(2026, 11, 9, 17, 30, 0);
+      const adapter = createMemoryAdapter(
+        { sessionPersistence: { inspect: async () => ({ events }) } },
+        { dataDir, instanceId: 'utc-test', owners: [owner], memory: { automatic: true, consolidateTimes: ['21:00'] } },
+        policy,
+        { now: () => lateNightUtc },
+      );
+      adapter.capture({ sessionId: 's1', inputId: 'in1', text: '深夜消息测试', route });
+      await adapter.refresh();
+      assert.deepEqual(adapter.hub.chatLogDays(), ['2026-12-10'], 'Chatlog dayKey must follow Asia/Shanghai, not UTC');
+      assert.equal(adapter.status().timezone, 'Asia/Shanghai');
+
+      // Legacy config missing dailyConsolidate defaults to true when automatic=true, while explicit false is respected
+      let seenMissing, seenExplicitFalse;
+      adapter.wrapModule({ id: 'memory', setup(api) { seenMissing = api.config().memory; } })
+        .setup({ config: () => ({ memory: { enabled: true, consolidateTimes: ['21:00'] } }), every() {} });
+      assert.equal(seenMissing.dailyConsolidate, true);
+      assert.deepEqual(seenMissing.consolidateTimes, ['13:00']);
+
+      adapter.wrapModule({ id: 'memory', setup(api) { seenExplicitFalse = api.config().memory; } })
+        .setup({ config: () => ({ memory: { enabled: true, dailyConsolidate: false, consolidateTimes: ['21:00'] } }), every() {} });
+      assert.equal(seenExplicitFalse.dailyConsolidate, false);
+      await adapter.close();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  `;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    env: { ...process.env, TZ: 'UTC' },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+});

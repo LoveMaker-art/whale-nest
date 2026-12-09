@@ -72,3 +72,18 @@ test('QQ restart acknowledgement loss is reconciled without repeating configure 
  assert.equal((await reloadQQConnection(f.configPath,f.id,{core:f.core,activate:f.activate,wait:async()=>{}})).state,'ready');
  assert.equal(f.changes(),0);assert.equal(f.restarts(),1);
 });
+
+test('selection-changed or pre-submission activation failure settles queued transition to failed so companion_qq is recoverable',async t=>{
+  const f1=await fixture(t);
+  const res1=await reloadQQConnection(f1.configPath,f1.id,{core:f1.core,wait:async()=>{},
+    activate:async()=>{f1.installed.version='2.0.0-other';return {state:'pending',reason:'wait'};}});
+  assert.equal(res1.state,'unavailable');
+  assert.equal(readState(f1.file).transition.reloadState,'selection-changed');
+  assert.equal(readState(f1.file).transition.state,'failed');
+
+  const f2=await fixture(t);
+  await reloadQQConnection(f2.configPath,f2.id,{core:f2.core,wait:async()=>{},
+    activate:async()=>{throw new Error('preflight boom before restart');}});
+  assert.equal(readState(f2.file).transition.state,'failed');
+  assert.equal(readState(f2.file).transition.reloadState,'activation-failed');
+});

@@ -40,8 +40,16 @@ export function startupStatus(options,{alive=live}={}){
   const qqAllowed=appsAllowed&&callSettled&&songSettled;
   const qqStatus=options.qq?.gateway?.loginQrFile
     ?readState(join(options.qq.gateway.loginQrFile,'../../managed-status.json'),null):null;
-  const qqSettled=!options.qq?.gateway?.loginQrFile||qqStatus?.ready===true&&qqStatus.platformInstanceId===binding.platformInstanceId
-      &&same(qqStatus.identity,binding.identity)&&Date.now()-qqStatus.at>=0&&Date.now()-qqStatus.at<20000
+  const qqOptional=options.qq?.enabled!==true&&qqStatus?.loggedIn!==true;
+  const qqAge=Number.isFinite(qqStatus?.at)?Date.now()-qqStatus.at:Infinity;
+  const qqHeartbeatFresh=qqStatus?.ready===true&&qqStatus.platformInstanceId===binding.platformInstanceId
+    &&same(qqStatus.identity,binding.identity)&&qqAge>=0&&qqAge<20000;
+  const qqHeartbeatAbandoned=qqOptional&&qqStatus!=null&&qqAge>=120000&&(
+    qqStatus.ready===true&&qqStatus.platformInstanceId===binding.platformInstanceId&&same(qqStatus.identity,binding.identity)
+    ||qqStatus.ready===false&&(!qqStatus.platformInstanceId||qqStatus.platformInstanceId===binding.platformInstanceId)
+  );
+  const qqStoppedOptional=qqOptional&&qqStatus?.reason==='stopped'&&(!qqStatus.coreEpoch||qqStatus.coreEpoch===epoch);
+  const qqSettled=!options.qq?.gateway?.loginQrFile||qqHeartbeatFresh||qqHeartbeatAbandoned||qqStoppedOptional
     ||qqStatus?.reason==='resource-stop'||qqStatus?.reason==='startup-deferred'&&qqStatus.coreEpoch===epoch;
   return {coordinated:true,identity:binding.identity,platformInstanceId:binding.platformInstanceId,coreEpoch:epoch,baseReady,avatarReady,avatarSettled,appsAllowed,
     callSettled,songSettled,qqAllowed,backgroundAllowed:qqAllowed&&qqSettled};

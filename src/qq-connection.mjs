@@ -18,6 +18,12 @@ import {qqManagementFile} from './qq-transition.mjs';
 import {qqManagementMessage} from './qq-management-message.mjs';
 
 const validQQ = value => /^\d{5,12}$/.test(String(value ?? ''));
+const validOneBotId = value => /^[1-9]\d*$/.test(String(value ?? '').trim());
+const cleanNickname = value => String(value ?? '').trim().slice(0, 100);
+const RELOAD_AFTER_TURN_HINT = '必须立即结束本轮回复告知主人变更已排队，严禁在同回合 sleep、等待或轮询 status；只有本轮回复结束后才会触发 afterTurn 重载并在完成后自动通知。';
+const QUEUED_TERMINAL_RELOAD_STATES = new Set(['selection-changed', 'preflight-failed', 'activation-failed', 'spawn-failed', 'request-failed', 'rejected']);
+const QUEUED_UNREQUESTED_TTL_MS = 120_000;
+const QUEUED_STUCK_TTL_MS = 300_000;
 const secret = (config, name) => config[name + 'File']
   ? readFileSync(resolve(config[name + 'File']), 'utf8').trim() : config[name] ?? '';
 const fingerprint = options => hash(options.owners.map(senderKey).sort());
@@ -36,7 +42,7 @@ export function createQQConnection(options, {
   mediaSender, requestReload, makeOneBot = createOneBotClient,
 } = {}) {
   const file = qqManagementFile(options), ownerRoute = options.clawchat?.route;
-  let client, proofClient, timer, closed = false, pollQueued = false, tail = Promise.resolve();
+  let client, proofClient, proofRetryTimer, timer, closed = false, pollQueued = false, tail = Promise.resolve();
   let connectionWatch,connectionSince;
   const initial = {schema: 1, instanceId: options.instanceId};
   const read = () => {
@@ -77,23 +83,53 @@ export function createQQConnection(options, {
     const verified=options.qq?.enabled===true&&cfg?.enabled===true&&checked?.verified===true;
     const historicalOnline=Boolean(linked&&!verified&&state.login?.state==='online');
     const loginPhase=liveLogin?.state??(historicalOnline?'unverified':state.login?.state);
+    const liveNickname=cleanNickname(liveLogin?.name??liveLogin?.botNickname);
+    const loginBotQQ=liveLogin?.botQQ??state.login?.botQQ;
+    const loginNickname=liveNickname||(state.login?.botQQ===loginBotQQ?cleanNickname(state.login?.botNickname):'');
+    const bindingNickname=linked
+      ? (cleanNickname(checked?.botNickname)
+        || (liveLogin?.botQQ===linked.account?liveNickname:'')
+        || (state.login?.botQQ===linked.account?cleanNickname(state.login?.botNickname):'')
+        || (state.binding?.account===linked.account?cleanNickname(state.binding?.botNickname):'')
+        || (state.transition?.botQQ===linked.account?cleanNickname(state.transition?.botNickname):''))
+      : '';
     return {ok: true, configured: Boolean(options.qq?.gateway),
-      binding: linked ? {botQQ: linked.account, ownerQQ: linked.sender} : null,
+      binding: linked ? {botQQ: linked.account, ownerQQ: linked.sender, ...(bindingNickname?{botNickname:bindingNickname}:{})} : null,
       connection: options.qq?.enabled && cfg?.enabled ? checked?.wrongAccount ? 'wrong-account'
         : transport==='connected'&&!checked?.verified ? 'verifying' : transport : 'disabled',
       verified,
       ...(loginPhase ? {login: {id: state.login?.id, state: loginPhase, expiresAt: state.login?.expiresAt,
         ...(historicalOnline&&loginPhase!=='online'?{lastKnownState:'online'}:{}),
-        ...(liveLogin?.botQQ||state.login?.botQQ ? {botQQ: liveLogin?.botQQ??state.login.botQQ} : {}),
+        ...(loginBotQQ ? {botQQ: loginBotQQ} : {}),
+        ...(loginNickname ? {botNickname: loginNickname} : {}),
         ...(!historicalOnline&&state.login?.delivery ? {delivery: state.login.delivery} : {}),
         ...(state.login?.problem ? {problem:state.login.problem}:{}),...(state.login?.failureStage?{failureStage:state.login.failureStage}:{}),
         ...(state.login?.attentionDelivery?{attentionDelivery:state.login.attentionDelivery}:{})}} : {}),
       ...(state.challenge ? {association: {id: state.challenge.id, state: state.challenge.state,
-        botQQ: state.challenge.botQQ, ownerQQ: state.challenge.ownerQQ, expiresAt: state.challenge.expiresAt,
+        botQQ: state.challenge.botQQ, ...(state.challenge.botNickname?{botNickname:state.challenge.botNickname}:{}),
+        ownerQQ: state.challenge.ownerQQ, expiresAt: state.challenge.expiresAt,
         remainingSeconds:Math.max(0,Math.ceil(((state.challenge.expiresAt??now())-now())/1000)),
         ...(state.challenge.problem?{problem:state.challenge.problem}:{})}} : {}),
       ...(state.transition ? {change: {id: state.transition.id, action: state.transition.action, state: state.transition.state,
         reload: state.transition.reloadState ?? 'not-requested'}} : {})};
+  }
+  function reconcileStaleTransition(state = read()) {
+    const job = state.transition;
+    if (!job || job.state !== 'queued') return state;
+    const elapsed = Number.isFinite(job.queuedAt) ? now() - job.queuedAt : 0;
+    if (QUEUED_TERMINAL_RELOAD_STATES.has(job.reloadState)) {
+      job.state = 'failed';
+      save(state);
+    } else if (!job.reloadRequested && Number.isFinite(job.queuedAt) && elapsed >= QUEUED_UNREQUESTED_TTL_MS) {
+      job.state = 'failed';
+      job.reloadState ??= 'reload-expired';
+      save(state);
+    } else if (Number.isFinite(job.queuedAt) && elapsed >= QUEUED_STUCK_TTL_MS && !job.runtimeActivation?.ack) {
+      job.state = 'failed';
+      job.reloadState ??= 'reload-expired';
+      save(state);
+    }
+    return state;
   }
   function assertActor(actor) {
     assert.ok(ownerRoute && actor?.route?.channel === 'clawchat' && actor.route.kind === 'private'
@@ -118,11 +154,13 @@ export function createQQConnection(options, {
   }
   function noticeOnline(login) {
     if(binding()?.account!==login.botQQ)
-      return notice(login,'我的QQ已登录，账号是 '+login.botQQ+'。扫码登录已完成；首次使用还需关联主人的QQ号。');
+      return notice(login,'我的QQ已登录，账号是 '+login.botQQ+(login.botNickname?'（'+login.botNickname+'）':'')+'。扫码登录已完成；首次使用还需关联主人的QQ号。');
     if(!Number.isFinite(login.gatewayVerifiedAt))return;
     const current=view();
     if(current.verified&&current.connection==='connected')
       return notice(login,'QQ聊天已恢复。用原来关联的QQ私聊我即可。','chat-ready');
+    if(current.connection==='wrong-account')
+      return notice(login,'机器人QQ已登录，但QQ聊天通道核验到登录账号与绑定账号不一致，暂未启用聊天通道。请检查QQ网关登录账号。','channel-wrong-account');
     if(current.connection==='disabled')
       return notice(login,'原来的机器人QQ已重新登录，主人关联仍有效。需要恢复QQ聊天时可以让我继续连接。');
     return notice(login,'原来的机器人QQ已重新登录，主人关联仍有效。我会继续核实QQ聊天通道。');
@@ -165,9 +203,13 @@ export function createQQConnection(options, {
     const latest = read();
     if (latest.login?.id !== login.id) return view(latest);
     const phase=['waiting','offline','restarting','reconnecting'].includes(result.state)&&now()>=login.expiresAt?'timed-out':result.state;
+    if (latest.login.state === 'failed' && ['waiting', 'offline', 'restarting', 'reconnecting', 'timed-out', 'expired'].includes(phase)) {
+      return view(latest);
+    }
     if(latest.login.state!==phase)latest.login.notified=false;
     delete latest.login.gatewayErrorSince;delete latest.login.problem;
-    Object.assign(latest.login, {state: phase, ...(result.botQQ ? {botQQ: result.botQQ} : {})});
+    const nickname = cleanNickname(result.name);
+    Object.assign(latest.login, {state: phase, ...(result.botQQ ? {botQQ: result.botQQ} : {}), ...(nickname ? {botNickname: nickname} : {})});
     if (result.state === 'online' && login.expectedBotQQ && result.botQQ !== login.expectedBotQQ)
       latest.login.state = 'wrong-account';
     if (!['waiting','scanned','restarting','reconnecting'].includes(latest.login.state)) clearImage(latest.login);
@@ -203,26 +245,33 @@ export function createQQConnection(options, {
     const state = read(), id = 'whalenest-qq-login-' + hash(actor.operationId);
     if (state.login?.id === id) return view(state);
     if(!options.qq?.gateway)return {...view(state),ok:false,errorCode:'gateway-not-configured',detail:'当前实例还未开通QQ网关，ClawChat可以照常使用。'};
-    // A real owner login request prioritizes the managed desktop's preparation.
-    // It does not authorize a QQ account login or bypass verified chat identity.
-    if(startupStatus(options).coordinated&&startupStatus(options).baseReady&&options.qq.gateway.loginRequestFile){
-      writeState(resolve(options.qq.gateway.loginRequestFile),{id,requestedAt:now(),refresh:false});
-      if(!observed){
-        for(let attempt=0;attempt<60;attempt++){
-          observed=await gateway().status().catch(()=>null);
-          if(observed)break;
-          await delay(1000);
-        }
+    // A real owner login request prioritizes the managed desktop's preparation
+    // only when the gateway is not already reachable, avoiding a double write
+    // to login/request.json that races with gateway().qr().
+    let status = observed ?? await gateway().status().catch(() => null);
+    if(!status&&startupStatus(options).coordinated&&startupStatus(options).baseReady&&options.qq.gateway.loginRequestFile){
+      writeState(resolve(options.qq.gateway.loginRequestFile),{wakeOnly:true,requestedAt:now()});
+      for(let attempt=0;attempt<60;attempt++){
+        status=await gateway().status().catch(()=>null);
+        if(status)break;
+        await delay(1000);
       }
     }
-    const status = observed??await gateway().status().catch(()=>null);
     if(!status)return {...view(state),ok:false,errorCode:'gateway-unavailable',detail:'暂时无法核实QQ登录状态，请稍后重试。'};
     const linked=binding(), expected=String(args.botQQ??linked?.account??'');
     assert.ok(!expected||validQQ(expected),'机器人QQ号格式不正确');
     if (status.state === 'online') {
       const phase=expected&&status.botQQ!==expected?'wrong-account':'online';
-      if(state.login?.state===phase&&state.login.botQQ===status.botQQ)return view(state,{...status,state:phase});
-      state.login = {id,state:phase,botQQ:status.botQQ,expiresAt:now(),actor:actor.route};
+      const nickname=cleanNickname(status.name);
+      if(state.login?.state===phase&&state.login.botQQ===status.botQQ){
+        if(nickname&&state.login.botNickname!==nickname){state.login.botNickname=nickname;save(state);}
+        return view(state,{...status,state:phase});
+      }
+      const currentView=view(state,{...status,state:phase});
+      const alreadyChatReady=phase==='online'&&currentView.verified&&currentView.connection==='connected';
+      state.login = {id,state:phase,botQQ:status.botQQ,...(nickname?{botNickname:nickname}:{}),
+        expiresAt:now(),actor:actor.route,
+        ...(phase==='online'?{gatewayVerifiedAt:now(),notified:true,notifiedStates:alreadyChatReady?['online','chat-ready']:['online']}:{})};
       save(state);
       return view(state,{...status,state:state.login.state});
     }
@@ -269,8 +318,16 @@ export function createQQConnection(options, {
     latest.login.state = result.state;
     if(result.state==='online') {
       latest.login.botQQ=result.botQQ;
+      const nickname=cleanNickname(result.name);
+      if(nickname)latest.login.botNickname=nickname;
       if(latest.login.expectedBotQQ&&result.botQQ!==latest.login.expectedBotQQ)latest.login.state='wrong-account';
-      else latest.login.gatewayVerifiedAt=now();
+      else {
+        latest.login.gatewayVerifiedAt=now();
+        const currentView=view(latest,{...result,state:'online'});
+        const alreadyChatReady=currentView.verified&&currentView.connection==='connected';
+        latest.login.notified=true;
+        latest.login.notifiedStates=[...new Set([...(latest.login.notifiedStates??[]),'online',...(alreadyChatReady?['chat-ready']:[])])];
+      }
     }
     if (result.url || result.image) {
       const directory = join(options.dataDir, 'media/outgoing/qq-login');
@@ -295,18 +352,23 @@ export function createQQConnection(options, {
     save(latest);
     return view(latest);
   }
-  function stopProof() { proofClient?.stop(); proofClient = undefined; }
+  function stopProof() {
+    if (proofRetryTimer) { clearTimeout(proofRetryTimer); proofRetryTimer = undefined; }
+    proofClient?.stop(); proofClient = undefined;
+  }
   async function bindingNotice(field,record,phase,text) {
     if(!queueNotification||record.notifiedStates?.includes(phase))return;
-    const commands=field==='challenge'&&phase==='verified'?['确认关联 '+record.ownerQQ]:[];
-    const facts=commands.length?'QQ身份验证通过。还剩 '+Math.max(0,Math.ceil((record.expiresAt-now())/1000))+' 秒，请主人回当前对话发送程序附带的确认口令。':text;
+    const isVerified=field==='challenge'&&phase==='verified';
+    const facts=isVerified
+      ? 'QQ身份验证通过。还剩 '+Math.max(0,Math.ceil((record.expiresAt-now())/1000))+' 秒，请主人在当前对话直接回复确认绑定 QQ '+record.ownerQQ+'。'
+      : text;
     await queueNotification({id:'whalenest-qq-binding-'+hash([record.id,phase]),route:ownerRoute,text,
-      ...(commands.length?{noticeDeadline:record.expiresAt}:{}),replyNotice:{kind:'qq-binding:'+phase,fallback:text,facts,commands}});
+      ...(isVerified?{noticeDeadline:record.expiresAt}:{}),replyNotice:{kind:'qq-binding:'+phase,fallback:text,facts}});
     const latest=read();if(latest[field]?.id!==record.id)return;
     latest[field].notifiedStates=[...new Set([...(latest[field].notifiedStates??[]),phase])];save(latest);
   }
   async function pollBinding() {
-    let state=read(),proof=state.challenge;
+    let state=reconcileStaleTransition(read()),proof=state.challenge;
     if(proof&&['waiting','verified'].includes(proof.state)&&now()>=proof.expiresAt) {
       proof.state='expired';delete proof.codeHash;save(state);stopProof();
     }
@@ -330,7 +392,7 @@ export function createQQConnection(options, {
     }
     const elapsed=now()-connectionSince;
     if(native?.qqConnectionState?.()?.wrongAccount) {
-      await bindingNotice('transition',job,'wrong-account','QQ当前登录号与绑定账号不一致，聊天通道未启用。请核对大肥鱼的QQ登录账号。');
+      await bindingNotice('transition',job,'wrong-account','QQ当前登录号与绑定账号不一致，聊天通道未启用。请核对当前登录的机器人QQ账号。');
     } else if(elapsed>=60000) {
       await bindingNotice('transition',job,'connection-timeout','QQ关联已保存，但连接暂未核实成功。我会继续检查；你也可以查询QQ状态，ClawChat仍可使用。');
     } else if(elapsed>=15000) {
@@ -350,11 +412,12 @@ export function createQQConnection(options, {
     void exclusive(pollBinding).catch(()=>{});return true;
   }
   async function beginLink(actor, args) {
-    if(!validQQ(args.ownerQQ))throw bindingError('invalid-owner','请提供有效的个人QQ号，也就是你用来和大肥鱼聊天的账号。');
-    let online;try{online=await gateway().status();}catch{throw bindingError('gateway-unavailable','暂时无法核实大肥鱼QQ的登录状态，请稍后查询；本次绑定尚未开始。');}
+    if(!validQQ(args.ownerQQ))throw bindingError('invalid-owner','请提供有效的个人QQ号，也就是你用来和机器人QQ聊天的账号。');
+    let online;try{online=await gateway().status();}catch{throw bindingError('gateway-unavailable','暂时无法核实机器人QQ的登录状态，请稍后查询；本次绑定尚未开始。');}
     const botQQ=String(args.botQQ??online.botQQ??'');
-    if(!validQQ(botQQ)||botQQ===String(args.ownerQQ))throw bindingError('invalid-accounts','你的个人QQ需要与大肥鱼登录的QQ号不同，请核对两个账号。');
-    if(online.state!=='online'||online.botQQ!==botQQ)throw bindingError('not-online','大肥鱼的QQ尚未核实在线，请先完成QQ登录。');
+    if(!validQQ(botQQ)||botQQ===String(args.ownerQQ))throw bindingError('invalid-accounts','你的个人QQ需要与机器人登录的QQ号不同，请核对两个账号。');
+    if(online.state!=='online'||online.botQQ!==botQQ)throw bindingError('not-online','机器人QQ尚未核实在线，请先完成QQ登录。');
+    let botNickname=cleanNickname(online.name);
     const prior=read().challenge;
     if(prior?.id==='whalenest-qq-link-'+hash(actor.operationId))return {...view(),verificationReused:true};
     if(binding()?.account===botQQ&&binding()?.sender===String(args.ownerQQ))return view();
@@ -367,25 +430,74 @@ export function createQQConnection(options, {
     }
     stopProof();
     const state=read();
+    if(botNickname&&state.login?.botQQ===botQQ)state.login.botNickname=botNickname;
     state.challenge={id:'whalenest-qq-link-'+hash(actor.operationId),state:'preparing',
-      actor:actor.route,botQQ,ownerQQ:String(args.ownerQQ),notifiedStates:[]};
+      actor:actor.route,botQQ,...(botNickname?{botNickname}:{}),ownerQQ:String(args.ownerQQ),notifiedStates:[]};
     save(state);
     try {
     const native = getNative?.();
     if (native?.onebot?.state === 'connected' && native.getConfig().botQQ === online.botQQ) {
       const info = await native.onebot.call('get_login_info', {}, {timeoutMs: 8000, retries: 0});
-      assert.equal(String(info.user_id), online.botQQ, 'OneBot登录号不一致');
+      const uid = String(info?.user_id ?? '').trim();
+      assert.ok(validOneBotId(uid) && uid === online.botQQ, 'OneBot登录号不一致');
+      botNickname = cleanNickname(info?.nickname) || botNickname;
     } else {
       await new Promise((resolveReady, reject) => {
+        let proofReady = false, proofVerified = false;
         const timeout = setTimeout(() => { stopProof(); reject(new Error('OneBot主人验证连接超时')); }, 10000);
-        proofClient = makeOneBot({endpoint: onebot, onEvent: handleEvent,
+        const failInitial = message => { clearTimeout(timeout); stopProof(); reject(new Error(message)); };
+        const verifyProof = (activeClient, allowRetry) => {
+          if (closed || activeClient !== proofClient) return;
+          void activeClient.call('get_login_info', {}, {timeoutMs: 8000, retries: 0}).then(info => {
+            if (activeClient !== proofClient) return;
+            const uid = String(info?.user_id ?? '').trim();
+            if (!validOneBotId(uid)) {
+              if (!proofReady) { failInitial('OneBot机器人身份未通过核验'); return; }
+              if (allowRetry) {
+                if (proofRetryTimer) clearTimeout(proofRetryTimer);
+                proofRetryTimer = setTimeout(() => { proofRetryTimer = undefined; verifyProof(activeClient, false); }, 1000);
+                proofRetryTimer.unref?.();
+              }
+              return;
+            }
+            if (uid !== online.botQQ) {
+              if (!proofReady) { failInitial('OneBot登录号不一致'); return; }
+              proofVerified = false;
+              stopProof();
+              const current = read();
+              if (current.challenge?.state === 'waiting') {
+                current.challenge.state = 'interrupted';
+                current.challenge.problem = 'QQ验证通道检测到登录账号已变化，请核对后重新发起绑定。';
+                delete current.challenge.codeHash;
+                save(current);
+              }
+              return;
+            }
+            proofVerified = true;
+            const nick = cleanNickname(info?.nickname);
+            if (nick) botNickname = nick;
+            if (!proofReady) {
+              proofReady = true;
+              clearTimeout(timeout);
+              resolveReady();
+            }
+          }).catch(() => {
+            if (activeClient !== proofClient) return;
+            if (!proofReady) { failInitial('OneBot机器人身份未通过核验'); return; }
+            // Keep proofClient alive across transient reconnect errors while waiting.
+            if (allowRetry) {
+              if (proofRetryTimer) clearTimeout(proofRetryTimer);
+              proofRetryTimer = setTimeout(() => { proofRetryTimer = undefined; verifyProof(activeClient, false); }, 1000);
+              proofRetryTimer.unref?.();
+            }
+          });
+        };
+        proofClient = makeOneBot({endpoint: onebot,
+          onEvent(event) { if (proofVerified) handleEvent(event); },
           log: {info() {}, warn() {}, debug() {}}, retryDelays: [],
           onState(value) {
-            if (value !== 'connected') return;
-            void proofClient.call('get_login_info', {}, {timeoutMs: 8000, retries: 0}).then(info => {
-              assert.equal(String(info.user_id), online.botQQ, 'OneBot登录号不一致');
-              clearTimeout(timeout); resolveReady();
-            }).catch(() => { clearTimeout(timeout); stopProof(); reject(new Error('OneBot机器人身份未通过核验')); });
+            if (value !== 'connected') { if (proofReady) proofVerified = false; return; }
+            verifyProof(proofClient, true);
           }});
         proofClient.start();
       });
@@ -395,34 +507,44 @@ export function createQQConnection(options, {
       throw bindingError('preparation-failed',latest.challenge.problem);
     }
     const code='鲸栖关联 '+randomBytes(16).toString('hex'),latest=read();
+    if(botNickname) {
+      latest.challenge.botNickname=botNickname;
+      if(latest.login?.botQQ===botQQ)latest.login.botNickname=botNickname;
+    }
     Object.assign(latest.challenge,{state:'waiting',expiresAt:now()+5*60_000,codeHash:hash(code)});save(latest);
     return {...view(),verificationText:code,verificationReplaced:!!prior};
   }
   function stage(actor, action, values = {}) {
     assert.ok(configPath, '当前宿主尚未提供QQ配置重载入口');
-    const state = read(), id = 'whalenest-qq-change-' + hash(actor.operationId);
-    if (state.transition?.id === id) return view(state);
+    const state = reconcileStaleTransition(read()), id = 'whalenest-qq-change-' + hash(actor.operationId);
+    if (state.transition?.id === id) {
+      return {...view(state), ...(state.transition.state === 'queued' ? {reloadAfterTurn: true, nextStep: RELOAD_AFTER_TURN_HINT} : {})};
+    }
     assert.ok(!state.transition || ['confirmed', 'failed'].includes(state.transition.state), '已有QQ账号变更待完成，请先查询状态');
     const cfg = getNative().getConfig();
-    state.transition = {id, state: 'queued', action, instanceId: options.instanceId, actor: actor.route,
+    state.transition = {id, state: 'queued', queuedAt: now(), action, instanceId: options.instanceId, actor: actor.route,
       afterSession: actor.sessionId, configPath: resolve(configPath), beforeFingerprint: fingerprint(options),
       previousOwnerId: cfg.ownerQQ, ...values};
     save(state); stopProof();
-    return view(state);
+    return {...view(state), reloadAfterTurn: true, nextStep: RELOAD_AFTER_TURN_HINT};
   }
   async function perform(args, actor) {
     assertActor(actor);
     const action = args.action ?? 'status';
     if (action === 'status') {
       await pollBinding();
-      const state=read(), saved=view(state);
+      const state=reconcileStaleTransition(read()), saved=view(state);
       if(saved.login?.lastKnownState!=='online'||!saved.configured)return saved;
       const live=await gateway().status().catch(()=>null);
+      if(live?.state==='online'){
+        const nick=cleanNickname(live.name);
+        if(nick&&state.login?.botQQ===live.botQQ&&state.login.botNickname!==nick){state.login.botNickname=nick;save(state);}
+      }
       if(live?.state==='online'&&saved.connection!=='disabled'&&live.botQQ!==saved.binding.botQQ)live.state='wrong-account';
       return live?view(state,live):saved;
     }
     if (action === 'poll') {await pollBinding();return poll();}
-    const pending=read().transition;
+    const pending=reconcileStaleTransition(read()).transition;
     if (pending?.id === 'whalenest-qq-change-' + hash(actor.operationId)) return view();
     if(pending&&['queued','applying','data-applied'].includes(pending.state)&&['begin_link','confirm_link'].includes(action))
       return view();
@@ -438,6 +560,9 @@ export function createQQConnection(options, {
       assert.ok(!getNative?.()?.getConfig?.().enabled, '更换机器人号前请先确认断开QQ，待原宿主重载完成');
       if (args.confirm !== true)
         return {...view(), needsConfirmation: true, confirmAction: 'switch_bot', detail: '更换机器人QQ会退出当前QQ并重新扫码，请在主人明确同意后再传 confirm=true。'};
+      // Validate gateway capability before mutating existing login/challenge state.
+      const gw = gateway();
+      assert.equal(gw.type, 'llbot', '此QQ网关尚未提供已核实的QQ退出接口，不能用刷新二维码代替换号');
       const state = read();
       const switchId='whalenest-qq-switch-'+hash(actor.operationId);
       if (state.switch?.id===switchId) return {...view(),switchState:state.switch.state};
@@ -446,7 +571,7 @@ export function createQQConnection(options, {
       state.switch={id:switchId,state:'submitting'};
       save(state); stopProof();
       try {
-        await gateway().logout();
+        await gw.logout();
         const result=await login({...actor, operationId: actor.operationId + ':new-login'}, {...args, action: 'start_login'});
         const latest=read();latest.switch.state='completed';save(latest);return result;
       } catch(error) {const latest=read();latest.switch.state='uncertain';save(latest);throw error;}
@@ -463,13 +588,14 @@ export function createQQConnection(options, {
         throw bindingError('expired','本次绑定验证已过期，旧验证文字已失效。请重新绑定QQ，获取新的验证文字。');
       }
       if(proof.state==='consumed')return view();
-      if(proof.state!=='verified')throw bindingError('waiting','尚未收到有效的QQ验证。请先用指定个人QQ私聊大肥鱼，原样发送验证文字，再回这里确认。');
+      if(proof.state!=='verified')throw bindingError('waiting','尚未收到有效的QQ验证。请先用指定个人QQ私聊机器人QQ，原样发送验证文字，再回这里确认。');
       assert.equal(senderKey(proof.actor), senderKey(actor.route), '关联发起主人不一致');
       if (args.confirm !== true)
         throw bindingError('confirmation-required','请在主人自然确认同意关联 QQ '+proof.ownerQQ+' 后，再传 confirm=true 完成关联。');
       const online = await gateway().status();
-      if(!(online.state==='online'&&online.botQQ===proof.botQQ))throw bindingError('account-changed','大肥鱼QQ的在线状态或账号已改变，本次关联未应用。请核对QQ登录后重新发起绑定。');
-      const result = stage(actor, 'link', {botQQ: proof.botQQ, ownerQQ: proof.ownerQQ, onebot: onebot()});
+      if(!(online.state==='online'&&online.botQQ===proof.botQQ))throw bindingError('account-changed','机器人QQ的在线状态或账号已改变，本次关联未应用。请核对QQ登录后重新发起绑定。');
+      const botNickname=cleanNickname(online.name)||cleanNickname(proof.botNickname)||cleanNickname(state.login?.botNickname);
+      const result = stage(actor, 'link', {botQQ: proof.botQQ, ownerQQ: proof.ownerQQ, ...(botNickname?{botNickname}:{}), onebot: onebot()});
       const latest = read(); latest.challenge.state = 'consumed'; save(latest); return result;
     }
     assert.ok(['connect', 'disconnect', 'unlink'].includes(action), '未知QQ管理操作');
@@ -538,7 +664,9 @@ export function createQQConnection(options, {
     const proof = result.association;
     const waitingForConfirmation = (['status', 'poll', 'begin_link'].includes(action)||result.nextAction==='continue-owner-verification')
       && proof?.state === 'verified' && proof.remainingSeconds > 0;
+    const queuedReload = result.change?.state === 'queued' && ['confirm_link', 'connect', 'disconnect', 'unlink'].includes(action);
     return {...result, action,
+      ...(queuedReload ? {reloadAfterTurn: true, nextStep: RELOAD_AFTER_TURN_HINT} : {}),
       ...(waitingForConfirmation ? {needsConfirmation: true, confirmAction: 'confirm_link'} : {})};
   });
   return {status: view, handleEvent, afterTurn,
@@ -554,8 +682,8 @@ export function createQQConnection(options, {
     tool(route, sessionId) {
       assert.equal(routeKey(route), routeKey(ownerRoute)); assert.equal(senderKey(route), senderKey(ownerRoute));
       return defineTool({name: 'companion_qq',
-        description: 'ClawChat主人管理同一伙伴的QQ。首次连接和恢复连接都用 connect，只问进度用 status。扫码与主人关联分别核验；nextAction=provide-owner-qq 时需要主人个人QQ号，wait-for-channel 时继续核验聊天通道。主人需要换码时用 refresh_login。其他操作有 start_login、poll、cancel_login、begin_link、confirm_link、disconnect、unlink、switch_bot。仅按实时状态及送达回执说明进度；lastKnownState 是历史记录。跨端随机验证文字需由主人用个人QQ原样发给机器人QQ；其余确认步骤（confirm_link/connect/disconnect/unlink/switch_bot）只要主人在ClawChat自然表达同意后传 confirm=true 即可，不要强求主人背固定中文口令。更换机器人前先断开QQ，再按网关实际退出能力重新扫码。平台预置网关，不向用户索取网关密码。',
-        properties: {action: str('QQ管理操作，默认status'), botQQ: str('大肥鱼QQ号；绑定时省略则读取实际在线账号'), ownerQQ: str('主人个人QQ号'), confirm: bool('仅在主人明确确认后为true'),restart:bool('仅主人明确要求重新生成有效绑定验证时为true')},
+        description: 'ClawChat主人管理同一伙伴的QQ。首次连接和恢复连接都用 connect，只问进度用 status。扫码与主人关联分别核验；nextAction=provide-owner-qq 时需要主人个人QQ号，wait-for-channel 时继续核验聊天通道。主人需要换码时用 refresh_login。其他操作有 start_login、poll、cancel_login、begin_link、confirm_link、disconnect、unlink、switch_bot。仅按实时状态及送达回执说明进度；lastKnownState 是历史记录。跨端随机验证文字需由主人用个人QQ原样发给机器人QQ；其余确认步骤（confirm_link/connect/disconnect/unlink/switch_bot）只要主人在ClawChat自然表达同意后传 confirm=true 即可，不要强求主人背固定中文口令。当 confirm_link/connect/disconnect/unlink 返回 reloadAfterTurn=true 时，必须立即结束本轮回复告知主人正在切换，严禁同回合 sleep、等待或轮询 status，只有本轮回复结束后才会触发 afterTurn 重载。更换机器人前先断开QQ，再按网关实际退出能力重新扫码。平台预置网关，不向用户索取网关密码。',
+        properties: {action: str('QQ管理操作，默认status'), botQQ: str('机器人QQ号；绑定时省略则读取实际在线账号'), ownerQQ: str('主人个人QQ号'), confirm: bool('仅在主人明确确认后为true'),restart:bool('仅主人明确要求重新生成有效绑定验证时为true')},
         render: (_args, value) => [{type: 'text', text: JSON.stringify(value)}],
         execute(args, exec) {
           requireManualOwnerTurn(exec); assert.equal(nativeTurnSource(exec.agent.session)?.kind, 'user', 'QQ关联只在ClawChat主人手动会话操作');
@@ -568,8 +696,9 @@ export function createQQConnection(options, {
           return execute(args,{route,sessionId,text,operationId:nativeOperationId(exec)}).catch(error=>{
             const value=view(), proof=value.association;
             const canConfirm=error.qqCode==='confirmation-required'&&proof?.state==='verified'&&proof.remainingSeconds>0;
+            const detail=error?.message?String(error.message).slice(0,300):undefined;
             return {...value,ok:false,action:args.action??'status',errorCode:error.qqCode??'operation-failed',
-              ...(error.qqCode?{detail:error.message}:{}),
+              ...(detail?{detail}:{}),
               ...(canConfirm?{needsConfirmation:true,confirmAction:'confirm_link'}:{})};
           });
         }});

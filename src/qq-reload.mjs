@@ -20,9 +20,16 @@ export async function reloadQQConnection(configPath, jobId, {fetchImpl = fetch,c
     const state = readState(file, null), job = state?.transition;
     if (job?.id === jobId && (!queuedOnly||job.state==='queued')) { Object.assign(job, fields); writeState(file, state); }
   };
+  const settle = (fields, failQueued = false) => {
+    const state = readState(file, null), currentJob = state?.transition;
+    if (currentJob?.id !== jobId) return;
+    Object.assign(currentJob, fields);
+    if (failQueued && currentJob.state === 'queued') currentJob.state = 'failed';
+    writeState(file, state);
+  };
   const job = readState(file, null)?.transition;
   if (job?.id !== jobId || !['queued','data-applied','confirmed'].includes(job.state) ||
-      ['rejected','preflight-failed','applied'].includes(job.reloadState) && !job.runtimeActivation) return;
+      ['rejected','preflight-failed','selection-changed','activation-failed','applied'].includes(job.reloadState) && !job.runtimeActivation) return;
   try {
     assert.equal(resolve(job.configPath), resolve(configPath));
     assert.equal(job.instanceId, options.instanceId);
@@ -57,7 +64,7 @@ export async function reloadQQConnection(configPath, jobId, {fetchImpl = fetch,c
     for(let attempt=0;attempt<60;attempt++){
       const selected=host.installed();
       if(selected?.version!==before.version||selected.integrity!==before.integrity){
-        update({reloadState:'selection-changed'});return {state:'unavailable',reason:'activation-target-changed'};
+        settle({reloadState:'selection-changed'},true);return {state:'unavailable',reason:'activation-target-changed'};
       }
       if(Number.isSafeInteger(before.activationGeneration)){
         const generation=before.activationGeneration+(current.reloadMethod==='supervisor'?0:1);
@@ -66,7 +73,7 @@ export async function reloadQQConnection(configPath, jobId, {fetchImpl = fetch,c
           if(attempt<59)await wait(1000);continue;
         }
         if(selected.activationGeneration!==generation){
-          update({reloadState:'selection-changed'});return {state:'unavailable',reason:'activation-target-changed'};
+          settle({reloadState:'selection-changed'},true);return {state:'unavailable',reason:'activation-target-changed'};
         }
       }
       const expected=runtimeActivationTarget(selected,{key:before.identity});
@@ -76,12 +83,21 @@ export async function reloadQQConnection(configPath, jobId, {fetchImpl = fetch,c
       if(activation.state!=='pending')break;
       if(attempt<59)await wait(1000);
     }
-    update({reloadState:activation.state==='ready'?'applied':'activation-uncertain',
-      ...(activation.state==='ready'?{}:{activationReason:activation.reason})});
+    if(activation.state==='ready'){
+      update({reloadState:'applied'});
+    }else if(activation.state==='unavailable'){
+      const currentAfter=readState(file,null)?.transition;
+      const submitted=Boolean(currentAfter?.runtimeActivation?.submittedAt||currentAfter?.runtimeActivation?.ack);
+      settle({reloadState:submitted?'activation-uncertain':'activation-failed',activationReason:activation.reason},!submitted);
+    }else{
+      update({reloadState:'activation-uncertain',activationReason:activation.reason});
+    }
     return activation;
   } catch {
     const current = readState(file, null)?.transition;
-    update(current?.reloadState ? {reloadState:'uncertain'} : {state:'failed',reloadState:'preflight-failed'},true);
+    const submitted = Boolean(current?.runtimeActivation?.submittedAt || current?.runtimeActivation?.ack);
+    if (submitted || current?.reloadState === 'uncertain') update({reloadState:'uncertain'},true);
+    else update({state:'failed',reloadState:current?.reloadState?'activation-failed':'preflight-failed'},true);
   }
 }
 
@@ -95,7 +111,7 @@ export async function resumeQQReload(configPath,jobId,{wait=delay,reload=reloadQ
     for(let round=0;round<rounds;round++){
       const result=await reload(configPath,jobId),job=readState(qqManagementFile(options),null)?.transition;
       if(job?.id!==jobId||!['queued','data-applied','confirmed'].includes(job.state)||
-          ['rejected','preflight-failed','selection-changed'].includes(job.reloadState)||
+          ['rejected','preflight-failed','selection-changed','activation-failed'].includes(job.reloadState)||
           result?.state==='unavailable'||job.reloadState==='applied')return result;
       if(round<rounds-1)await wait(60000);
     }

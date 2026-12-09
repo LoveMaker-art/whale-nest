@@ -2,14 +2,16 @@
 export function qqManagementMessage(value) {
   if(value.message)return value.message;
   const proof=value.association;
-  if(value.change&&['queued','applying','data-applied'].includes(value.change.state))
-    return '确认已收到，正在启用QQ聊天。完成后我会自动告诉你。';
+  if(value.change&&['queued','applying','data-applied'].includes(value.change.state)) {
+    const action = {disconnect:'断开QQ聊天',unlink:'解除QQ关联'}[value.change.action] ?? '启用QQ聊天';
+    return `确认已收到，正在${action}。完成后我会自动告诉你。`;
+  }
   if(proof?.state==='preparing')return '正在准备QQ身份验证，准备好后会给你验证文字。';
   if(proof?.state==='waiting')return `尚未收到有效的QQ验证。请用你的QQ ${proof.ownerQQ} 私聊我的QQ ${proof.botQQ}，发送上一条验证文字，再回这里告诉我确认绑定。${proof.remainingSeconds}秒内完成这两步。`;
   if(proof?.state==='verified')return `QQ身份验证通过！在剩余${proof.remainingSeconds}秒内直接回复我确认绑定 QQ ${proof.ownerQQ} 就行。`;
   if(value.binding&&value.verified&&value.connection==='connected')
-    return `QQ已连接。我的QQ：${value.binding.botQQ}；你的QQ：${value.binding.ownerQQ}。现在可以去QQ私聊我了。`;
-  if(value.nextAction==='provide-owner-qq')return '机器人 QQ 已登录。告诉我你用来私聊我的个人 QQ 号，我会带你完成主人关联。';
+    return `QQ已连接。我的QQ：${value.binding.botQQ}${value.binding.botNickname ? `（${value.binding.botNickname}）` : ''}；你的QQ：${value.binding.ownerQQ}。现在可以去QQ私聊我了。`;
+  if(value.nextAction==='provide-owner-qq')return `${value.login?.botNickname ? `机器人QQ「${value.login.botNickname}」` : '机器人 QQ '}已登录。告诉我你用来私聊我的个人 QQ 号，我会带你完成主人关联。`;
   if(value.nextAction==='wait-for-channel')return '原机器人 QQ 已登录。我正在核实聊天通道是否恢复。';
   if(value.binding&&value.login?.state==='offline')return '原QQ关联还在，需要原机器人QQ扫码重新登录。';
   if(value.binding&&value.login?.state==='reconnecting')return '原QQ关联还在，网关正在恢复QQ聊天通道。';
@@ -23,7 +25,7 @@ export function qqManagementMessage(value) {
   if(value.login?.state==='expired')return 'QQ登录二维码已过期。需要继续时让我刷新一下二维码就行。';
   if(value.login?.state==='waiting'&&value.login?.delivery?.state==='confirmed')return 'QQ正在等待扫码登录，手机确认后会自动核验并通知你。';
   if(value.binding)return 'QQ账号已关联，聊天通道尚未核实可用。正在检查连接结果。';
-  if(value.login?.state==='online')return '大肥鱼的QQ已登录。下一步请告诉我你用来聊天的个人QQ号，完成主人关联。';
+  if(value.login?.state==='online')return `${value.login.botNickname ? `机器人QQ「${value.login.botNickname}」` : '机器人QQ'}已登录。下一步请告诉我你用来聊天的个人QQ号，完成主人关联。`;
   return value.configured?'QQ尚未连接，可以在这里发起QQ登录。':'QQ接入尚未配置，请先完成实例的QQ接入配置。';
 }
 

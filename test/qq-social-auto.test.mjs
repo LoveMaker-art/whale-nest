@@ -102,3 +102,39 @@ test('original space comments and likes use zero transport retries while reads r
  assert.equal(calls[0][2].retries,0);assert.equal(calls[1][2].retries,0);assert.equal(calls[2][2],settings);assert.equal(settings.retries,undefined);
  await core.hub.runSystemTurn('qzone-social','QQ','写评论',{timeoutMs:30});assert.equal(drafts[0][3].noTools,true);assert.equal(drafts[0][3].timeoutMs,30);
 });
+
+test('qq_social preflight checks per-task quota before like_qzone, settles held across natural day, and supports explicit owner reset',async t=>{
+ // 1. Per-task qq_social quota (2/day) blocks BEFORE calling like_qzone when global limit (20) still has headroom
+ let clock=Date.parse('2030-01-01T04:00:00Z');
+ const f=await fixture(t,{limit:20,friends:true,clock:()=>clock});
+ // Use up 2 qq_social model requests via reserveSocial (default per-task cap = 2)
+ for(let i=0;i<2;i++){
+  const rid=f.policy.reserveSocial({kind:'qq-social',runId:'pre-'+i,allowed:()=>true});
+  f.policy.settle(rid,{complete:true});
+ }
+ assert.equal(f.policy.maintenanceReason('qq_social'),'daily-qq-social-limit');
+ const blocked=await f.qq.tick();
+ assert.equal(blocked.state,'blocked');
+ assert.equal(blocked.reason,'daily-qq-social-limit');
+ assert.equal(f.calls.filter(c=>c.action==='like_qzone').length,0,'Must not call like_qzone before qq_social quota preflight');
+ assert.notEqual(f.qq.status().lastAutomaticRun?.state,'held');
+
+ // 2. A held/running record from yesterday settles safely on the next natural day without replaying old writes
+ const g=await fixture(t,{limit:20,friends:true,failLike:true,clock:()=>clock});
+ assert.equal((await g.qq.tick()).state,'held');
+ assert.equal(g.calls.filter(c=>c.action==='like_qzone').length,1);
+ assert.equal((await g.boot().tick()).state,'held','Same day remains held');
+ clock+=86400000;
+ assert.equal(g.boot().status().automaticBlockedReason,null,'Next natural day clears previous-day held block');
+ const afterRollover=await g.boot().tick();
+ // Still failLike=true on new run, so only 1 new like_qzone attempt for new day (never replaying yesterday's pendingAction separately)
+ assert.equal(afterRollover.state,'held');
+ assert.equal(g.calls.filter(c=>c.action==='like_qzone').length,2);
+
+ // 3. Same-day explicit owner reset clears held without replaying any write
+ const resetRes=await g.qq.socialTool().execute({action:'reset'},actor('reset-1','重置空间自动互动阻塞'));
+ assert.equal(resetRes.ok,true);
+ assert.equal(resetRes.reset,true);
+ assert.equal(g.qq.status().automaticBlockedReason,null);
+ assert.equal(g.calls.filter(c=>c.action==='like_qzone').length,2,'Reset must never replay writes');
+});

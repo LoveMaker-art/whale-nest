@@ -52,12 +52,37 @@ export async function buildAurabotHost() {
   once('speak: async (text) => {','speak: async (text, request) => {');
   once('return v.speak(text)','return v.speak(text, request)');
   once('builtins: BUILTINS })', 'builtins: adapters.builtins ?? BUILTINS })');
+  once('  let loginOk = false\n  let wrongAccount = \'\'',
+    '  let loginOk = false\n  let wrongAccount = \'\'\n  let botNickname = \'\'');
+  once('    if (before.botQQ !== cfg.botQQ) {\n      wrongAccount = \'\'',
+    '    if (before.botQQ !== cfg.botQQ) {\n      wrongAccount = \'\'\n      botNickname = \'\'');
+  once(`      let uin = ''
+      try {
+        const info = await onebot.call('get_login_info', {}, { timeoutMs: 10000 })
+        uin = String(info?.user_id ?? '')
+      } catch (error) {`, `      let uin = '', nick = ''
+      try {
+        const info = await onebot.call('get_login_info', {}, { timeoutMs: 10000 })
+        const rawUin = String(info?.user_id ?? '').trim()
+        uin = /^[1-9]\\d*$/.test(rawUin) ? rawUin : ''
+        nick = String(info?.nickname ?? '').trim().slice(0, 100)
+      } catch (error) {`);
+  once(`      if (await snowluma.confirmLogin(uin)) {
+        loginOk = true
+        wrongAccount = ''`, `      if (await snowluma.confirmLogin(uin)) {
+        loginOk = true
+        wrongAccount = ''
+        if (nick) botNickname = nick`);
   once('hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge, ready: booted,',
-    'hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge, ready: booted,\n    qqConnectionState: () => ({ transport: onebotState, verified: loginOk, wrongAccount: Boolean(wrongAccount) }),');
+    'hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge, ready: booted,\n    qqConnectionState: () => ({ transport: onebotState, verified: loginOk, wrongAccount: Boolean(wrongAccount), ...(botNickname ? { botNickname } : {}) }),');
   once('  function handleEvent(ev) {\n    if (!hub) return', `  function handleEvent(ev) {
     if (!hub) return
-    if (ev.self_id != null && String(ev.self_id) !== String(cfg.botQQ)) {
-      loginOk = false; wrongAccount = String(ev.self_id); pendingEvents = []; onebot.stop(); return
+    if (ev.self_id != null) {
+      const evSelf = String(ev.self_id).trim()
+      if (!/^[1-9]\\d*$/.test(evSelf)) return
+      if (evSelf !== String(cfg.botQQ)) {
+        loginOk = false; wrongAccount = evSelf; pendingEvents = []; onebot.stop(); return
+      }
     }
     if (adapters.onQQEvent?.(ev)) return`);
   await writeFile(new URL('src/aurabot-host.generated.mjs', root),

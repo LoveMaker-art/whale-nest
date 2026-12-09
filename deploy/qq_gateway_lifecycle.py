@@ -39,7 +39,17 @@ def leader_alive(pid):
 
 
 
-def stop_group(proc, grace=8):
+# Per-service shutdown budgets: (grace_term_sec, kill_wait_sec, group_sig_wait_sec).
+# Worst-case total across all four services is 16.5s, strictly within qq-pre-stop.py's 20s budget.
+STOP_BUDGETS = {
+    'qq': (4.0, 1.5, 1.0),
+    'snowluma': (2.0, 1.0, 0.5),
+    'dbus': (1.0, 0.5, 0.5),
+    'xvfb': (1.0, 0.5, 0.5),
+}
+
+
+def stop_group(proc, grace=4.0, kill_wait=1.5, group_wait=1.0):
     # Electron's renderer/crash handler must stay alive while its main process
     # shuts down. Signalling the entire group first can itself crash the main.
     if leader_alive(proc.pid):
@@ -57,7 +67,7 @@ def stop_group(proc, grace=8):
                 os.kill(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-    until = time.monotonic() + 5
+    until = time.monotonic() + kill_wait
     while leader_alive(proc.pid) and time.monotonic() < until:
         time.sleep(.05)
     if leader_alive(proc.pid):
@@ -77,7 +87,7 @@ def stop_group(proc, grace=8):
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             pass
-        until = time.monotonic() + 2
+        until = time.monotonic() + group_wait
         while group_alive(proc.pid) and time.monotonic() < until:
             time.sleep(.05)
     if group_alive(proc.pid):
@@ -88,4 +98,5 @@ def stop_desktop(named):
     # QQ retains its connected bus/display until its entire group has exited.
     for name in ('qq', 'snowluma', 'dbus', 'xvfb'):
         if name in named:
-            stop_group(named[name])
+            grace, kill_wait, group_wait = STOP_BUDGETS[name]
+            stop_group(named[name], grace=grace, kill_wait=kill_wait, group_wait=group_wait)

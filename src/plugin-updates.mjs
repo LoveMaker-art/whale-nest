@@ -5,7 +5,7 @@ import {defineTool, str} from '../vendor/aurabot/src/tools/tools.js';
 import {humanMessageText} from './memory-adapter.mjs';
 import {nativeOperationId, requireManualOwnerTurn} from './native-tool.mjs';
 import {hash, resolveDeliveryTarget} from './routing.mjs';
-import {connectUpdateHost, updateFiles, updateProgress, updateResultId, updateResultNotice} from './plugin-update-worker.mjs';
+import {connectUpdateHost, resolveUpdateNoticeRoute, updateFiles, updateProgress, updateResultId, updateResultNotice} from './plugin-update-worker.mjs';
 import {discoverPluginRelease, releaseRepository, updateInterval} from './plugin-release.mjs';
 import {readState, writeState} from './state.mjs';
 import {createOfficialConnectorInspector} from './official-connector-update.mjs';
@@ -108,12 +108,13 @@ export function createPluginUpdates(options, configPath, {
     const notice=updateResultNotice(latest,state);
     const completedAt=state.completedAt??state.updatedAt??now();
     const deferQuietHours=(latest.schedule??'now')!=='now';
-    if (latest.route&&resolveDeliveryTarget(options,{origin:latest.route}).ok) {
+    const targetRoute=resolveUpdateNoticeRoute(options,latest.route);
+    if (targetRoute) {
       notify({
-        id:key,route:latest.route,text:notice.fallback,source:'plugin-update-result',
+        id:key,route:targetRoute,text:notice.fallback,source:'plugin-update-result',
         deferQuietHours,completedAt,replyNotice:{...notice,allowQuietHours:true},
       });
-      const notices={...(state.notices??{}),[key]:{id:key,route:latest.route,state:'delegated',delegatedAt:now()}};
+      const notices={...(state.notices??{}),[key]:{id:key,route:targetRoute,state:'delegated',delegatedAt:now()}};
       writeState(updateProgress(options,latest.id),{...state,notices,updatedAt:now()});
     }
   }

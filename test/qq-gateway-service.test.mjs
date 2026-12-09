@@ -453,3 +453,82 @@ print('QQ login recovery boundaries verified')
  child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
  const [exitCode]=await once(child,'exit');assert.equal(exitCode,0,output);
 });
+
+test('SnowLuma API transient jitter backs off instead of tearing down QQ+Xvfb, and startup-deferred writes coreEpoch with on-demand refresh',()=>{
+ const path=fileURLToPath(new URL('../deploy/serve-qq-gateway.py',import.meta.url));
+ const helper=fileURLToPath(new URL('../deploy',import.meta.url));
+ const code=`import ast,sys,json,os,signal,subprocess,time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+sys.path.insert(0,sys.argv[2])
+from qq_gateway_lifecycle import group_alive,leader_alive,stop_desktop,STOP_BUDGETS
+src_text=Path(sys.argv[1]).read_text()
+source=ast.parse(src_text)
+# Verify startup wait loop writes coreEpoch on startup-deferred
+assert "'coreEpoch': startup.get('coreEpoch')" in src_text or '"coreEpoch": startup.get("coreEpoch")' in src_text
+wanted={'API_FAILURE_THRESHOLD','API_BACKOFF_BASE','API_BACKOFF_MAX','poll_snowluma_state','refresh_startup_info','cleanup_orphans'}
+nodes=[n for n in source.body if (isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in wanted) or (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in wanted for t in n.targets))]
+ns={'os':os,'signal':signal,'subprocess':subprocess,'time':time,'json':json,'Path':Path,'group_alive':group_alive,'leader_alive':leader_alive}
+exec(compile(ast.Module(body=nodes,type_ignores=[]),'gateway-resilience','exec'),ns)
+poll=ns['poll_snowluma_state']
+threshold=ns['API_FAILURE_THRESHOLD']
+assert threshold>=3
+# Transient disconnect / HTTP jitter backs off without raising, then resets on recovery
+fails=0
+for step in range(threshold-1):
+ conn,logged,fails,backoff=poll(lambda: (_ for _ in ()).throw(OSError('blip')), 42, fails)
+ assert not conn and not logged and fails==step+1 and backoff>0
+conn,logged,fails,backoff=poll(lambda: [{'pid':42,'connected':True,'loggedIn':True}], 42, fails)
+assert conn and logged and fails==0 and backoff==0
+# Consecutive failures reaching threshold raises
+fails=0
+for step in range(threshold-1):
+ conn,logged,fails,backoff=poll(lambda: [{'pid':42,'connected':False}], 42, fails)
+ assert not conn and fails==step+1
+try:
+ poll(lambda: [{'pid':42,'connected':False}], 42, fails)
+ raise AssertionError('Expected RuntimeError on threshold')
+except RuntimeError:
+ pass
+
+# refresh_startup_info refreshes coreEpoch/identity dynamically instead of caching stale values
+with TemporaryDirectory() as tmp:
+ root=Path(tmp)
+ probe=root/'probe.py'
+ epoch_file=root/'epoch.txt'
+ epoch_file.write_text('epoch-1')
+ probe.write_text("import json,sys;from pathlib import Path;e=Path(sys.argv[1]).read_text();print(json.dumps({'coreEpoch':e,'identity':{'agent':'a1'},'platformInstanceId':'p1','qqAllowed':True}))")
+ info=ns['refresh_startup_info'](probe,{'coreEpoch':'old'},cmd=[sys.executable,str(probe),str(epoch_file)])
+ assert info['coreEpoch']=='epoch-1'
+ epoch_file.write_text('epoch-2')
+ info=ns['refresh_startup_info'](probe,info,cmd=[sys.executable,str(probe),str(epoch_file)])
+ assert info['coreEpoch']=='epoch-2'
+
+ # cleanup_orphans cleans dead-guardian child groups, stale X lock, and session-bus, leaving live-guardian children untouched
+ orphan=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True)
+ kept=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True)
+ try:
+  (root/'qq-process.json').write_text(json.dumps({'pid':orphan.pid,'managedBy':99999999}))
+  (root/'snowluma-process.json').write_text(json.dumps({'pid':kept.pid,'managedBy':os.getppid()}))
+  xlock=root/'.X99-lock';xlock.write_text('99999999\\n')
+  bus=root/'session-bus';bus.write_text('stale')
+  ns['cleanup_orphans'](root,display_lock=xlock,session_bus=bus)
+  assert not group_alive(orphan.pid),'Orphan group from dead guardian must be terminated'
+  assert not (root/'qq-process.json').exists()
+  assert not xlock.exists(),'Stale X lock must be removed'
+  assert not bus.exists(),'Stale session-bus must be removed'
+  assert leader_alive(kept.pid),'Child of live guardian must not be killed'
+ finally:
+  for p in (orphan,kept):
+   if p.poll() is None:
+    try: os.killpg(p.pid,signal.SIGKILL)
+    except ProcessLookupError: pass
+    p.wait()
+
+# Tightened stop_desktop total worst-case budget fits within qq-pre-stop 20s budget
+worst_case=sum(g+kw+2*gw for g,kw,gw in STOP_BUDGETS.values())
+assert worst_case<20, f'Worst-case desktop shutdown {worst_case}s exceeds 20s pre-stop budget'
+`;
+ const result=spawnSync('python3',['-B','-c',code,path,helper],{encoding:'utf8',timeout:20000});
+ assert.equal(result.status,0,result.stdout+result.stderr);
+});

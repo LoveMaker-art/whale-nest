@@ -8,6 +8,7 @@ import {nativeOperationId,requireManualOwnerTurn} from './native-tool.mjs';
 import {stickerTurn} from './sticker-material.mjs';
 import {humanMessageText} from './memory-adapter.mjs';
 import {createSongClient,recoverableSongJob} from './song-client.mjs';
+import {resolveSongMaxBytes} from './runtime-upgrade.mjs';
 import {songPlaybackUrl,songProjectUrl} from './song-playback.mjs';
 import {isArchivedSong,songRequestMaterial} from './song-studio.mjs';
 import {songMelodyFacts,analyzeSongMelody,revisionLyricPlan} from './song-melody.mjs';
@@ -19,7 +20,7 @@ import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 /** One replacement for Aurabot's song slot. QQ and ClawChat share this module,
  * its original completion hooks and one MusicHub archive; no RVC studio runs. */
 export function createSongAdapter(options,{getConfig,getNative,getRoute,client=createSongClient(options),
- senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:options.singing?.maxBytes??32*1024*1024}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now,lifeEvents}={}){
+ senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:resolveSongMaxBytes(options.singing)}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now,lifeEvents}={}){
  let api,stopped=false,timer,creating=false,lastTickId;const workers=new Map(),controller=new AbortController();
  const view=r=>({ok:!['failed','uncertain','submitting'].includes(r.state),operationId:r.requestId,title:r.parameters.title,state:r.state,jobId:r.jobId??null,saved:!!r.artifact,
   projectId:r.projectId??r.requestId,version:r.version??1,page:songProjectUrl(options,r),

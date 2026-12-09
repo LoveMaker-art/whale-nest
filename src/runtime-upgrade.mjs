@@ -86,9 +86,17 @@ export function enablePlatformImage(image={}){
  assert.ok(!image.model||image.model==='qwen-image-3.0','Image model must be verified before changing');
  return {...image,enabled:true,provider:'clawling',model:'qwen-image-3.0',size:image.size??'1024x1024'};
 }
+export const DEFAULT_SONG_MAX_BYTES=50*1024*1024;
+export const LEGACY_DEFAULT_SONG_MAX_BYTES=32*1024*1024;
+export function resolveSongMaxBytes(singing){
+ const raw=singing?.maxBytes;
+ if(raw===undefined||raw===null||raw===LEGACY_DEFAULT_SONG_MAX_BYTES)return DEFAULT_SONG_MAX_BYTES;
+ assert.ok(Number.isSafeInteger(raw)&&raw>0,'歌曲保存上限必须为正整数');
+ return raw;
+}
 export function enablePlatformSinging(singing={}){
  assert.ok(!singing.provider||singing.provider==='clawling','Singing must use the selected platform');
- return {...singing,enabled:true,provider:'clawling',maxBytes:singing.maxBytes??32*1024*1024};
+ return {...singing,enabled:true,provider:'clawling',maxBytes:resolveSongMaxBytes(singing)};
 }
 export function protectSongRollback(native,instance,targetVersion){
  if(supportsM3Writer(targetVersion,22))return {disableSinging:false};

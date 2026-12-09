@@ -164,3 +164,45 @@ test('private song playback reuses stored audio, reads the original score once, 
   assert.equal((await fetch(privateUrl,{headers:owner})).status,404);
   assert.equal(songPlaybackUrl(options,privateRecord),null);
 });
+
+test('song playback serves MP3 with audio/mpeg and song.mp3 alongside historical WAV and FLAC unchanged',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'whalenest-song-formats-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const route={channel:'clawchat',account:'test-binding',sender:'owner',kind:'private',conversation:'direct'};
+  const options={instanceId:'song-formats',dataDir:root,owners:[route],clawchat:{route},
+    singing:{enabled:true,playback:{enabled:true,port:0}}};
+  const dir=join(root,'media/outgoing/songs');await mkdir(dir,{recursive:true});
+  const client=createSongClient(options);
+  const samples=[
+    ['1','mp3','audio/mpeg',Buffer.concat([Buffer.from([0x49,0x44,0x33,0x03,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xfb,0x90,0x00]),Buffer.alloc(200,0x41)])],
+    ['2','wav','audio/wav',Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt historic wav body')],
+    ['3','flac','audio/flac',Buffer.from('fLaC historic flac body')],
+  ];
+  for(const [tag,ext,mime,bytes] of samples){
+    const id='whalenest-song-'+tag.repeat(64),path=join(dir,id+'.'+ext);
+    await writeFile(path,bytes);
+    client.save({scope:ownerScope(options),requestId:id,jobId:'job-'+ext,state:'saved',
+      parameters:{title:'作品-'+ext,style:'pop',lyrics:'测试'},durationMs:15000,
+      artifact:{path,mime,size:bytes.length}});
+  }
+  const server=await startSongPlayback(options,{client,readAgentId:async()=>null});
+  t.after(()=>server.close());
+  const origin='http://127.0.0.1:'+server.port,owner={'x-clawchat-user-id':route.sender};
+  const data=await (await fetch(origin+'/api/data',{headers:owner})).json();
+  assert.equal(data.projects.length,3);
+  for(const [tag,ext,mime,bytes] of samples){
+    const id='whalenest-song-'+tag.repeat(64);
+    const full=await fetch(origin+'/song/'+id+'/stream',{headers:owner});
+    assert.equal(full.status,200);
+    assert.equal(full.headers.get('content-type'),mime);
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()),bytes);
+    const partial=await fetch(origin+'/song/'+id+'/stream',{headers:{...owner,range:'bytes=0-9'}});
+    assert.equal(partial.status,206);
+    assert.equal(partial.headers.get('content-type'),mime);
+    assert.deepEqual(Buffer.from(await partial.arrayBuffer()),bytes.subarray(0,10));
+    const dl=await fetch(origin+'/song/'+id+'/stream?download=1',{headers:owner,method:'HEAD'});
+    assert.equal(dl.status,200);
+    assert.equal(dl.headers.get('content-type'),mime);
+    assert.equal(dl.headers.get('content-disposition'),`attachment; filename="song.${ext}"`);
+  }
+});

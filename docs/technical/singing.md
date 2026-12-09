@@ -13,7 +13,7 @@
 用[现有 provider 读取器](../../src/platform-provider.mjs)取得可信基址与原 Key，依已核查生产合同使用同一可信 origin 的 MusicHub 路径；不能把 `/api/jobs` 错拼到 `/v1` 下。新增的轻量客户端只处理平台 HTTP，不下载模型或引入整套 App。
 
 1. 明确请求后准备歌词和风格，提交 `POST /api/jobs`，保留返回任务 `id`。
-2. 通过 `GET /api/jobs/{id}` 查询状态；完成后下载 `/api/jobs/{id}/audio.flac`，平台提供乐谱时可一并保存。
+2. 通过 `GET /api/jobs/{id}` 查询状态；完成后默认下载 `/api/jobs/{id}/audio.mp3`（优先校验同源 `mp3_url`），平台提供乐谱时可一并保存。
 3. `voice_preset` 默认使用平台 `none`，声音随风格生成；明确选择固定预设时才使用已核实的 `hope`。不传未经支持的 TTS 音色 ID、自定义角色模型或参考人声。
 4. 文件保存后，经同一投递入口返回发起会话。复用[现有媒体发送](../../src/media-delivery.mjs)及 QQ 原 Hub，核实实际格式后必要时轻量转码；不把本地文件或临时 URL 当作送达。
 
@@ -33,7 +33,7 @@
 
 ## 5 已实现的接线
 
-[song-client](../../src/song-client.mjs)是唯一MusicHub HTTP执行体，使用现有配对provider认证，创建前持久化意图、收到任务ID立即保存；重启、恢复只查已有任务，不重新POST。按流保存到media/outgoing/songs，首轮限制32MiB。优先使用平台任务实际返回、与原job匹配且同一可信origin的audio_url，支持WAV/MP3/FLAC；缺省仍沿原FLAC路径。保存前识别音频头，元数据查询默认30秒，文件下载120秒；旧ready任务恢复时先补查已存在的音频入口，不重新生成。没有使用本地推理模型或转码程序。
+[song-client](../../src/song-client.mjs)是唯一MusicHub HTTP执行体，使用现有配对provider认证，创建前持久化意图、收到任务ID立即保存；重启、恢复只查已有任务，不重新POST。按流保存到media/outgoing/songs，单曲默认上限50MiB（旧默认32MiB自动平滑升级，保留用户自定义正整数上限，同步覆盖发送路径与配置升级）。下载默认解析并强校验真实MP3（优先采用同源、无query/hash且匹配`/api/jobs/{id}/audio.mp3`的`mp3_url`，兼容旧响应统一回落到`/api/jobs/{id}/audio.mp3`；处理`mp3_status`的`pending`/`converting`有界等待与`failed`不回退WAV、`503 Retry-After`有界重试及`404`核实；保存前与完成后强校验真实`audio/mpeg`头，绝不将WAV重命名为MP3）；元数据查询默认30秒，文件下载120秒；旧ready任务（含旧WAV/FLAC缓存路径）恢复时先刷新任务详情并切换至MP3路径，不重新生成；历史已保存的WAV/FLAC作品继续原样播放与重发。没有使用本地推理模型或转码程序。
 
 [song-adapter](../../src/song-adapter.mjs)在原模块管理器占用唯一song位置，暴露sing_song和companion_songs。原RVC工作室不装配，兼容status明确RVC不可用，语音后处理不误用平台唱歌服务。仅已关联主人当前手动私聊可生成；同一可信回合复用请求，一次处理一首。对话意图（包括裸“写歌”追问、先写词后“唱吧/好呀”确认、拒绝/转述区分，以及导出、标签和重发）交由模型沿当前人格结合上下文理解，后端不再使用当前句自然语言意图正则或裸写歌流短路；身份、私聊、手动回合、同回合幂等、串行互斥与付费前落盘等确定性护栏保持。两端共用media/song-requests中的记录与作品，同一 `requestId` 的异步读写统一串行并在临界段基于磁盘最新记录做字段级合并，防止并发重发或轮询/下载覆盖已确认的标签、导出与投递回执；完成联动沿原memory/mood接口及song/sung事件，自测不写虚构经历。
 

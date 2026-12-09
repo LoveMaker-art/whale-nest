@@ -2,7 +2,7 @@
 
 | 目的 | 文档 |
 | --- | --- |
-| 现行版本及验收 | [版本说明](releases/1.4.3.md)、[当前状态](STATUS.md) |
+| 现行版本及验收 | [版本说明](releases/1.4.4.md)、[当前状态](STATUS.md) |
 | 产品方向与用户体验 | [产品设计](PRODUCT.md)、[功能体验验证](tasks/feature-experience-review.md) |
 | 身份、会话、状态与渠道 | [架构](ARCHITECTURE.md)、[双平台决策](adr/0002-cross-channel-conversations.md) |
 | 逐项需求及实现 | [功能规格索引](technical/README.md)、[模块清单](IMPLEMENTATION-INVENTORY.md) |

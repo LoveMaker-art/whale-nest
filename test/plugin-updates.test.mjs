@@ -1033,3 +1033,58 @@ test('P1-12: plugin-update-available respects quiet hours and paused, uncertain 
   writeState(qqTurnsFile, { active: false, count: 0, pid: process.pid, updatedAt: Date.now() });
   assert.equal((await host.identity()).idle, true);
 });
+
+test('P1-6: switching proactivePlatform after suppressing pending plugin-update-available rebuilds delivery for new platform without spamming confirmed platform', async t => {
+  const f = await fixture(t);
+  const options = { ...f.options, owners: [clawchat, qq], qq: { enabled: true } };
+  let at = Date.parse('2026-12-08T04:00:00Z'); // 12:00+08 awake
+  const policy = createCompanionPolicy(options, clawchat, { now: () => at, available: () => true });
+  policy.configure({ awakeFrom: 9, awakeTo: 23 });
+  const outbox = {};
+  const notify = intent => {
+    if (outbox[intent.id]) return;
+    if (intent.source === 'plugin-update-available' && intent.updateReleaseKey) {
+      for (const existing of Object.values(outbox)) {
+        if (existing.source !== 'plugin-update-available' || existing.updateReleaseKey !== intent.updateReleaseKey) continue;
+        if (['confirmed', 'uncertain'].includes(existing.state)) return;
+        if (existing.state === 'pending' && existing.route?.channel === intent.route?.channel) return;
+      }
+    }
+    outbox[intent.id] = { ...intent, state: 'pending' };
+  };
+  const service = createPluginUpdates(options, join(f.options.dataDir, 'instance.json'), {
+    now: () => at,
+    discover: async () => release,
+    host: f.host,
+    connector: f.connector,
+    target: policy.target,
+    proactiveGeneration: policy.proactiveGeneration,
+    notify,
+    offpeak: { lastOwnerAt: () => at - 3600_000, isQuietHours: () => false, hasQuietHours: () => true, isPaused: () => false, activeCall: () => false },
+  });
+
+  // 1. Queued on clawchat
+  await service.tick();
+  const firstEntries = Object.values(outbox);
+  assert.equal(firstEntries.length, 1);
+  assert.equal(firstEntries[0].route.channel, 'clawchat');
+  assert.ok(firstEntries[0].updateReleaseKey);
+
+  // 2. Owner switches to qq -> old clawchat pending item gets suppressed by gate
+  policy.configure({ proactivePlatform: 'qq' });
+  assert.equal(checkUpdateDeliveryGate(firstEntries[0], policy, {}, () => at), 'suppressed');
+  firstEntries[0].state = 'suppressed';
+
+  // 3. Next tick must create a new pending notice for qq (not blocked by old suppressed ID)
+  await service.tick();
+  const qqEntries = Object.values(outbox).filter(e => e.route.channel === 'qq' && e.state === 'pending');
+  assert.equal(qqEntries.length, 1, 'New platform must receive rebuilt update-available notice');
+  assert.notEqual(qqEntries[0].id, firstEntries[0].id);
+
+  // 4. Repeat tick on qq while pending or after confirmed must NOT duplicate
+  await service.tick();
+  assert.equal(Object.values(outbox).filter(e => e.route.channel === 'qq').length, 1);
+  qqEntries[0].state = 'confirmed';
+  await service.tick();
+  assert.equal(Object.values(outbox).length, 2);
+});

@@ -8,6 +8,7 @@ import {createServer} from 'node:http';
 import {createQQGateway} from '../src/qq-gateway.mjs';
 import {createQQConnection} from '../src/qq-connection.mjs';
 import {qqManagementMessage} from '../src/qq-management-message.mjs';
+import {qqManagementPrompt} from '../src/companion.mjs';
 import {applyQQTransition,finishQQTransition,recoverQQTransition,qqManagementFile} from '../src/qq-transition.mjs';
 import {reloadQQConnection} from '../src/qq-reload.mjs';
 import {writeState,readState} from '../src/state.mjs';
@@ -612,4 +613,57 @@ test('applyQQTransition suppresses matching awaiting-delivery jobs in companion-
   assert.equal(policy.jobs['whalenest-job-qq2'].state,'suppressed');
   assert.equal(policy.jobs['whalenest-job-cc'].state,'awaiting-delivery','Non-QQ awaiting-delivery jobs remain untouched');
   assert.equal(policy.jobs['whalenest-job-held'].state,'awaiting-delivery','Already deliveryHeld QQ jobs preserve receipt state');
+});
+
+test('P0-1: disconnect and unlink fall back proactivePlatform from qq to clawchat, bump proactiveGeneration, and clean up pending/queued QQ preference jobs',t=>{
+  for(const action of ['disconnect','unlink']){
+    const f=fixture(t),root=f.options.dataDir;
+    f.options.owners.push({channel:'qq',account:'20000002',sender:'10000001'});
+    f.options.qq={...f.options.qq,enabled:true};
+    writeState(f.configPath,f.options);
+    writeState(join(root,'aurabot/config.json'),{enabled:true,ownerQQ:'10000001',botQQ:'20000002',snowluma:{}});
+    const oldFingerprint=hash(f.options.owners.map(senderKey).sort());
+    writeState(join(root,'runtime.json'),{instanceId:f.options.instanceId,ownersFingerprint:oldFingerprint,sharedMemoryOwnerId:'10000001',outbox:{}});
+    writeState(join(root,'companion-policy.json'),{schema:2,scope:'test',proactiveGeneration:3,
+      settings:{automatic:true,contactEnabled:true,proactivePlatform:'qq'},days:{},reservations:{},jobs:{
+        'job-qq-queued':{id:'job-qq-queued',kind:'contact',state:'queued',targetBasis:'preference',route:{channel:'qq',account:'20000002',sender:'10000001'}},
+        'job-qq-deferred':{id:'job-qq-deferred',kind:'browse',state:'deferred'},
+        'job-qq-awaiting':{id:'job-qq-awaiting',kind:'diary',state:'awaiting-delivery',targetBasis:'preference',route:{channel:'qq',account:'20000002',sender:'10000001'}},
+        'job-qq-held':{id:'job-qq-held',kind:'contact',state:'awaiting-delivery',deliveryHeld:true,targetBasis:'preference',route:{channel:'qq',account:'20000002',sender:'10000001'}},
+        'job-cc-awaiting':{id:'job-cc-awaiting',kind:'diary',state:'awaiting-delivery',targetBasis:'origin',route:{channel:'clawchat',account:'local-agent',sender:'alice'}},
+      }});
+    writeState(qqManagementFile(f.options),{schema:1,instanceId:f.options.instanceId,transition:{id:'p01-'+action,state:'queued',action,
+      instanceId:f.options.instanceId,actor:f.actor().route,configPath:f.configPath,beforeFingerprint:oldFingerprint,previousOwnerId:'10000001'}});
+    applyQQTransition(f.options,f.configPath);
+    const policy=readState(join(root,'companion-policy.json'));
+    assert.equal(policy.settings.proactivePlatform,'clawchat',action+' must fall back proactivePlatform to clawchat');
+    assert.equal(policy.proactiveGeneration,4,action+' must increment proactiveGeneration');
+    assert.equal(policy.jobs['job-qq-queued'].state,'suppressed');
+    assert.equal(policy.jobs['job-qq-deferred'].state,'suppressed');
+    assert.equal(policy.jobs['job-qq-awaiting'].state,'suppressed');
+    assert.equal(policy.jobs['job-qq-held'].state,'awaiting-delivery','deliveryHeld jobs must preserve receipt state');
+    assert.equal(policy.jobs['job-cc-awaiting'].state,'awaiting-delivery','Explicit ClawChat origin jobs remain intact');
+  }
+});
+
+test('Live-3 & Live-4: companion.mjs whalenest-qq-management removes hardcoded persona name and enforces reloadAfterTurn, botNickname, QQ private capabilities, no internal enums, and context boundary',()=>{
+  const companionSrc=readFileSync(new URL('../src/companion.mjs',import.meta.url),'utf8');
+  assert.equal(companionSrc.includes('大肥鱼'),false,'companion.mjs must not hardcode 大肥鱼');
+  const prompt=qqManagementPrompt('小蓝鲸');
+  assert.ok(prompt.includes('小蓝鲸'),'Prompt must dynamically inject current persona name');
+  assert.equal(prompt.includes('大肥鱼'),false,'Prompt must not contain hardcoded 大肥鱼');
+  assert.match(prompt,/reloadAfterTurn=true.*立即结束本轮回复.*afterTurn/);
+  assert.match(prompt,/严禁.*sleep|轮询\s*status/);
+  assert.match(prompt,/botNickname/);
+  assert.match(prompt,/昵称.*头像.*签名/);
+  assert.match(prompt,/群白名单/);
+  assert.match(prompt,/好友.*加群/);
+  assert.match(prompt,/QQ\s*空间互动/);
+  assert.match(prompt,/QQ\s*私聊/);
+  assert.match(prompt,/严禁.*不支持|只能去手机/);
+  assert.match(prompt,/严禁.*confirmed/);
+  assert.match(prompt,/verificationText/);
+  assert.match(prompt,/严禁.*位数/);
+  assert.match(prompt,/长期记忆.*人格.*心情.*日记.*作品/);
+  assert.match(prompt,/实时对话上下文.*独立/);
 });

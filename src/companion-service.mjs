@@ -21,7 +21,7 @@ export function companionSettingsTool(policy){
     return {ok:true,...result,message:JSON.stringify(result)};
    }});
 }
-export function createCompanionService(options,route,{activities,lifeEvents=null,now,publisherRun,policy:sharedPolicy,composeDiary,getQzone,publicationNotice}={}){
+export function createCompanionService(options,route,{activities,lifeEvents=null,now,publisherRun,policy:sharedPolicy,composeDiary,getQzone,publicationNotice,getRoute}={}){
  const policy=sharedPolicy??createCompanionPolicy(options,route,{now}),diary=createDiary(options,route,{activities,lifeEvents,now,compose:composeDiary});
  const publisher=createDiaryPublisher(options,route,{diary,now,run:publisherRun,getQzone,notify:publicationNotice});
  function nativeJob(ctx){return ctx?.agent?.session?policy.nativeJob(ctx.agent.session):null;}
@@ -41,7 +41,7 @@ export function createCompanionService(options,route,{activities,lifeEvents=null
     if(action==='publication_preview')return pub.preview(date,args.visibility);
     if(action==='publication_permissions')return pub.permissions(args.visibility);
     if(action==='publication_status')return pub.check(date);
-    if(action==='publish'||action==='unpublish'){assert.ok(!job,'后台任务不能发布或删除平台动态');requireManualOwnerTurn(ctx);assert.ok(args.platform,'公开发布/撤回需要明确指定平台');if(platform==='clawchat'&&args.visibility)assert.equal(args.visibility,'owner','需要重新核对ClawChat全局受众');return action==='publish'?pub.publish(date,args.approvedText,args.visibility,{retry:args.retry===true}):pub.remove(date);}
+    if(action==='publish'||action==='unpublish'){assert.ok(!job,'后台任务不能发布或删除平台动态');requireManualOwnerTurn(ctx);assert.ok(args.platform,'公开发布/撤回需要明确指定平台');if(platform==='clawchat'&&args.visibility)assert.equal(args.visibility,'owner','需要重新核对ClawChat全局受众');const originRoute=ctx?.agent?.session?getRoute?.(String(ctx.agent.session.id))??undefined:undefined;return action==='publish'?pub.publish(date,args.approvedText,args.visibility,{retry:args.retry===true,...(originRoute?{originRoute}:{})}):pub.remove(date);}
     assert.equal(action,'read','未知日记操作');return diary.read(date);
    }}),
  ];}

@@ -70,7 +70,7 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
   }
   record.checkedAt=now();save();return view(record);
  }
- async function publish(date,approvedText,_visibility,{retry=false}={}){const draft=preview(date);if(!draft.ok)return draft;
+ async function publish(date,approvedText,_visibility,{retry=false,originRoute}={}){const draft=preview(date);if(!draft.ok)return draft;
   if(options.activities?.momentPublicationEnabled!==true)return {ok:false,state:'approval-required',draft,message:'当前仅私人归档。请先确认这份正文、全局受众和删除条件，再启用动态发布。'};
   assert.equal(approvedText,draft.text,'需要主人确认的完整拟发布正文，不能发布未核对的私人日记');
   const previous=state.records[draft.requestId];if(previous){assert.equal(previous.text,draft.text);if(flights.has(previous.id))await flights.get(previous.id);if(!retry||!finalFailure.has(previous.state))return {...view(previous),duplicate:true};}
@@ -81,7 +81,8 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
   assert.equal(preview(date).text,draft.text,'读取权限期间日记版本已变化，未发布');
   if(state.records[draft.requestId]!==previous)return view(state.records[draft.requestId]);
   const attempts=previous?[...(previous.attempts??[]),{id:previous.id,state:previous.state,error:previous.error}]:[];
-  const record={id:attempts.length?draft.requestId+'-attempt-'+attempts.length:draft.requestId,attempts,date:draft.date,revision:draft.revision,text:draft.text,scope,platform:'clawchat',state:'uncertain',permissions:permission,createdAt:now()};state.records[draft.requestId]=record;save();
+  const resolvedOrigin=originRoute&&resolveDeliveryTarget(options,{origin:originRoute}).ok?structuredClone(originRoute):structuredClone(route);
+  const record={id:attempts.length?draft.requestId+'-attempt-'+attempts.length:draft.requestId,attempts,date:draft.date,revision:draft.revision,text:draft.text,scope,platform:'clawchat',state:'uncertain',permissions:permission,originRoute:resolvedOrigin,createdAt:now()};state.records[draft.requestId]=record;save();
   const work=call('clawchat_create_moment',{text:record.text},record.id).then(response=>settle(record,response));flights.set(record.id,work);try{return await work;}finally{flights.delete(record.id);}
  }
  async function check(date){
@@ -121,7 +122,7 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
       :finalFailure.has(record.state)
         ?'你 '+record.date+' 那天的动态没能发出（'+(record.error??'发布未成功')+'），原因处理好后主人想重发再确认。'
         :'你 '+record.date+' 那天的动态发布结果暂时未能确认，没有重复发布，私人日记原本保留。';
-    notify({id:'whalenest-publication-result-'+hash([record.id,record.state]),text:fallback,replyNotice:{kind:'diary-publication',facts,fallback}});
+    notify({id:'whalenest-publication-result-'+hash([record.id,record.state]),...(record.originRoute?{route:structuredClone(record.originRoute)}:{}),text:fallback,replyNotice:{kind:'diary-publication',facts,fallback}});
    }
   }
  }

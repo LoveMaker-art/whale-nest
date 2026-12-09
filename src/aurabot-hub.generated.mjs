@@ -1129,7 +1129,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       st.system = null
       st.wantVoice = false
       if (backgroundJob) {
-        Promise.resolve(background.completeTurn({ jobId: backgroundJob, session, text, completed, send: () => deliver(chatId, text, { own: true, backgroundJob }) })).catch(error => log.warn("主动消息未完成：", error.message)).finally(() => release(chatId))
+        Promise.resolve(background.completeTurn({ jobId: backgroundJob, session, text, completed, send: (cleaned = text) => deliver(chatId, cleaned, { own: true, backgroundJob }) })).catch(error => log.warn("主动消息未完成：", error.message)).finally(() => release(chatId))
         return
       }
       if (sys) {
@@ -1630,6 +1630,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   const lastPoker = new Map() // chatId → 最近戳她的人（她戳回去用）
   const lastSpeaker = new Map() // chatId → 群里最近一段最后说话的人
   const pokeAt = new Map() // chatId → 上次处理戳一戳的时间
+  let pokeSeq = 0
   /** 有人戳了她：当成一条对她说的话交给她（群里也一定回），同一个聊天 20 秒内只算一次。 */
   /** 群文件是单独的通知，不是消息：转成一条文件消息走正常流程（白名单、头衔过滤都照旧）。 */
   async function onGroupFile(ev) {
@@ -1672,7 +1673,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     log.info(`${chatId}：${nickname} 戳了戳她`)
     await onMessage({
       post_type: 'message', message_type: group ? 'group' : 'private', sub_type: group ? 'normal' : 'friend',
-      self_id: Number(self), user_id: Number(poker), ...(group ? { group_id: Number(group) } : {}), message_id: 0,
+      self_id: Number(self), user_id: Number(poker), ...(group ? { group_id: Number(group) } : {}), message_id: group ? 0 : 'poke:' + (ev.time ?? '') + ':' + Date.now() + ':' + (++pokeSeq),
       sender: { user_id: Number(poker), nickname, card: nickname },
       message: [{ type: 'at', data: { qq: self } }, { type: 'text', data: { text: ` [戳了戳你${ev.action ? '：' + ev.action + (ev.suffix || '') : ''}]` } }],
     })

@@ -9,6 +9,10 @@ import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
 import {mkdtempSync} from 'node:fs';
 import {deliverIntent} from '../src/delivery.mjs';
 import {readState,writeState} from '../src/state.mjs';
+import {createCompanionPolicy} from '../src/companion-policy.mjs';
+import {checkQQOutboxGate} from '../src/companion.mjs';
+import {drainOutbox} from '../src/connect-bridge.mjs';
+import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 
 const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'chat'};
 async function fixture(t){
@@ -114,4 +118,100 @@ test('Delivery acknowledgement and uncertain outcome survive restart without rep
   assert.equal(state.outbox.rejected.state, 'pending');
   await deliverIntent(state, 'rejected', adapter, save);
   assert.equal(count, 2);
+});
+
+test('P0-4 & P2-12: QQ outbox gate, per-item try/catch preventing ClawChat HOL blocking, isDefiniteFailure vs uncertain, and no premature begin leak', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'whalenest-p04-drain-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cc = { channel: 'clawchat', account: 'dsh', sender: 'owner', kind: 'private', conversation: 'chat' };
+  const qq = { channel: 'qq', account: '20000002', sender: '10000001', kind: 'private', conversation: '10000001' };
+  const options = { instanceId: 'p04', dataDir: dir, owners: [cc, qq], clawchat: { route: cc }, qq: { enabled: true }, activities: { automatic: true, maxDailyBackgroundModelCalls: 10 } };
+  let at = Date.parse('2026-12-08T04:00:00Z');
+  let qqConnected = false;
+  const qqReady = () => options.qq?.enabled === true && options.owners.some(o => o.channel === 'qq' && o.account === qq.account && o.sender === qq.sender) && qqConnected;
+
+  // 1. checkQQOutboxGate gates song-notice / publication-result / plugin-update-result / plugin-update-available uniformly
+  for (const source of ['song-notice', 'publication-result', 'plugin-update-available', 'plugin-update-result']) {
+    assert.equal(checkQQOutboxGate(options, { id: 'q-' + source, route: qq, source, state: 'pending' }, { qqReady }), 'channel-unavailable', source + ' must defer when QQ temporarily unavailable');
+  }
+  qqConnected = true;
+  assert.equal(checkQQOutboxGate(options, { id: 'q-ok', route: qq, source: 'song-notice', state: 'pending' }, { qqReady }), null);
+  const unbound = { ...options, owners: [cc], qq: { enabled: false } };
+  assert.equal(checkQQOutboxGate(unbound, { id: 'q-unbound-avail', route: qq, source: 'plugin-update-available', state: 'pending' }, { qqReady: () => false }), 'suppressed');
+
+  // 2. drainOutbox: per-item try/catch + isDefiniteFailure + real timeout uncertain + no premature begin leak on null return
+  const policy = createCompanionPolicy(options, cc, { now: () => at, available: r => r.channel === 'clawchat' || qqReady() });
+  policy.configure({ awakeFrom: 0, awakeTo: 24, idleMinutes: 0, cooldownMinutes: 0, proactivePlatform: 'qq', maxProactivePerDay: 5 });
+  const job = policy.queueContact('QQ 通知');
+  policy.accept(job.id, 's1', 'in-1');
+  policy.finish(['in-1'], { text: '你好呀', completed: true });
+
+  const state = {
+    outbox: {
+      'qq-null': { id: 'qq-null', route: qq, text: '你好呀', source: 'bili-browse', companionJobId: job.id, state: 'pending' },
+      'qq-definite': { id: 'qq-definite', route: qq, text: '歌曲通知', source: 'song-notice', state: 'pending' },
+      'qq-timeout': { id: 'qq-timeout', route: qq, text: '超时通知', source: 'song-notice', state: 'pending' },
+      'cc-after': { id: 'cc-after', route: cc, text: '排在后面的ClawChat通知', source: 'plugin-update-result', state: 'pending' },
+    },
+  };
+  const save = () => {};
+  const ccDelivered = [];
+  let sendMode = 'per-id';
+  const core = {
+    policy,
+    native: {
+      getConfig: () => ({ enabled: true, dryRun: false }),
+      onebot: { get state() { return qqConnected ? 'connected' : 'disconnected'; } },
+      hub: {
+        async sendSegments(_chat, segs) {
+          const txt = segs[0]?.data?.text ?? '';
+          if (sendMode === 'ok') return { message_id: 'qq-ack-' + txt.length };
+          if (txt === '你好呀') return null; // simulates sendSegments returning null before sending!
+          if (txt === '歌曲通知') throw new OneBotError('send_private_msg', { status: 'failed', retcode: 100, message: 'rejected' });
+          if (txt === '超时通知') throw new OneBotError('send_private_msg', { message: '超时' }, { uncertain: true });
+          return { message_id: 'qq-ack-default' };
+        },
+      },
+    },
+    pendingOutbox: () => Object.values(state.outbox).filter(i => i.state === 'pending').map(i => structuredClone(i)),
+    prepareNotice: async id => state.outbox[id]?.state === 'pending' ? structuredClone(state.outbox[id]) : null,
+    suppressDelivery: id => { if (state.outbox[id]?.state === 'pending') state.outbox[id].state = 'suppressed'; },
+    reconcileOutboxRoute: id => state.outbox[id] ? structuredClone(state.outbox[id]) : null,
+    backgroundDelivery: (intent, settings = {}) => {
+      if (!settings.confirmed && !settings.revert) {
+        const qqGate = checkQQOutboxGate(options, intent, { qqReady });
+        if (qqGate) return qqGate;
+      }
+      return intent.companionJobId ? policy.delivery(intent.companionJobId, settings) : null;
+    },
+    deliver: (id, adapter) => deliverIntent(state, id, adapter, save),
+  };
+
+  await drainOutbox({
+    core, options, route: cc, closed: () => false,
+    send: { async sendText(intent) { ccDelivered.push(intent.id); return { messageId: 'cc-ack-1' }; } },
+  });
+
+  // ClawChat item behind failing QQ items MUST NOT be head-of-line blocked!
+  assert.deepEqual(ccDelivered, ['cc-after']);
+  assert.equal(state.outbox['cc-after'].state, 'confirmed');
+  // P2-12: sendSegments returning null must keep intent pending, NOT charge automaticMessages, and NOT lock deliveryHeld=true!
+  assert.equal(state.outbox['qq-null'].state, 'pending');
+  assert.equal(policy.getJob(job.id).deliveryHeld, false, 'sendSegments returning null must not leave deliveryHeld=true');
+  assert.equal(policy.status().usage.automaticMessages, 0, 'sendSegments returning null must not waste daily quota');
+  // P0-4: definite OneBot failure -> definitelyNotSent: true -> stays pending (retryable)
+  assert.equal(state.outbox['qq-definite'].state, 'pending');
+  // P0-4: real OneBot timeout -> stays uncertain (anti-resend bottom line!)
+  assert.equal(state.outbox['qq-timeout'].state, 'uncertain');
+
+  // Once QQ recovers and sendSegments succeeds, both qq-null and qq-definite deliver cleanly!
+  sendMode = 'ok';
+  await drainOutbox({
+    core, options, route: cc, closed: () => false,
+    send: { async sendText(intent) { ccDelivered.push(intent.id); return { messageId: 'cc-ack-2' }; } },
+  });
+  assert.equal(state.outbox['qq-null'].state, 'confirmed');
+  assert.equal(state.outbox['qq-definite'].state, 'confirmed');
+  assert.equal(state.outbox['qq-timeout'].state, 'uncertain', 'Uncertain timeout must never resend');
+  assert.equal(policy.status().usage.automaticMessages, 1);
 });

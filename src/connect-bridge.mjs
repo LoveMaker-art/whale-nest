@@ -15,6 +15,113 @@ import {observeBindingRuntime,requestBindingReload} from './binding-reload.mjs';
 import {recordLivewareNotice} from './liveware-notices.mjs';
 import {recordNormalContact,registerCallInvite} from './proactive-call.mjs';
 import {activeCall} from './call-state.mjs';
+import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
+
+export async function drainOutbox({ core, options, route, send, closed = () => false, onError }) {
+  if (closed()) return;
+  const same = value => Boolean(value && routeKey(value) === routeKey(route) && senderKey(value) === senderKey(route));
+  for (const rawIntent of core.pendingOutbox()) {
+    if (closed()) return;
+    const intent = core.reconcileOutboxRoute?.(rawIntent.id) ?? rawIntent;
+    if (!intent || intent.state !== 'pending') continue;
+    const isQQ = intent.route?.channel === 'qq';
+    const qqOwner = isQQ && intent.route.kind === 'private' && intent.route.conversation === intent.route.sender
+      && options.owners.some(o => senderKey(o) === senderKey(intent.route));
+    if (!same(intent.route) && !qqOwner) {
+      if (isQQ) {
+        try {
+          const gate = core.backgroundDelivery(intent);
+          if (gate === 'suppressed') core.suppressDelivery(intent.id);
+        } catch (error) {
+          if (onError) onError(intent, error);
+          else console.error('[whalenest-connect] outbox gate error:', intent.id, error?.message ?? error);
+        }
+      }
+      continue;
+    }
+    try {
+      const gate = core.backgroundDelivery(intent);
+      if (gate === 'suppressed') { core.suppressDelivery(intent.id); continue; }
+      if (gate) continue;
+      const latest = await core.prepareNotice(intent.id);
+      if (closed()) return;
+      if (!latest) continue;
+      const rechecked = core.backgroundDelivery(latest);
+      if (rechecked === 'suppressed') { core.suppressDelivery(intent.id); continue; }
+      if (rechecked) continue;
+      await core.deliver(intent.id, {
+        async sendText(current) {
+          if (qqOwner) {
+            const cfg = core.native?.getConfig?.();
+            if (options.qq?.enabled !== true || cfg?.enabled !== true || cfg?.dryRun || core.native?.onebot?.state !== 'connected') {
+              throw Object.assign(new Error('QQ channel unavailable before begin'), { definitelyNotSent: true });
+            }
+            if (typeof current.text !== 'string' || !current.text.trim()) {
+              throw Object.assign(new Error('Empty QQ notice text'), { definitelyNotSent: true });
+            }
+          }
+          const blocked = core.backgroundDelivery(current, { begin: true });
+          if (blocked) throw Object.assign(new Error('Background delivery deferred: ' + blocked), { definitelyNotSent: true });
+          let result;
+          if (qqOwner) {
+            let ack;
+            try {
+              ack = await core.native.hub.sendSegments('private:' + current.route.sender, [{ type: 'text', data: { text: current.text } }], '伙伴主动通知', { retries: 0, throwOnError: true });
+            } catch (error) {
+              if (isDefiniteFailure(error)) {
+                core.backgroundDelivery(current, { revert: true });
+                throw Object.assign(error, { definitelyNotSent: true });
+              }
+              throw error;
+            }
+            if (!ack) {
+              core.backgroundDelivery(current, { revert: true });
+              throw Object.assign(new Error('QQ did not submit this message'), { definitelyNotSent: true });
+            }
+            assert.ok(ack.message_id !== undefined && !String(ack.message_id).startsWith('sim-'), 'Missing real QQ acknowledgement');
+            result = { messageId: String(ack.message_id) };
+          } else {
+            result = await send.sendText(current);
+          }
+          core.backgroundDelivery(current, { confirmed: true });
+          if (!qqOwner) {
+            const now = Date.now();
+            if (current.callInvite && !activeCall(options)) {
+              const invite = registerCallInvite(options, {
+                jobId: current.callInvite.jobId,
+                memo: current.callInvite.memo,
+                message: current.callInvite.message,
+                now,
+              });
+              recordLivewareNotice(options, {
+                id: current.id,
+                source: 'contact',
+                text: current.callInvite.message,
+                callInvite: true,
+                inviteId: invite?.id ?? null,
+                now,
+              });
+            } else {
+              const job = current.companionJobId ? core.policy.getJob(current.companionJobId) : null;
+              if (job?.kind === 'contact') recordNormalContact(options, { now });
+              recordLivewareNotice(options, {
+                id: current.id,
+                source: job?.kind === 'contact' ? 'contact' : current.source,
+                text: current.text,
+                callInvite: false,
+                now,
+              });
+            }
+          }
+          return result;
+        },
+      });
+    } catch (error) {
+      if (onError) onError(intent, error);
+      else console.error('[whalenest-connect] outbox delivery error:', intent.id, error?.message ?? error);
+    }
+  }
+}
 
 export async function installAurabotBridge(ctx, { handles, activate, ready, configPath, transport, qqRequestReload }) {
   configPath = configPath instanceof URL ? fileURLToPath(configPath) : resolve(configPath);
@@ -49,65 +156,7 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
   const voiceTurns=new Map();
   const enqueue = fn => { const result = tail.then(fn); tail = result.catch(() => {}); return result; };
   const send = transport ?? clawchatTextDelivery(options,route);
-  async function drain() {
-    if (closed) return;
-    for (const intent of core.pendingOutbox()) {
-      if (closed) return;
-      const qqOwner=intent.route?.channel==='qq'&&intent.route.kind==='private'&&intent.route.conversation===intent.route.sender&&options.owners.some(o=>senderKey(o)===senderKey(intent.route));
-      if (intent.state === 'pending' && (same(intent.route)||qqOwner)) {
-        const gate=core.backgroundDelivery(intent);
-        if(gate==='suppressed'){core.suppressDelivery(intent.id);continue;}
-        if(gate)continue;
-        const latest=await core.prepareNotice(intent.id);
-        if(closed)return;
-        if(!latest)continue;
-        const rechecked=core.backgroundDelivery(latest);
-        if(rechecked==='suppressed'){core.suppressDelivery(intent.id);continue;}
-        if(rechecked)continue;
-        await core.deliver(intent.id,{async sendText(current){
-          const blocked=core.backgroundDelivery(current,{begin:true});
-          if(blocked)throw Object.assign(new Error('Background delivery deferred: '+blocked),{definitelyNotSent:true});
-          let result;
-          if(qqOwner){
-            const ack=await core.native.hub.sendSegments('private:'+current.route.sender,[{type:'text',data:{text:current.text}}],'伙伴主动通知',{retries:0,throwOnError:true});
-            if(!ack)throw Object.assign(Error('QQ did not submit this message'),{definitelyNotSent:true});
-            assert.ok(ack.message_id!==undefined&&!String(ack.message_id).startsWith('sim-'),'Missing real QQ acknowledgement');result={messageId:String(ack.message_id)};
-          }else result=await send.sendText(current);
-          core.backgroundDelivery(current,{confirmed:true});
-          if (!qqOwner) {
-            const now = Date.now();
-            if (current.callInvite && !activeCall(options)) {
-              const invite = registerCallInvite(options, {
-                jobId:current.callInvite.jobId,
-                memo:current.callInvite.memo,
-                message:current.callInvite.message,
-                now,
-              });
-              recordLivewareNotice(options, {
-                id:current.id,
-                source:'contact',
-                text:current.callInvite.message,
-                callInvite:true,
-                inviteId:invite?.id ?? null,
-                now,
-              });
-            } else {
-              const job = current.companionJobId ? core.policy.getJob(current.companionJobId) : null;
-              if (job?.kind === 'contact') recordNormalContact(options, {now});
-              recordLivewareNotice(options, {
-                id:current.id,
-                source:job?.kind === 'contact' ? 'contact' : current.source,
-                text:current.text,
-                callInvite:false,
-                now,
-              });
-            }
-          }
-          return result;
-        }});
-      }
-    }
-  }
+  const drain = () => drainOutbox({ core, options, route, send, closed: () => closed });
   core.flushNotifications=()=>enqueue(drain);
   notificationQueued=()=>{void enqueue(drain).catch(()=>{});};
   const allowed = id => core.externalRoute(id);

@@ -110,9 +110,16 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
    await check(record.date);
    if(!['pending','uncertain'].includes(record.state)||progress.attempts>=8){
     if(record.state==='pending')record.state='uncertain';progress.closedAt=now();save();
-    const summary=view(record);
-    const fallback=record.date+'的动态发布结果：'+summary.message;
-    const facts='日记日期：'+record.date+'；动态发布状态：'+record.state+'。'+summary.message+(record.momentId?'（动态编号 '+record.momentId+'）':'');
+    const fallback=record.state==='confirmed'
+      ?'我 '+record.date+' 那天的动态已经顺利发出去啦，私人日记原本也好好留着。'
+      :finalFailure.has(record.state)
+        ?'我 '+record.date+' 那天的动态没能发出去（'+(record.error??'发布未成功')+'），处理好后如果想重发再告诉我。'
+        :'我 '+record.date+' 那天的动态发布结果暂时还没确认，我没有重复发送，私人日记也都好好留着。';
+    const facts=record.state==='confirmed'
+      ?'你 '+record.date+' 那天的动态已经顺利发出了，私人日记原本独立保留。'
+      :finalFailure.has(record.state)
+        ?'你 '+record.date+' 那天的动态没能发出（'+(record.error??'发布未成功')+'），原因处理好后主人想重发再确认。'
+        :'你 '+record.date+' 那天的动态发布结果暂时未能确认，没有重复发布，私人日记原本保留。';
     notify({id:'whalenest-publication-result-'+hash([record.id,record.state]),text:fallback,replyNotice:{kind:'diary-publication',facts,fallback}});
    }
   }

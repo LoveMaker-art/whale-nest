@@ -94,56 +94,56 @@ export function updateResultNotice(job, progress) {
   const kind = 'plugin-update-result:' + phase;
   const schedule = job.schedule ?? 'now';
   const offpeakNote = schedule === 'night'
-    ? '这次是主人预约夜间错峰自动更新的。'
+    ? '趁主人休息时，'
     : schedule === 'idle'
-      ? '这次是主人预约空闲后错峰自动更新的。'
+      ? '趁主人刚才空闲时，'
       : '';
   const targetVersion = job.release?.version ?? '';
   if (phase === 'cancelled') {
     if (progress.reason === 'schedule-expired') {
-      const fallback = '之前预约的鲸栖 ' + targetVersion + ' 错峰更新已经超过 48 小时，一直没等到合适的空闲窗口，先自动取消啦。想升级时随时告诉我再安排就好。';
-      const facts = '主人预约的鲸栖 ' + targetVersion + ' 错峰更新超过 48 小时未等到合适的空闲窗口，已自动取消，当前版本保持不变；主人想升级时可以重新确认。';
+      const fallback = '之前和你约好的 ' + targetVersion + ' 错峰更新超过 48 小时一直没等到合适空闲，先自动取消啦，想升级时随时告诉我再安排就好。';
+      const facts = '你之前和主人约好的 ' + targetVersion + ' 错峰更新超过 48 小时未等到合适空闲，已经自动取消，你保持原版本不变；主人想升时再安排。';
       return { kind, facts, fallback };
     }
     const platformDone = progress.platform?.state === 'done';
-    const fallback = '这次鲸栖更新已经取消啦。' + (platformDone ? '官方平台已完成更新，鲸栖这边保留原版本。' : '当前版本保持不变。');
-    const facts = '这次鲸栖 ' + targetVersion + ' 更新已取消。' + (platformDone ? '官方平台已完成更新，鲸栖保留原版本。' : '鲸栖保留原版本。');
+    const fallback = '这次更新已经取消啦。' + (platformDone ? '官方平台那边已经升好了，我这边保留原版本。' : '我这边保持原版本不变。');
+    const facts = '你这次 ' + targetVersion + ' 的更新已经取消了。' + (platformDone ? '官方平台那边已经完成更新，你这边保留原版本。' : '你这边保留原版本。');
     return { kind, facts, fallback };
   }
   if (progress.reason?.startsWith('platform-')) {
     if (phase === 'failed') {
-      const fallback = '这次更新还没能完成：官方平台暂未达到目标要求，鲸栖这边保持原版本没有切换，稍后可以再检查确认。';
-      const facts = '这次鲸栖 ' + targetVersion + ' 更新失败：官方平台未达到目标版本要求，鲸栖未切换，保留原版本。可以稍后检查更新后重新确认。';
+      const fallback = '这次更新还没能完成：官方平台暂未达到目标要求，我这边保持原版本没有切换，稍后可以再确认一下。';
+      const facts = '你这次 ' + targetVersion + ' 更新没能完成：官方平台未达到目标版本要求，你这边没有切换、保持原版本，稍后可以再检查确认。';
       return { kind, facts, fallback };
     }
-    const fallback = '官方平台的升级结果还在核实中，鲸栖这边还没切换，也不会重复提交平台升级。';
-    const facts = '官方平台升级结果仍在核实，鲸栖尚未切换，也不会重复提交平台升级。';
+    const fallback = '官方平台的升级结果还在核实中，我这边还没切换，也不会重复提交平台升级。';
+    const facts = '官方平台升级结果仍在核实，你这边还没切换，也不会重复提交平台升级。';
     return { kind, facts, fallback };
   }
   if (phase === 'completed') {
     const fallback = schedule !== 'now'
-      ? '趁你休息或空闲的时候，我已经悄悄升级到鲸栖 ' + targetVersion + ' 啦，现在一切正常，随时可以接着聊。'
-      : '我已经更新到鲸栖 ' + targetVersion + ' 啦，回来继续陪你聊天。';
-    const facts = offpeakNote + '鲸栖已成功更新到版本 ' + targetVersion + '，已恢复在线，可以继续正常聊天。';
+      ? '趁你刚才休息或忙着的时候，我悄悄更新到 ' + targetVersion + ' 啦，现在一切正常，随时可以接着聊。'
+      : '我刚刚更新到 ' + targetVersion + ' 啦，回来继续陪你聊天。';
+    const facts = offpeakNote + '你刚刚更新到了 ' + targetVersion + ' 版本，已经回到私聊里了。';
     return { kind, facts, fallback };
   }
   if (phase === 'rolled-back') {
-    const fallback = '这次更新没能顺利启用，已经安全切回鲸栖 ' + progress.version + '，现在可以正常继续聊天。';
-    const facts = offpeakNote + '更新到 ' + targetVersion + ' 时未能正常启用，已自动安全回退到原版本 ' + progress.version + '，聊天不受影响。';
+    const fallback = '这次更新没能顺利启用，我已经安全切回 ' + progress.version + ' 了，现在可以正常继续聊。';
+    const facts = offpeakNote + '你更新到 ' + targetVersion + ' 时没能顺利启用，已经自动安全切回原版本 ' + progress.version + '，聊天不受影响。';
     return { kind, facts, fallback };
   }
   if (progress.reason === 'legacy-connector-task-manual') {
-    const fallback = '之前的旧任务曾请求变更官方连接器，现已停止自动接续。请通过官方入口核实该操作的结果，鲸栖不会再次升级或回退连接器。';
-    const facts = '旧任务曾请求变更官方连接器，现已停止自动接续。请主人通过官方入口核实操作结果；鲸栖不会再次升级或回退连接器。';
+    const fallback = '之前的旧任务曾请求变更官方连接器，现已停止自动接续。需要你通过官方入口核实一下结果，我这边不会再次升级或回退连接器。';
+    const facts = '旧任务曾请求变更官方连接器，已停止自动接续。请主人通过官方入口核实结果；你这边不会再次升级或回退连接器。';
     return { kind, facts, fallback };
   }
   if (phase === 'failed') {
-    const fallback = '这次更新还没能完成。' + (progress.version ? '目前仍是鲸栖 ' + progress.version + '。' : '') + '想了解详情可以让我查一下更新进度。';
-    const facts = offpeakNote + '鲸栖 ' + targetVersion + ' 更新失败。' + (progress.version ? '当前仍运行版本 ' + progress.version + '。' : '') + '可以查看更新进度确认状态。';
+    const fallback = '这次更新还没能完成。' + (progress.version ? '我目前还是 ' + progress.version + ' 版本。' : '') + '想了解详情可以让我查一下更新进度。';
+    const facts = offpeakNote + '你这次 ' + targetVersion + ' 更新没能完成，' + (progress.version ? '目前仍运行在 ' + progress.version + ' 版本，' : '') + '可以让主人查看更新进度。';
     return { kind, facts, fallback };
   }
   const fallback = '这次更新的结果还在核对中，可以让我帮你查一下更新进度。';
-  const facts = '鲸栖 ' + targetVersion + ' 的更新结果尚未最终确认，仍在核对中，可以查询更新进度。';
+  const facts = '你这次 ' + targetVersion + ' 的更新结果还在核对中，尚未最终确认，可以稍后查询更新进度。';
   return { kind, facts, fallback };
 }
 

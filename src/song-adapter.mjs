@@ -47,7 +47,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   if(!url)return null;
   const fallback=r.state==='saved'?'点开这里，可以回听这首歌。':'点开这里，可以查看这首歌的制作进度。';
   queueNotice({id:'whalenest-song-page-'+hash([r.requestId,requestId]),route,text:fallback+'\n\n'+url,
-    replyNotice:{kind:'song:playback',facts:'歌曲《'+r.parameters.title+'》当前状态为 '+r.state+'，下方附上私有页面。'+(r.truncated?'平台报告成品可能已截断，需提醒主人检查已有作品。':''),fallback,appendix:url}});
+    replyNotice:{kind:'song:playback',facts:'你写的那首歌《'+r.parameters.title+'》'+(r.state==='saved'?'已经做好并保存好了':'正在制作中')+'，下面会附上播放页面链接。'+(r.truncated?'成品可能被截断了，顺便提醒主人听一下检查效果。':''),fallback,appendix:url}});
   return url;
  }
  async function checkReceipt(sender,receipt){

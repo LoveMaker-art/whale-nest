@@ -97,9 +97,9 @@ export function createPluginUpdates(options, configPath, {
       platform:plans.map(platformScope)};
   }
 
-  function queue(route, id, text, source) {
+  function queue(route, id, text, source, facts=text) {
     if (route&&resolveDeliveryTarget(options,{origin:route}).ok) {
-      notify({id,route,text,source,replyNotice:{kind:source,facts:text,fallback:text}});
+      notify({id,route,text,source,replyNotice:{kind:source,facts,fallback:text}});
     }
   }
 
@@ -243,7 +243,8 @@ export function createPluginUpdates(options, configPath, {
     const candidate=cached.release;
     if (!candidate||cached.dismissed===candidate.version||cached.seenRelease===candidate.sha256) return;
     if (preferred?.ok) queue(preferred.route,'whalenest-update-available-'+hash([options.instanceId,candidate.version,candidate.sha256]),
-      '鲸栖 '+candidate.version+' 可更新。你可以让我帮你检查更新内容，同意后直接升级。','plugin-update-available');
+      '我这边有新版本 '+candidate.version+' 可以更新啦，要看看改了什么，还是直接安排升级？','plugin-update-available',
+      '你有新版本 '+candidate.version+' 可以更新了，可以问问主人要不要先看看更新内容，同意后可以立刻升，也可以约空闲或半夜悄悄升。');
   }
 
   async function perform(route, args, text) {

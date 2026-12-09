@@ -8,7 +8,7 @@ import {quoteInConversation} from './qq-quote-scope.mjs'
 
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, readdirSync, statSync, lstatSync, realpathSync, unlinkSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -805,7 +805,17 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       if (!st.isFile()) throw new Error(`这不是文件：${src}`)
       size = st.size
       const roots = fileRootsOf(cfg)
-      if (roots.length && !insideRoots(src, roots)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')
+      const isControlledBiliLoginQr = (file) => {
+        try {
+          const qrRoot = realpathSync(resolve(dataDir(), '..', 'media', 'outgoing', 'bili-login'))
+          const st = lstatSync(file)
+          if (st.isSymbolicLink() || !st.isFile()) return false
+          const actual = realpathSync(file)
+          const rel = relative(qrRoot, actual)
+          return Boolean(rel && !rel.startsWith('..') && !isAbsolute(rel) && !rel.includes('/') && !rel.includes('\\') && /^whalenest-bili-login-[a-f0-9]{64}\.png$/i.test(rel))
+        } catch { return false }
+      }
+      if (roots.length && !insideRoots(src, roots) && !isControlledBiliLoginQr(src)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')
       if (size > maxBytes) throw new Error(`文件太大（${(size / 1024 / 1024).toFixed(1)} MB），上限 ${Math.round(maxBytes / 1024 / 1024)} MB`)
     }
     return { src, external, size, maxBytes }
@@ -1086,7 +1096,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       // 最后一条 assistant 消息才是本轮回复；总是覆盖（空也覆盖），
       // 否则最后一条是空的（或只有工具调用）时会拿上一条过程性文字补发，把思考发出去。
       st.lastTurn = d.turn
-      if (d.message?.content?.some(b => b.type === 'tool-call' && (['qq_send_message', 'qq_send_file', 'qq_send_sticker', 'qq_draw_image', 'companion_update'].includes(b.name) || stickerDelivery?.manualCall(b)))) st.manualMedia = true
+      if (d.message?.content?.some(b => b.type === 'tool-call' && (['qq_send_message', 'qq_send_file', 'qq_send_sticker', 'qq_draw_image', 'companion_update', 'bili_login_start'].includes(b.name) || stickerDelivery?.manualCall(b)))) st.manualMedia = true
       st.text = assistantReplyText(d.message)
       return
     }
@@ -1094,6 +1104,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       slowNoticeSent.delete(key)
       clearSlowNotices(key)
       running.delete(chatId)
+      syncActiveTurns()
       stopTyping(key)
       const d = event.data || {}
       const completed = d.reason && d.reason.kind === 'completed'
@@ -1776,6 +1787,13 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   const RANK = { engaged: 1, interject: 2, must: 3 }
   const running = new Set() // chatId → 这一轮还在跑（模型 / 工具还没结束，turn/end 之前）；私聊此时新消息直接 steer 进去
   const isBusy = (chatId) => busy.has(chatId) && Date.now() - busy.get(chatId) < BUSY_MAX_MS
+  const syncActiveTurns = () => {
+    try {
+      const stamp = Date.now()
+      const active = [...new Set([...busy.keys(), ...running])].filter((id) => !busy.has(id) || stamp - busy.get(id) < BUSY_MAX_MS)
+      writeJson(dataDir('qq-active-turns.json'), { active: active.length > 0, count: active.length, pid: process.pid, updatedAt: stamp })
+    } catch {}
+  }
 
   function enqueue(chat, content, senderId, wantVoice, mode = 'must', extra = {}) {
     const m = getConfig().merge
@@ -1853,6 +1871,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       content = [{ type: 'text', text: p.texts.join('\n') + hint }, ...p.images]
     }
     busy.set(chatId, Date.now())
+    syncActiveTurns()
     try {
       const [first, ...rest] = [...p.senders]
       // 私聊：检索记忆时去掉「【私聊】某某(QQ)：」这个头
@@ -1869,6 +1888,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   function release(chatId) {
     busy.delete(chatId)
     running.delete(chatId)
+    syncActiveTurns()
     const p = pending.get(chatId)
     if (p && p.waiting) {
       p.waiting = false
@@ -2059,6 +2079,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       await withPromptCapture(sources, () => agent.steer(message))
     } else {
       running.add(chat.chatId)
+      syncActiveTurns()
       await withPromptCapture(sources, () => agent.followup(message))
     }
     try {
@@ -2443,6 +2464,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     quoteCache.clear()
     busy.clear()
     running.clear()
+    syncActiveTurns()
     recentMedia.dispose()
   }
 
@@ -2474,6 +2496,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     checkSendableFile,
     sendSegments,
     pushToSession,
+    hasActiveTurn: () => busy.size > 0 || running.size > 0,
     backgroundBusy: chatId => running.has(chatId) || busy.has(chatId),
     titleFilter,
     runSystemTurn,

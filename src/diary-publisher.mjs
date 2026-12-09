@@ -6,6 +6,7 @@ import {promisify} from 'node:util';
 import {hash,routeKey,senderKey,ownerScope,resolveDeliveryTarget} from './routing.mjs';
 import {readState,writeState} from './state.mjs';
 import {resolveAudience} from '../vendor/aurabot/src/features/qzone-audience.js';
+import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 import {platformOperations,classifyPlatformReceipt,isPendingReceipt} from './platform-operations.mjs';
 
 const exec=promisify(execFile);
@@ -134,7 +135,11 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
  }
 
  const qqView=r=>({ok:r.state==='confirmed',platform:'qq',state:r.state,date:r.date,revision:r.revision,requestId:r.id,...(r.tid?{tid:r.tid}:{}),...(r.deletion?{deletion:r.deletion.state}:{}),visibility:r.visibility,
-  message:r.state==='confirmed'?'QQ空间已返回确认编号；私人日记保留。':'QQ空间发布结果未确认，原请求已持有，不自动重发。'});
+  canRetry:r.state==='failed',...(r.error&&r.state!=='confirmed'?{error:r.error}:{}),
+  message:r.state==='confirmed'?'QQ空间已返回确认编号；私人日记保留。':r.state==='failed'?'QQ空间发布失败：'+(r.error??'发布未成功')+'。修正原因后可由主人明确重试。':'QQ空间发布结果未确认'+(r.error?'（'+r.error+'）':'')+'，原请求已持有，不自动重发。'});
+ const qqDeletionView=r=>({...qqView(r),ok:r.deletion.state==='confirmed',state:r.deletion.state,
+  ...(r.deletion.error&&r.deletion.state!=='confirmed'?{error:r.deletion.error}:{}),
+  message:r.deletion.state==='confirmed'?'QQ空间动态已删除，私人日记仍保留。':r.deletion.state==='failed'?'QQ空间动态删除失败：'+(r.deletion.error??'删除未成功')+'。':'QQ空间动态删除未确认'+(r.deletion.error?'：'+r.deletion.error:'')+'，已保留记录，未自动重发删除请求。'});
  function qqPermissions(visibility){const service=getQzone?.();assert.ok(service,'原QQ空间模块尚未接入');return {ok:true,platform:'qq',...resolveAudience(service.config(),visibility),connected:service.connected(),message:'使用原QQ空间受众规则；单次仅可收窄，接收通知首选不改变公开发布位置。'};}
  function qqPreview(date,visibility){const entry=diary.read(date);if(!entry.ok)return entry;
   const creativeLine=creativePublicLine(entry.creativeBadges);
@@ -143,27 +148,54 @@ export function createDiaryPublisher(options,route,{diary,run=exec,now=Date.now,
   const text=[entry.date+' · 伙伴活动',...entry.sources.map(s=>'整理了《'+s.title+'》的实际可用资料。'+(s.coverage?.vision?'仅分析抽帧，未完整播放。':'未分析画面或完整播放。')+'\n'+s.url),...(creativeLine?[creativeLine]:[]),'[鲸栖日记 '+id.slice(-16)+']'].join('\n\n');
   return {ok:true,platform:'qq',date:entry.date,revision:entry.revision,requestId:id,text,...audience,message:'仅含公开活动事实及脱敏创作摘要的QQ空间拟发布正文；请明确确认正文和受众，私人正文与通话细节不会直接发布。'};
  }
- async function submitQQ({id,date,revision,text,images=[],visibility,expectedAudience,beforeSend}){
-  const fingerprint=hash({text,images,visibility}),old=state.records[id];if(old){assert.equal(old.fingerprint,fingerprint,'空间发布请求与内容冲突');if(flights.has(id))await flights.get(id);return {...qqView(state.records[id]),duplicate:true};}
+ async function submitQQ({id,date,revision,text,images=[],visibility,expectedAudience,beforeSend,retry=false}){
+  const fingerprint=hash({text,images,visibility}),old=state.records[id];
+  if(old){
+   assert.equal(old.fingerprint,fingerprint,'空间发布请求与内容冲突');
+   if(flights.has(id))await flights.get(id);
+   const current=state.records[id];
+   if(!retry||current.state!=='failed')return {...qqView(current),duplicate:true};
+  }
   const service=getQzone?.();assert.ok(service,'原QQ空间模块尚未接入');const cfg=service.config();
   if(!cfg.enabled||cfg.dryRun||!service.connected())return {ok:false,platform:'qq',state:'channel-unavailable',message:'QQ尚未连接或处于试运行，未提交空间发布。'};
   assert.ok(typeof text==='string'&&text.trim()&&text.length<=16000,'空间正文为空或过长');assert.ok(Array.isArray(images)&&images.length<=4,'空间图片最多4张');
   const audience=resolveAudience(cfg,visibility);if(expectedAudience)assert.deepEqual(audience,expectedAudience,'空间受众已变化，请重新预览');
-  const record={id,scope,platform:'qq',date,revision,text,fingerprint,visibility:audience.visibility,state:'uncertain',createdAt:now()};state.records[id]=record;save();
-  const work=(async()=>{try{const result=await service.post(text,{images,visibility,beforeSend:()=>{assert.deepEqual(resolveAudience(service.config(),visibility),audience,'发布前空间受众已变化');beforeSend?.();}});
-    if(result.ok&&!result.dryRun&&typeof result.tid==='string'&&result.tid.trim()&&!/^(?:undefined|null|\[object)/.test(result.tid)){record.tid=result.tid;record.state='confirmed';}
-    else record.error=String(result.message??'未返回真实空间编号').slice(0,300);
-   }catch(error){record.error=String(error.message).slice(0,300);}record.checkedAt=now();save();return qqView(record);})();flights.set(id,work);try{return await work;}finally{flights.delete(id);}
+  const attempts=old?[...(old.attempts??[]),{id:old.id,state:old.state,error:old.error}]:[];
+  const record={id:attempts.length?id+'-attempt-'+attempts.length:id,attempts,scope,platform:'qq',date,revision,text,fingerprint,visibility:audience.visibility,state:'uncertain',createdAt:now()};state.records[id]=record;save();
+  const work=(async()=>{
+   let beforeSendFailed=false;
+   try{
+    const result=await service.post(text,{images,visibility,beforeSend:()=>{try{assert.deepEqual(resolveAudience(service.config(),visibility),audience,'发布前空间受众已变化');beforeSend?.();}catch(error){beforeSendFailed=true;throw error;}}});
+    if(result.ok&&!result.dryRun&&typeof result.tid==='string'&&result.tid.trim()&&!/^(?:undefined|null|\[object)/.test(result.tid)){record.tid=result.tid;record.state='confirmed';delete record.error;}
+    else{
+     if(beforeSendFailed||result.definiteFailure===true||result.definitelyNotSent===true||result.state==='failed'||(result.error&&isDefiniteFailure(result.error)))record.state='failed';
+     record.error=String(result.message??'未返回真实空间编号').slice(0,300);
+    }
+   }catch(error){
+    if(beforeSendFailed||isDefiniteFailure(error)||error?.definitelyNotSent===true||error?.definiteFailure===true)record.state='failed';
+    record.error=String(error?.message??error).slice(0,300);
+   }
+   record.checkedAt=now();save();return qqView(record);
+  })();
+  flights.set(id,work);try{return await work;}finally{flights.delete(id);}
  }
- async function qqPublish(date,approvedText,visibility){const draft=qqPreview(date,visibility);if(!draft.ok)return draft;
+ async function qqPublish(date,approvedText,visibility,{retry=false}={}){const draft=qqPreview(date,visibility);if(!draft.ok)return draft;
   assert.equal(approvedText,draft.text,'需要主人确认完整QQ空间正文');assert.equal(visibility,draft.visibility,'需要明确确认QQ空间受众');
   const {ugc_right,target_uins}=draft,expectedAudience={ugc_right,visibility:draft.visibility,label:draft.label,...(target_uins?{target_uins}:{})};
-  return submitQQ({id:draft.requestId,date:draft.date,revision:draft.revision,text:draft.text,visibility,expectedAudience,beforeSend:()=>assert.equal(qqPreview(date,visibility).text,draft.text,'日记版本已变化')});
+  return submitQQ({id:draft.requestId,date:draft.date,revision:draft.revision,text:draft.text,visibility,expectedAudience,retry,beforeSend:()=>assert.equal(qqPreview(date,visibility).text,draft.text,'日记版本已变化')});
  }
  function qqCheck(date){const record=Object.values(state.records).filter(r=>r.platform==='qq'&&r.date===date).sort((a,b)=>b.revision-a.revision||b.createdAt-a.createdAt)[0];return record?qqView(record):{ok:false,platform:'qq',state:'not-published',message:'该日日记没有QQ空间提交记录。'};}
  async function qqRemove(date){const record=Object.values(state.records).filter(r=>r.platform==='qq'&&r.date===date&&r.state==='confirmed').sort((a,b)=>b.revision-a.revision||b.createdAt-a.createdAt)[0];if(!record)return qqCheck(date);
-  if(record.deletion)return {...qqView(record),ok:record.deletion.state==='confirmed',state:record.deletion.state};const service=getQzone?.();if(!service?.connected())return {ok:false,state:'channel-unavailable'};
-  record.deletion={state:'uncertain',at:now()};save();try{await service.remove(record.tid);record.deletion.state='confirmed';}catch{}save();return {...qqView(record),ok:record.deletion.state==='confirmed',state:record.deletion.state};
+  if(record.deletion)return qqDeletionView(record);const service=getQzone?.();if(!service?.connected())return {ok:false,platform:'qq',state:'channel-unavailable',message:'QQ尚未连接或处于试运行，未提交空间删除。'};
+  record.deletion={state:'uncertain',at:now()};save();
+  try{
+   await service.remove(record.tid);
+   record.deletion.state='confirmed';delete record.deletion.error;
+  }catch(error){
+   if(isDefiniteFailure(error)||error?.definitelyNotSent===true)record.deletion.state='failed';
+   record.deletion.error=String(error?.message??error).slice(0,300);
+  }
+  save();return qqDeletionView(record);
  }
  return {preview,permissions,publish,check,remove,reconcile,qq:{preview:qqPreview,permissions:qqPermissions,publish:qqPublish,check:qqCheck,remove:qqRemove},
   postQQ:({requestId,...input})=>submitQQ({id:'whalenest-qzone-post-'+hash([scope,requestId]),...input})};

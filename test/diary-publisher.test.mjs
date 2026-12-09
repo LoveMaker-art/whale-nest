@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {readState,writeState} from '../src/state.mjs';
 import {createDiaryPublisher} from '../src/diary-publisher.mjs';
+import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 async function fixture(t){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-diary-publisher-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));const route={channel:'clawchat',account:'test',sender:'owner',conversation:'dm',kind:'private'},options={instanceId:'test',dataDir,owners:[route],activities:{momentPublicationEnabled:false},clawchat:{route,delivery:{connectBin:'/fixture/core',configPath:'/fixture/config'}}};let revision=1,hideFeed=false,writeStatus='succeeded',visibility=['owner'],publish='allow',del='ask',lost=false;const calls=[];
  const diary={read:date=>({ok:true,date:date??'2026-11-14',revision,sources:[{title:'真实公开资料',url:'https://www.bilibili.com/video/BV1xx411c7mD'}],reflection:'TEST_PRIVATE_REFLECTION',message:'TEST_PRIVATE_DIARY'})};let saved,qzone;
  const readStatus=async(name,id)=>{assert.equal(name,'clawchat_create_moment');assert.ok(id.startsWith('whalenest-diary-publish-'));return {status:'succeeded',result:{moment:saved}};};
@@ -81,4 +82,67 @@ test('QQ publishing validates the explicit audience, refuses offline sends and h
  const p=f.create(),date='2026-11-14',draft=p.qq.preview(date,'friends');await assert.rejects(p.qq.publish(date,draft.text,'all'),/受众/);
  assert.equal((await p.qq.publish(date,draft.text,'friends')).state,'channel-unavailable');assert.equal(posts,0);connected=true;
  assert.equal((await p.qq.publish(date,draft.text,'friends')).state,'uncertain');assert.equal((await f.create().qq.publish(date,draft.text,'friends')).state,'uncertain');assert.equal(posts,1);assert.equal((await f.create().check(date)).state,'not-published');
+});
+test('P0-7: QQ submitQQ distinguishes definite failure (retryable with retry=true and exposes error) from real uncertain timeout (blocks even retry=true)',async t=>{
+ const f=await fixture(t);let posts=0,mode='definite';
+ f.setQzone({
+  config:()=>({enabled:true,dryRun:false,diary:{visibility:'friends'}}),
+  connected:()=>true,
+  post:async()=>{
+   posts++;
+   if(mode==='definite')throw new OneBotError('send_qzone_msg',{status:'failed',retcode:100,message:'qzone rejected'});
+   if(mode==='timeout')throw new OneBotError('send_qzone_msg',{message:'超时'},{uncertain:true});
+   return {ok:true,tid:'qzone-retry-ok'};
+  },
+ });
+ const p=f.create(),date='2026-11-14',draft=p.qq.preview(date,'friends');
+ const failed=await p.qq.publish(date,draft.text,'friends');
+ assert.equal(failed.state,'failed');
+ assert.equal(failed.canRetry,true);
+ assert.match(failed.error,/qzone rejected/);
+ assert.match(failed.message,/qzone rejected/);
+ const checked=p.qq.check(date);
+ assert.equal(checked.state,'failed');
+ assert.match(checked.error,/qzone rejected/);
+ // Without retry=true, does not repost
+ const dup=await p.qq.publish(date,draft.text,'friends');
+ assert.equal(dup.duplicate,true);assert.equal(posts,1);
+ // With retry=true after definite failure, retries and confirms
+ mode='ok';
+ const retried=await p.qq.publish(date,draft.text,'friends',{retry:true});
+ assert.equal(retried.state,'confirmed');assert.equal(retried.tid,'qzone-retry-ok');assert.equal(posts,2);
+
+ // Real timeout stays uncertain and blocks even retry=true
+ f.revise();
+ mode='timeout';
+ const draft2=p.qq.preview(date,'friends');
+ const uncertain=await p.qq.publish(date,draft2.text,'friends');
+ assert.equal(uncertain.state,'uncertain');
+ assert.equal(uncertain.canRetry,false);
+ assert.match(uncertain.error,/超时/);
+ const blocked=await p.qq.publish(date,draft2.text,'friends',{retry:true});
+ assert.equal(blocked.state,'uncertain');assert.equal(blocked.duplicate,true);assert.equal(posts,3);
+});
+test('P2-11: qqRemove preserves deletion.error and returns clear failure message instead of swallowing errors',async t=>{
+ const f=await fixture(t);let deletes=0;
+ f.setQzone({
+  config:()=>({enabled:true,dryRun:false,diary:{visibility:'friends'}}),
+  connected:()=>true,
+  post:async()=>({ok:true,tid:'qzone-del-1'}),
+  remove:async()=>{deletes++;throw new OneBotError('delete_qzone_msg',{status:'failed',retcode:403,message:'delete permission denied'});},
+ });
+ const p=f.create(),date='2026-11-14',draft=p.qq.preview(date,'friends');
+ assert.equal((await p.qq.publish(date,draft.text,'friends')).state,'confirmed');
+ const removed=await p.qq.remove(date);
+ assert.equal(removed.ok,false);
+ assert.match(removed.error,/delete permission denied/);
+ assert.match(removed.message,/删除/);
+ assert.match(removed.message,/delete permission denied/);
+ assert.ok(!removed.message.includes('已返回确认编号'));
+ // Persisted in state file
+ const saved=Object.values(readState(join(f.options.dataDir,'diary-publications.json')).records).find(r=>r.platform==='qq');
+ assert.match(saved.deletion.error,/delete permission denied/);
+ // Repeat call preserves error and does not double-delete
+ const repeat=await p.qq.remove(date);
+ assert.equal(deletes,1);assert.equal(repeat.ok,false);assert.match(repeat.error,/delete permission denied/);
 });

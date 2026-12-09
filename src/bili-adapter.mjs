@@ -11,6 +11,8 @@ import {localClock} from './companion-policy.mjs';
 import {readState,writeState} from './state.mjs';
 import {avatarSource} from '../vendor/aurabot/src/modules/profile/index.js';
 import {readBiliVideo,biliReadingGuide} from './bili-subtitles.mjs';
+import {isControlledBiliLoginQr} from './bili-account.mjs';
+import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 
 export const biliCallContext=new AsyncLocalStorage();
 const log={debug(){},info(){},warn(){}};
@@ -68,7 +70,7 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
   });
  }};}
  function onRead(read){const call=biliCallContext.getStore();if(!call?.owner||call.readThroughLedger)return;
-  const saved=activities.recordRead(read,{sessionId:call.sessionId,requestId:call.requestId,trigger:call.job?'automatic':'manual',jobId:call.job?.id,
+  const saved=activities.recordRead(read,{sessionId:call.sessionId,requestId:call.requestId,route:call.route,trigger:call.job?'automatic':'manual',jobId:call.job?.id,
    ...(call.job?discovery.readContext(read):{})});call.activityId=saved.activityId;
  }
  function onHistory(item){const call=biliCallContext.getStore();if(call?.activityId)activities.annotate(call.activityId,item);}
@@ -107,8 +109,25 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
     },
    }};
   backend=originalModule.setup(wrapped);
-  originalRegister(where=>config().bili.enabled&&where.level==='full'&&where.chat.kind==='private'&&String(where.chat.userId)===getConfig().ownerQQ
-   ?[...activityTools(activities,where.sessionId,{backgroundJob:exec=>policy.nativeJob(exec.agent.session)}),...features.tools(where.sessionId)].map(t=>withTool(t,where,false)):[]);
+  originalRegister(where=>{
+   if(!(config().bili.enabled&&where.level==='full'&&where.chat.kind==='private'&&String(where.chat.userId)===getConfig().ownerQQ))return [];
+   const routeForWhere=()=>getRoute(where.sessionId,where.chat);
+   const deliverLoginQr=async(imagePath)=>{
+    const call=biliCallContext.getStore();
+    if(!call?.owner||call.route?.channel!=='qq')return null;
+    assert.ok(isControlledBiliLoginQr(options,imagePath),'只允许发送受控B站登录二维码');
+    const cfg=getConfig();
+    if(!options.qq?.enabled||!cfg?.enabled||cfg?.dryRun||host.core.onebot?.state!=='connected')return {state:'failed',error:'QQ未连接或未启用'};
+    try{
+     const ack=await sendImage(call,imagePath);
+     if(ack?.message_id||ack?.messageId)return {state:'confirmed',messageId:String(ack.message_id??ack.messageId)};
+     return {state:'uncertain',error:'QQ图片发送回执未确认'};
+    }catch(error){
+     return {state:isDefiniteFailure(error)||error?.definitelyNotSent===true?'failed':'uncertain',error:String(error?.message??error).slice(0,300)};
+    }
+   };
+   return [...activityTools(activities,where.sessionId,{backgroundJob:exec=>policy.nativeJob(exec.agent.session),getRoute:routeForWhere}),...features.tools(where.sessionId,{deliverLoginQr,getRoute:routeForWhere})].map(t=>withTool(t,where,false));
+  });
   host.context(({chat})=>chat.kind==='private'&&String(chat.userId)===getConfig().ownerQQ?[biliReadingGuide,activities.context(),features.inbox.context()].filter(Boolean).join('\n'):'');
   return backend;
  }};}

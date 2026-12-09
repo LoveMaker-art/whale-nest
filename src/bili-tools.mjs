@@ -5,7 +5,8 @@ import {resolve,relative,isAbsolute,join,basename} from 'node:path';
 import {createBiliApi,findVideoId,UA} from '../vendor/aurabot/src/bili/api.js';
 import {defineTool as aurabotTool,str,int,bool} from '../vendor/aurabot/src/tools/tools.js';
 import {createBiliHttp} from './bili-http.mjs';
-import {createBiliAccount} from './bili-account.mjs';
+import {createBiliAccount,isControlledBiliLoginQr} from './bili-account.mjs';
+import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 import {nativeOperationId,requireManualOwnerTurn} from './native-tool.mjs';
 import {sniffMedia} from './media.mjs';
 import {createBiliRules} from './bili-rules.mjs';
@@ -40,12 +41,12 @@ export function createBiliFeatures(options,route,{activities,policy,fetchImpl=fe
   }
   const mime=sniffMedia(bytes);assert.ok(['image/png','image/jpeg','image/gif','image/webp'].includes(mime),'不支持的图片内容');return {bytes,name,mime};
  }
- function tools(sessionId){
+ function tools(sessionId,{deliverLoginQr,getRoute}={}){
   const manual=(ctx)=>{requireManualOwnerTurn(ctx);assert.ok(!policy?.nativeJob(ctx.agent.session),'后台任务不能操作账号');return nativeOperationId(ctx);};
   const mutation=(ctx,kind,input,action)=>account.mutate({requestId:sessionId+':'+manual(ctx),kind,input},action);
   const target={bvid:str('视频BV号、av号、纯数字aid或链接')};
   return [
-   defineTool({name:'bili_scan',description:'主人手动发起一次B站兴趣资料读取并保存经历；可给direction/query或定点bvid，不自动登录或互动。',properties:{query:str('兴趣关键词'),direction:str('旧兴趣方向参数'),bvid:str('可选：定点读取视频，给出时不搜索')},execute:(a,c)=>activities.run({...(a.bvid?{link:a.bvid}:{query:a.query??a.direction}),sessionId,requestId:manual(c),signal:c.signal})}),
+   defineTool({name:'bili_scan',description:'主人手动发起一次B站兴趣资料读取并保存经历；可给direction/query或定点bvid，不自动登录或互动。',properties:{query:str('兴趣关键词'),direction:str('旧兴趣方向参数'),bvid:str('可选：定点读取视频，给出时不搜索')},execute:(a,c)=>activities.run({...(a.bvid?{link:a.bvid}:{query:a.query??a.direction}),sessionId,requestId:manual(c),signal:c.signal,...(getRoute?{route:getRoute()}:{})})}),
    defineTool({name:'bili_whoami',description:'核验当前B站登录状态和账号UID；不生成二维码，不返回凭据。',properties:{},execute:()=>account.whoami(http)}),
    defineTool({name:'bili_subtitle',description:'读取平台已有字幕语言正文，保留实际分P、语言、轨道和时间轴。首次传bvid或链接；续读传snapshotVersion、nextCursor作为cursor，不重新下载。读到nextCursor=null才到范围末尾；无字幕、需登录和失败分开返回。',properties:{...target,page:int('分P；未提供时跟随链接p参数'),language:str('auto/zh/en，默认auto'),snapshotVersion:str('上次字幕快照编号'),cursor:str('上次返回的nextCursor'),fromSeconds:int('起始秒数'),toSeconds:int('结束秒数'),num:int('每页段数1—100，默认100'),refresh:bool('明确重新查询上游轨道时使用')},execute:async a=>{
     if(a.snapshotVersion&&!a.refresh){const source=subtitles.get(a.snapshotVersion);if(a.bvid){const id=findVideoId(String(a.bvid));assert.ok(id&&(id.bvid&&id.bvid===source.video.bvid||id.aid&&String(id.aid)===String(source.video.aid)),'字幕快照与视频不一致');}
@@ -68,7 +69,31 @@ export function createBiliFeatures(options,route,{activities,policy,fetchImpl=fe
     return mutation(c,'dynamic',{text,images,scheduleTime,topicId},async()=>{const pictures=[];for(const source of images){const data=await image(source);pictures.push(await http.uploadImage(data.bytes,data));}return http.sendDynamic(text,{pictures,scheduleTime,topic});});}}),
    defineTool({name:'bili_status',description:'查看B站账号、经历、操作额度/回执、监控状态与后台模型额度，无凭据输出。',properties:{},execute:()=>({ok:true,account:account.status(),activities:activities.list(5),operations:account.receipts(),rules:rules.status(account.status().uid),inbox:inbox.status(),background:policy?.status(),message:'状态来自本实例持久记录，登录有效性请使用bili_whoami。'})}),
    defineTool({name:'bili_inbox',description:'主人私聊查看B站私信、@和回复。check只发GET并显示实际结果，不自动回复或主动标已读；status/list查本地状态，dismiss仅本地标记处理。自动监控用bili_config的watchOn启用，通知不调用模型并共用联系限制。',properties:{action:str('status/check/list/dismiss，默认status'),limit:int('list数量1—100，默认20'),key:str('dismiss的消息key')},execute:async(a,c)=>{const action=a.action??'status';if(action==='status')return {ok:true,...inbox.status()};if(action==='list')return {ok:true,items:inbox.list(a.limit??20)};manual(c);if(action==='dismiss')return inbox.dismiss(a.key);assert.equal(action,'check','未知收件箱操作');return inbox.scan({manual:true});}}),
-   defineTool({name:'bili_login_start',description:'仅当主人现在明确要求登录B站时生成本地二维码；不代替主人扫码，不自动轮询。将返回的真实PNG用原通道发送给主人。',properties:{},execute:(_a,c)=>account.start(sessionId+':'+manual(c))}),
+   defineTool({name:'bili_login_start',description:'仅当主人现在明确要求登录B站时生成本地二维码；不代替主人扫码，不自动轮询。在QQ主人私聊中会直接把二维码发给主人（返回qrDelivery=confirmed时不要再重复发送）；在其他通道将返回的真实PNG用原通道发送给主人。',properties:{},execute:async(_a,c)=>{
+    const result=await account.start(sessionId+':'+manual(c));
+    if(!deliverLoginQr||!result?.ok||result.state!=='waiting'||!result.imagePath)return result;
+    const currentRoute=getRoute?.();
+    if(currentRoute&&currentRoute.channel!=='qq')return result;
+    assert.ok(isControlledBiliLoginQr(options,result.imagePath),'只允许发送受控B站登录二维码');
+    if(result.qrDelivery?.state==='confirmed')return {...result,qrDelivery:'confirmed',...(result.qrDelivery.messageId?{messageId:result.qrDelivery.messageId}:{}),message:'B站登录二维码已发送到当前 QQ 私聊，请主人扫码登录；无需重复发送二维码，轮询不会自动继续。'};
+    if(result.qrDelivery?.state==='uncertain')return {...result,qrDelivery:'uncertain',...(result.qrDelivery.error?{error:result.qrDelivery.error}:{}),message:'B站登录二维码发送结果未确认，请先确认是否已收到二维码，不要重复发送。'};
+    account.noteQrDelivery?.(result.challengeId,{state:'uncertain'});
+    let delivery;
+    try{delivery=await deliverLoginQr(result.imagePath,result);}
+    catch(error){delivery={state:isDefiniteFailure(error)||error?.definitelyNotSent===true?'failed':'uncertain',error:String(error?.message??error).slice(0,300)};}
+    if(!delivery){account.noteQrDelivery?.(result.challengeId,null);return result;}
+    if(delivery.state==='confirmed'||delivery.messageId||delivery.message_id){
+     const messageId=String(delivery.messageId??delivery.message_id);
+     account.noteQrDelivery?.(result.challengeId,{state:'confirmed',messageId});
+     return {...result,qrDelivery:'confirmed',messageId,message:'B站登录二维码已直接发送到当前 QQ 私聊，请主人用手机 B 站扫码；无需再调用发图工具，扫码后再调用 bili_login_poll。'};
+    }
+    if(delivery.state==='failed'){
+     account.noteQrDelivery?.(result.challengeId,{state:'failed',...(delivery.error?{error:delivery.error}:{})});
+     return {...result,qrDelivery:'failed',...(delivery.error?{error:delivery.error}:{}),message:'B站登录二维码已生成，但 QQ 发送失败（确认未发出）：'+(delivery.error??'QQ未连接')+'。'};
+    }
+    account.noteQrDelivery?.(result.challengeId,{state:'uncertain',...(delivery.error?{error:delivery.error}:{})});
+    return {...result,qrDelivery:'uncertain',...(delivery.error?{error:delivery.error}:{}),message:'B站登录二维码已生成，但 QQ 发送回执未确认；请先确认是否已收到二维码，不要重复发送。'};
+   }}),
    defineTool({name:'bili_login_poll',description:'主人发起登录后检查一次扫码状态。过期、缺凭据、核验失败均不冒充成功；不自动轮询。key是本地不透明编号，不是平台凭据。',properties:{challengeId:str('当前主人登录编号'),key:str('兼容旧参数：start返回的本地key编号')},execute:(a,c)=>{manual(c);return account.poll(a.challengeId??a.key);}}),
    defineTool({name:'bili_setup',description:'检查Node内置B站接线，无需安装Python/MCP；不会生成二维码或登录。',properties:{},execute:()=>({ok:true,backend:'Aurabot Node + WhaleNest adapters',node:process.version,account:account.status(),automaticAccountWrites:false,message:'内置接线已装载；不以安装完成代替真实登录或账号操作验收。'})}),
    defineTool({name:'bili_config',description:'查看/修改活动及B站规则。视频筛选minViews/minAgeDays；消息inboxOn/inboxUids/inboxOnceOnly/inboxMaxRemind/inboxPerDay；监控watchOn/watchDm/watchAt/watchInterval(60—1800秒)/watchScope(valley或always)；发布dynamicOn/dynamicPerDay/dynamicGapMin；其他账号操作reply/message/interact的PerDay与GapMin。perDay/gapMin仍映射统一陪伴策略。不会提高后台模型硬额度或开启自动账号写操作。',properties:{action:str('status/update/logout，默认status'),patch:{type:'object',additionalProperties:true,description:'配置补丁，未知字段拒绝；PerDay为null表示该类不另设日限，0禁止；force不能绕过次数/间隔'}},execute:(a,c)=>{if((a.action??'status')==='logout'){manual(c);return account.logout();}assert.ok(['status','update'].includes(a.action??'status'));if(a.patch){manual(c);configure(a.patch);}return {ok:true,account:account.status(),automaticAccountWrites:false,activitySettings:policy?.status().settings,rules:rules.status(account.status().uid),inbox:inbox.status(),message:'配置已持久保存；watchOn默认关闭，账号操作次数与间隔不受force绕过，后台模型硬上限保持实例配置。'};}}),

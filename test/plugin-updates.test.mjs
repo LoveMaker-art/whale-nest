@@ -954,3 +954,82 @@ test('unlinking QQ after scheduling/confirming an update prioritizes cancel and 
   assert.equal(notice2.route.channel,'clawchat');
   assert.equal(f2.service.active(),false);
 });
+
+test('P1-12: plugin-update-available respects quiet hours and paused, uncertain worker direct delivery respects deferQuietHours, and host.identity().idle senses in-flight QQ turns', async t => {
+  // 1. plugin-update-available 6h check respects quiet hours & paused (via offpeak and companion-policy.json)
+  const f1 = await fixture(t);
+  let at = Date.parse('2026-12-07T18:00:00Z'); // 02:00 Asia/Shanghai (quiet hours for 9..23)
+  let discoverCalls = 0;
+  const notices = [];
+  const policyFile = join(f1.options.dataDir, 'companion-policy.json');
+  writeState(policyFile, { schema: 2, settings: { paused: false, timezone: 'Asia/Shanghai', awakeFrom: 9, awakeTo: 23 }, lastOwnerAt: at - 60 * 60_000 });
+  const service = createPluginUpdates(f1.options, join(f1.options.dataDir, 'instance.json'), {
+    now: () => at,
+    host: f1.host,
+    connector: f1.connector,
+    discover: async () => { discoverCalls++; return release; },
+    target: () => ({ ok: true, route: clawchat }),
+    notify: intent => notices.push(intent),
+  });
+  // Quiet hours -> suppressed (no discover / no notice)
+  await service.tick();
+  assert.equal(discoverCalls, 0, 'Quiet hours must suppress plugin-update-available background check');
+  assert.equal(notices.length, 0);
+  // Daytime (10:00+08 = 02:00Z) but paused -> suppressed
+  at = Date.parse('2026-12-08T02:00:00Z');
+  writeState(policyFile, { schema: 2, settings: { paused: true, timezone: 'Asia/Shanghai', awakeFrom: 9, awakeTo: 23 }, lastOwnerAt: at - 60 * 60_000 });
+  await service.tick();
+  assert.equal(discoverCalls, 0, 'Paused policy must suppress plugin-update-available background check');
+  assert.equal(notices.length, 0);
+  // Daytime + unpaused -> runs and queues notice
+  writeState(policyFile, { schema: 2, settings: { paused: false, timezone: 'Asia/Shanghai', awakeFrom: 9, awakeTo: 23 }, lastOwnerAt: at - 60 * 60_000 });
+  await service.tick();
+  assert.equal(discoverCalls, 1);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].source, 'plugin-update-available');
+
+  // 2. plugin-update-worker uncertain direct path respects deferQuietHours for offpeak schedules
+  const f2 = await fixture(t, 'unknown');
+  let nightClock = Date.parse('2026-12-07T18:00:00Z'); // 02:00 Asia/Shanghai
+  writeState(join(f2.options.dataDir, 'companion-policy.json'), {
+    schema: 2,
+    settings: { paused: false, timezone: 'Asia/Shanghai', awakeFrom: 9, awakeTo: 23 },
+    lastOwnerAt: nightClock - 60 * 60_000,
+  });
+  await f2.service.perform(clawchat, { action: 'check' }, '检查更新');
+  const nightJob = await f2.service.perform(clawchat, { action: 'confirm', version: next, schedule: 'night' }, '半夜悄悄更');
+  // Transition scheduled -> queued as if night trigger fired
+  writeState(updateProgress(f2.options, nightJob.jobId), { phase: 'queued', schedule: 'night', updatedAt: nightClock });
+  let directSends = 0;
+  const directDelivery = { async sendText() { directSends++; return { messageId: 'uncertain-night-' + directSends }; } };
+  const nightRes = await executePluginUpdate(f2.options, nightJob.jobId, {
+    ...f2, now: () => nightClock, delivery: directDelivery, deferTerminalDelivery: true,
+  });
+  assert.equal(nightRes.phase, 'uncertain');
+  assert.equal(directSends, 0, 'Uncertain worker direct delivery must respect quiet hours for offpeak schedules');
+  // Morning arrives (10:00+08 = 02:00Z) -> next worker run delivers the pending uncertain notice
+  const morningClock = Date.parse('2026-12-08T02:00:00Z');
+  await executePluginUpdate(f2.options, nightJob.jobId, {
+    ...f2, now: () => morningClock, delivery: directDelivery, deferTerminalDelivery: true,
+  });
+  assert.equal(directSends, 1, 'Uncertain notice must deliver once quiet hours end');
+
+  // 3. host.identity().idle checks read-only QQ in-flight turn marker before restart
+  const f3 = await fixture(t);
+  const host = connectUpdateHost(f3.options, {
+    runSync: (_bin, args) => args[0].endsWith('/platform-query.mjs')
+      ? JSON.stringify([{ pluginId, version: current, status: 'active', source: { type: 'local', path: '/fixture' }, target: 'linux-x64', integrity: 'sha256-fixture' }])
+      : JSON.stringify({ agents: { agent: { runtime: { pluginId, capabilityId: 'deepseek-harness' } } } }),
+    run: async () => ({ stdout: JSON.stringify({ ownerId: clawchat.sender, conversationId: clawchat.conversation, available: true, connected: true, running: 0, queued: 0 }) }),
+  });
+  assert.equal((await host.identity()).idle, true);
+  const qqTurnsFile = join(f3.options.dataDir, 'aurabot', 'qq-active-turns.json');
+  writeState(qqTurnsFile, { active: true, count: 1, pid: process.pid, updatedAt: Date.now() });
+  assert.equal((await host.identity()).idle, false, 'Active in-flight QQ turn must mark host.identity().idle as false');
+  // Stale dead pid does not block forever
+  writeState(qqTurnsFile, { active: true, count: 1, pid: 999999999, updatedAt: Date.now() });
+  assert.equal((await host.identity()).idle, true, 'Stale QQ turn marker from dead PID must not block updates');
+  // Cleared marker restores idle=true
+  writeState(qqTurnsFile, { active: false, count: 0, pid: process.pid, updatedAt: Date.now() });
+  assert.equal((await host.identity()).idle, true);
+});

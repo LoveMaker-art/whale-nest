@@ -311,3 +311,119 @@ if (args[0] === '__clawnest-state') {
   await assert.rejects(regularSender.send({filePath:saved.artifact.path,requestId:'regular-over-16mib'}),/超过限制/);
  }
 });
+
+test('P0-6: temporary QQ disconnect does not set permanent deliveryHeld and delivers after reconnect; unbound QQ stops QQ delivery and falls back to ClawChat',async t=>{
+ const f=await fixture(t),notices=[];await f.adapter.close();
+ const native=f.deps.getNative();
+ const adapter=createSongAdapter(f.options,{...f.deps,queueNotice:n=>notices.push(n)});t.after(()=>adapter.close());adapter.module().setup(f.api);
+ const created=await adapter.create(args,{sessionId:'qq-session'},actor('qq-offline','请唱一首晚安歌',{channel:'qq'}));
+ // QQ disconnects before delivery
+ native.onebot.state='disconnected';
+ await adapter.advance(created.operationId);
+ const waiting=f.client.inspect(created.operationId);
+ assert.equal(waiting.state,'saved');
+ assert.ok(!waiting.deliveryHeld,'Temporary QQ disconnect must not set permanent deliveryHeld');
+ assert.equal(f.counts.qqSends,0);
+ // QQ reconnects -> tick automatically delivers to QQ
+ native.onebot.state='connected';
+ await adapter.tick();
+ const delivered=f.client.inspect(created.operationId);
+ assert.equal(delivered.delivery?.state,'confirmed');
+ assert.equal(delivered.delivery?.route?.channel,'qq');
+ assert.equal(f.counts.qqSends,1);
+
+ // Unbound QQ stops QQ delivery and falls back to verified ClawChat owner
+ const created2=await adapter.create(args,{sessionId:'qq-session'},actor('qq-unbound','再唱一首',{channel:'qq'}));
+ f.options.owners=[cc];
+ f.options.qq.enabled=false;
+ await adapter.advance(created2.operationId);
+ const fallback=f.client.inspect(created2.operationId);
+ assert.equal(fallback.state,'saved');
+ assert.equal(f.counts.qqSends,1,'Unbound QQ must not receive song');
+ assert.equal(fallback.delivery?.state,'confirmed');
+ assert.equal(fallback.delivery?.route?.channel,'clawchat');
+ assert.equal(f.counts.sends,1);
+});
+
+test('P1-3: QQ sing_song and companion_songs omit 8898 page URL while ClawChat retains it, and QQ guidance omits 8898 link instruction',async t=>{
+ const {songGuide,songGuideForQQ}=await import('../src/song-guidance.mjs');
+ assert.match(songGuide,/完整 URL 单独放一行/);
+ assert.ok(!songGuideForQQ.includes('完整 URL 单独放一行'),'QQ song guide must not instruct pasting 8898 URL');
+ assert.match(songGuideForQQ,/ClawChat/);
+
+ const f=await fixture(t);await f.adapter.close();
+ f.options.singing.playback={enabled:true};
+ await writeFile(join(f.root,'song-liveware.json'),JSON.stringify({binding:cc.account,owner:cc.sender,url:'https://app-test.apps.clawling.io/'}));
+ const rules=[];
+ const adapter=createSongAdapter(f.options,f.deps);t.after(()=>adapter.close());
+ adapter.module().setup({...f.api,rule:fn=>rules.push(fn)});
+ assert.equal(rules.length,1);
+ const qqRuleText=rules[0]('private').join('\n');
+ assert.ok(!qqRuleText.includes('完整 URL 单独放一行'),'Module rule for QQ must use QQ-safe song guidance');
+
+ const qqCreated=await adapter.create(args,{sessionId:'qq-session'},actor('qq-song','唱首歌',{channel:'qq'}));
+ assert.equal(qqCreated.page,null,'QQ create must suppress private 8898 page URL');
+ const qqList=await adapter.managementTool(qq,'qq-session').execute({action:'list'},actor('qq-list','列表',{channel:'qq'}));
+ assert.equal(qqList.items[0].page,null,'QQ list must suppress private 8898 page URL');
+ const qqStatus=await adapter.managementTool(qq,'qq-session').execute({action:'status',operationId:qqCreated.operationId},actor('qq-status','状态',{channel:'qq'}));
+ assert.equal(qqStatus.page,null,'QQ status must suppress private 8898 page URL');
+ const qqInspect=await adapter.managementTool(qq,'qq-session').execute({action:'inspect',operationId:qqCreated.operationId},actor('qq-inspect','详情',{channel:'qq'}));
+ assert.equal(qqInspect.page,null,'QQ inspect must suppress private 8898 page URL');
+
+ const ccStatus=await adapter.managementTool(cc,'cc-session').execute({action:'status',operationId:qqCreated.operationId},actor('cc-status','状态'));
+ assert.match(ccStatus.page,/^https:\/\/app-test\.apps\.clawling\.io\/song\//,'ClawChat must retain 8898 page URL');
+});
+
+test('P1-4 & P2-14: large QQ song avoids base64 bloat, HTTP 413 falls back to upload_private_file with sanitized filename, cross-route ClawChat send is not blocked by QQ uncertain, and notice ID includes phase',async t=>{
+ const f=await fixture(t),notices=[];await f.adapter.close();
+ // Configure a low qqBase64MaxBytes threshold to test large-file path mode cleanly
+ f.options.singing.qqBase64MaxBytes=8;
+ const native=f.deps.getNative();
+ const seenSegments=[],seenUploads=[];
+ native.hub.sendSegments=async(_chat,segments)=>{
+  seenSegments.push(segments[0].data.file);
+  throw new OneBotError('send_private_msg',{message:'网关响应无法解析（HTTP 413）'},{uncertain:true});
+ };
+ native.onebot.call=async(action,params)=>{
+  seenUploads.push({action,file:params.file,name:params.name});
+  return {};
+ };
+ const adapter=createSongAdapter(f.options,{...f.deps,queueNotice:n=>notices.push(n)});t.after(()=>adapter.close());adapter.module().setup(f.api);
+ const badTitleArgs={...args,title:'../坏/歌:名?*<>"|'};
+ const created=await adapter.create(badTitleArgs,{sessionId:'qq-session'},actor('big-qq','唱一首',{channel:'qq'}));
+ await adapter.advance(created.operationId);
+ assert.equal(seenSegments.length,1);
+ assert.ok(!seenSegments[0].startsWith('base64://'),'Large QQ song must not unconditionally encode base64');
+ assert.ok(seenSegments[0].startsWith('file://'),'Large QQ song uses local safe file URL');
+ assert.equal(seenUploads.length,1,'Non-JSON HTTP 413 must fall back to upload_private_file');
+ assert.equal(seenUploads[0].action,'upload_private_file');
+ assert.ok(!seenUploads[0].file.startsWith('base64://'),'Large fallback upload must not encode base64');
+ assert.ok(!/[<>:"/\\|?*]/.test(seenUploads[0].name),'upload_private_file filename must be sanitized');
+ assert.ok(seenUploads[0].name.endsWith('.mp3'));
+ assert.equal(f.client.inspect(created.operationId).delivery?.state,'confirmed');
+
+ // Cross-route isolation: QQ uncertain blocks QQ resend, does NOT block ClawChat send
+ let uncertainQQCalls=0;
+ native.hub.sendSegments=async()=>{uncertainQQCalls++;throw new OneBotError('send_private_msg',{message:'超时'},{uncertain:true});};
+ const created2=await adapter.create(args,{sessionId:'qq-session'},actor('qq-uncertain','再来一首',{channel:'qq'}));
+ await adapter.advance(created2.operationId);
+ assert.equal(f.client.inspect(created2.operationId).delivery?.state,'uncertain');
+ assert.equal(uncertainQQCalls,1);
+ // Same QQ route still blocked
+ const qqRetry=await adapter.managementTool(qq,'qq-session').execute({action:'send',operationId:created2.operationId},actor('qq-retry','重发',{channel:'qq'}));
+ assert.equal(qqRetry.state,'uncertain');
+ assert.equal(uncertainQQCalls,1,'QQ uncertain must still block duplicate QQ send');
+ // ClawChat send is NOT blocked by QQ uncertain
+ const ccSend=await adapter.managementTool(cc,'cc-session').execute({action:'send',operationId:created2.operationId},actor('cc-send','发到ClawChat'));
+ assert.equal(ccSend.state,'confirmed','ClawChat send must not be deadlocked by QQ uncertain');
+ assert.equal(f.counts.sends,1);
+ // Going back to QQ still remembers QQ uncertain and blocks duplicate QQ send
+ const qqRetryAfterCC=await adapter.managementTool(qq,'qq-session').execute({action:'send',operationId:created2.operationId},actor('qq-retry-2','再发QQ',{channel:'qq'}));
+ assert.equal(qqRetryAfterCC.state,'uncertain');
+ assert.equal(uncertainQQCalls,1,'QQ uncertain record must remain isolated after ClawChat send');
+
+ // P2-14: notice() ID includes phase so two notices for same requestId+state do not collide
+ const unconfirmedNotice=notices.find(n=>n.replyNotice?.kind==='song:send-unconfirmed');
+ assert.ok(unconfirmedNotice);
+ assert.equal(unconfirmedNotice.id,'whalenest-song-notice-'+hash([created2.operationId,'saved','send-unconfirmed']));
+});

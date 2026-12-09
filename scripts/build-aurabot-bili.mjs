@@ -69,5 +69,11 @@ export async function buildAurabotBili(root,provenance){
   'const src = api.biliPorts?.avatarSource ? await api.biliPorts.avatarSource(raw, { chat, sessionId, previous }) : avatarSource(useLast ? previous : raw)');
  module=patch(module,"if (useLast && !previous) return { ok: false, message: '这个聊天里还没人发过可用的图片网址' }",
   "if (useLast && !previous && !api.biliPorts?.avatarSource) return { ok: false, message: '这个聊天里还没人发过可用的图片网址' }");
+ module=patch(module,"    api.tool(({ chat, sessionId }) => {\n      if (!api.config().bili.enabled || chat.kind === 'system') return []",
+  "    api.tool(({ chat, level, sessionId }) => {\n      const cfg = api.config()\n      if (!cfg.bili.enabled || chat.kind === 'system') return []\n      const ownerPrivate = level === 'full' && chat.kind === 'private' && String(chat.userId) === String(cfg.ownerQQ)");
+ module=patch(module,"        // 截图：刷 B 站看画面时截下来的那些帧，存在本机，随时能挑一张发出来\n        defineTool({\n          name: 'qq_send_shot',",
+  "        // 截图：仅已验证主人私聊暴露，群聊与非主人会话彻底隐藏\n        ...(ownerPrivate ? [defineTool({\n          name: 'qq_send_shot',");
+ module=patch(module,"          execute: async ({ query }) => {\n            if (!hub.turnSendersAllOwner(sessionId)) return { ok: false, message: '截图只给主人看' }\n            return bili.listShots(String(query || ''))\n          },\n        }),\n      ]",
+  "          execute: async ({ query }) => {\n            if (!hub.turnSendersAllOwner(sessionId)) return { ok: false, message: '截图只给主人看' }\n            return bili.listShots(String(query || ''))\n          },\n        })] : []),\n      ]");
  await output('aurabot-bili-module.generated.mjs',module);
 }

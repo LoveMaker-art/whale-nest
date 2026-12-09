@@ -3,15 +3,21 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import originalModule from './aurabot-diary-module.generated.mjs';
 import {nativeOperationId,nativeTurnSource} from './native-tool.mjs';
 import {hash} from './routing.mjs';
+import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 
-const calls=new AsyncLocalStorage();
+const calls=new AsyncLocalStorage(),postCapture=new AsyncLocalStorage();
 /** Original compose and QQ space implementation, with one private archive. */
 export function createDiaryAdapter(options,{service,policy,getConfig,getNative,queueDelivery}){
  let backend,onebot,closed=false;
  function module(){return {...originalModule,setup(host){
   const hub=host.core.hub,register=host.tool.bind(host);
   onebot=new Proxy(host.core.onebot,{get(target,key){if(key!=='call')return Reflect.get(target,key);
-   return async(action,params,settings)=>{const r=await target.call(action,params,{...settings,...(['send_qzone_msg','delete_qzone_msg'].includes(action)?{retries:0}:{})});
+   return async(action,params,settings)=>{
+    const cap=action==='send_qzone_msg'?postCapture.getStore():null;
+    if(cap)cap.calledOnebot=true;
+    let r;
+    try{r=await target.call(action,params,{...settings,...(['send_qzone_msg','delete_qzone_msg'].includes(action)?{retries:0}:{})});}
+    catch(error){if(cap)cap.error=error;throw error;}
     if(action==='send_qzone_msg'){const id=r?.tid??r?.id;assert.ok((typeof id==='string'&&id.trim()||Number.isSafeInteger(id)&&id>0),'QQ空间缺少真实发布编号');}return r;
    };
   }});
@@ -44,5 +50,15 @@ export function createDiaryAdapter(options,{service,policy,getConfig,getNative,q
  }
  async function resume(){for(const job of policy.pendingDiaries())if(job.engine==='aurabot-diary'&&job.state==='awaiting-delivery'&&!job.cancelRequested&&!job.deliveryHeld)await queueDelivery(job);}
  return {module,compose,run,resume,modelContext:()=>calls.getStore()?.job?{jobId:calls.getStore().job.id}:null,
-  qzone:()=>({config:getConfig,connected:()=>options.qq?.enabled===true&&getConfig().enabled&&!getConfig().dryRun&&getNative()?.onebot.state==='connected',post:(...a)=>backend.post(...a),remove:(...a)=>backend.remove(...a),onebot}),close(){closed=true;}};
+  qzone:()=>({config:getConfig,connected:()=>options.qq?.enabled===true&&getConfig().enabled&&!getConfig().dryRun&&getNative()?.onebot.state==='connected',
+   post:(...a)=>{
+    const cap={calledOnebot:false,error:null};
+    return postCapture.run(cap,async()=>{
+     const res=await backend.post(...a);
+     if(res&&!res.ok&&(!cap.calledOnebot||(cap.error&&isDefiniteFailure(cap.error)))){
+      return {...res,definiteFailure:true,...(cap.error?{error:cap.error}:{})};
+     }
+     return res;
+    });
+   },remove:(...a)=>backend.remove(...a),onebot}),close(){closed=true;}};
 }

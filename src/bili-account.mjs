@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {mkdirSync,writeFileSync,unlinkSync,lstatSync,realpathSync} from 'node:fs';
+import {join,resolve,relative,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {readState,writeState} from './state.mjs';
 import {hash,routeKey,senderKey} from './routing.mjs';
@@ -8,6 +8,17 @@ import {qrPng} from './qr-png.mjs';
 import {UA} from '../vendor/aurabot/src/bili/api.js';
 import {createBiliHttp} from './bili-http.mjs';
 import {loadBiliOwnerState} from './bili-state.mjs';
+
+export const biliLoginQrDir=options=>join(resolve(options.dataDir),'media','outgoing','bili-login');
+export function isControlledBiliLoginQr(options,filePath){
+ try{
+  if(typeof filePath!=='string'||!isAbsolute(filePath))return false;
+  const st=lstatSync(filePath);
+  if(st.isSymbolicLink()||!st.isFile())return false;
+  const root=realpathSync(biliLoginQrDir(options)),actual=realpathSync(filePath),rel=relative(root,actual);
+  return Boolean(rel&&!rel.startsWith('..')&&!isAbsolute(rel)&&!rel.includes('/')&&!rel.includes('\\')&&/^whalenest-bili-login-[a-f0-9]{64}\.png$/i.test(rel));
+ }catch{return false;}
+}
 
 /** One private credential vault; callers see status, never cookies or QR keys. */
 export function createBiliAccount(options,route,{fetchImpl=fetch,now=Date.now,mutationPolicy}={}){
@@ -23,11 +34,16 @@ export function createBiliAccount(options,route,{fetchImpl=fetch,now=Date.now,mu
  async function start(requestId){assert.ok(typeof requestId==='string'&&requestId,'Stable login request required');const id=scopedId('whalenest-bili-login-',[requestId],id=>!!vault.challenges[id]),old=vault.challenges[id];
   if(old)return challengeView(old);const record={id,state:'uncertain',generation:vault.generation,createdAt:now(),expiresAt:now()+180000};vault.challenges[id]=record;save();
   try{const {data}=await passport('generate',{});assert.ok(typeof data.qrcode_key==='string'&&data.qrcode_key&&typeof data.url==='string','登录二维码信息不完整');const url=new URL(data.url);assert.ok(url.protocol==='https:'&&(url.hostname==='bilibili.com'||url.hostname.endsWith('.bilibili.com')),'二维码来源不受信任');
-   const qrDir=join(resolve(options.dataDir),'media','outgoing','bili-login');mkdirSync(qrDir,{recursive:true,mode:0o700});const imagePath=join(qrDir,id+'.png');writeFileSync(imagePath,qrPng(url.href),{mode:0o600});
+   const qrDir=biliLoginQrDir(options);mkdirSync(qrDir,{recursive:true,mode:0o700});const imagePath=join(qrDir,id+'.png');writeFileSync(imagePath,qrPng(url.href),{mode:0o600});
    Object.assign(record,{state:'waiting',key:data.qrcode_key,imagePath});save();return challengeView(record);
   }catch{save();return challengeView(record);}
  }
- function challengeView(record){let state=record.state;if(now()>=record.expiresAt&&['waiting','scanned'].includes(state))state='expired';return {ok:['waiting','scanned','confirmed'].includes(state),challengeId:record.id,key:record.id,state,...(['waiting','scanned'].includes(state)?{imagePath:record.imagePath,png:record.imagePath,expiresAt:record.expiresAt}:{}),message:state==='confirmed'?'账号已核验，凭据已私有保存。':state==='expired'?'二维码已过期，请明确重新发起登录。':state==='uncertain'?'登录请求结果不确定，未自动重试。':state==='unverified'?'扫码凭据尚未通过账号核验，未替换原账号；可手动再次轮询进行只读核验。':state==='cancelled'?'此登录请求已取消。':'仅在主人要求登录时发送这张本地二维码图片供扫码；轮询不会自动继续。'};}
+ function noteQrDelivery(id,delivery){
+  const record=vault.challenges[id];if(!record)return null;
+  if(delivery===null)delete record.qrDelivery;else record.qrDelivery=delivery;
+  save();return record.qrDelivery??null;
+ }
+ function challengeView(record){let state=record.state;if(now()>=record.expiresAt&&['waiting','scanned'].includes(state))state='expired';return {ok:['waiting','scanned','confirmed'].includes(state),challengeId:record.id,key:record.id,state,...(['waiting','scanned'].includes(state)?{imagePath:record.imagePath,png:record.imagePath,expiresAt:record.expiresAt}:{}),...(record.qrDelivery?{qrDelivery:record.qrDelivery}:{}),message:state==='confirmed'?'账号已核验，凭据已私有保存。':state==='expired'?'二维码已过期，请明确重新发起登录。':state==='uncertain'?'登录请求结果不确定，未自动重试。':state==='unverified'?'扫码凭据尚未通过账号核验，未替换原账号；可手动再次轮询进行只读核验。':state==='cancelled'?'此登录请求已取消。':'仅在主人要求登录时发送这张本地二维码图片供扫码；轮询不会自动继续。'};}
  async function acceptCandidate(record){assert.equal(flights.size,0,'账号操作进行中，暂不能替换凭据');const generation=vault.generation;
   try{const info=await createBiliHttp({getCookie:()=>record.pendingCookie,fetchImpl,now}).nav();assert.equal(generation,vault.generation);assert.ok(info.isLogin&&/^\d+$/.test(info.mid));
    vault.devices??={};vault.deviceId=vault.devices[info.mid]??=randomUUID();vault.cookie=record.pendingCookie;vault.uid=info.mid;vault.name=info.name;vault.verifiedAt=now();vault.generation++;record.generation=vault.generation;record.state='confirmed';
@@ -59,5 +75,5 @@ export function createBiliAccount(options,route,{fetchImpl=fetch,now=Date.now,mu
   const work=(async()=>{try{const receipt=await action({uid:vault.uid,deviceId:vault.deviceId});assert.ok(receipt&&typeof receipt==='object'&&Object.keys(receipt).length,'缺少明确回执');record.receipt=receipt;record.state='confirmed';}catch(error){if(error.definitelyNotApplied)record.state='failed';record.code=Number.isInteger(error.code)?error.code:null;}record.updatedAt=now();save();mutationPolicy?.settle(id,record.state);return safeMutation(record);})();flights.set(id,work);try{return await work;}finally{flights.delete(id);}
  }
  function adoptCookie(cookie){assert.ok(!cookie||!vault.cookie||vault.cookie===cookie,'原B站配置与共同账号凭据不同，需要明确确认账号后迁移');if(cookie&&!vault.cookie&&!vault.nativeCookieImported){vault.cookie=cookie;vault.nativeCookieImported=true;save();}return !!vault.cookie;}
- return {adoptCookie,getCookie:()=>vault.cookie,getDeviceId:()=>vault.deviceId,generation:()=>vault.generation,deviceId:vault.deviceId,status,start,poll,whoami,logout,mutate,receipts:()=>Object.values(vault.mutations).slice(-20).map(safeMutation)};
+ return {adoptCookie,getCookie:()=>vault.cookie,getDeviceId:()=>vault.deviceId,generation:()=>vault.generation,deviceId:vault.deviceId,status,start,noteQrDelivery,poll,whoami,logout,mutate,receipts:()=>Object.values(vault.mutations).slice(-20).map(safeMutation)};
 }

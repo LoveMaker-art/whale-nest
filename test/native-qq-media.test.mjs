@@ -153,8 +153,8 @@ test('QQ and ClawChat share one platform song module, durable archive and origin
  const server=createServer(async(req,res)=>{try{
   assert.equal(req.headers.authorization,'Bearer song-fixture');
   if(req.method==='POST'){assert.equal(req.url,'/api/jobs');let body='';for await(const c of req)body+=c;const p=JSON.parse(body);assert.equal(p.voice_preset,'none');posts++;res.setHeader('content-type','application/json');res.end(JSON.stringify({id:'song-'+posts}));}
-  else if(req.url.endsWith('/audio.flac'))res.end(Buffer.from('fLaC fixture song'));
-  else{res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'succeeded'}));}
+  else if(req.url.endsWith('/audio.mp3'))res.end(Buffer.concat([Buffer.from([0x49,0x44,0x33,0x03,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xfb,0x90,0x00]),Buffer.from(' fixture mp3 song')]));
+  else{res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'succeeded',mp3_url:'/api/jobs/song-'+posts+'/audio.mp3',mp3_status:'ready'}));}
  }catch(error){errors.push(error.message);res.writeHead(500);res.end();}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
  const {mock,directory,bridge,data}=await linkedFixture(t,{songServer:'http://127.0.0.1:'+server.address().port+'/v1',limit:0});

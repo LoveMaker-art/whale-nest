@@ -1,16 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,chmod} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
 import {createSongAdapter} from '../src/song-adapter.mjs';
 import {createSongStudio} from '../src/song-studio.mjs';
 import {createSongClient} from '../src/song-client.mjs';
+import {createMediaSender} from '../src/media-delivery.mjs';
+import {ownerScope,hash} from '../src/routing.mjs';
+import {LEGACY_DEFAULT_SONG_MAX_BYTES} from '../src/runtime-upgrade.mjs';
 import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 
 const cc={channel:'clawchat',account:'agent',sender:'owner',conversation:'dm',kind:'private'};
 const qq={channel:'qq',account:'bot',sender:'1',conversation:'1',kind:'private'};
 const args={title:'小鱼晚安',lyrics:'[Verse]\n小鱼在月光里游动',style:'soft female vocal, gentle pop'};
+const mp3Header=Buffer.from([0x49,0x44,0x33,0x03,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xfb,0x90,0x00]);
+const mp3Audio=Buffer.concat([mp3Header,Buffer.from(' fixture mp3 audio')]);
 function actor(id,text,{channel='clawchat',source,previous=[]}={}){
  const sessionId=channel==='qq'?'qq-session':'cc-session',callId='call-'+id;
  const origin=source??(channel==='qq'?{kind:'aurabot',humanText:text,speaker:{role:'owner',chat:'private'}}:{kind:'user',connectInputId:id});
@@ -22,11 +28,11 @@ async function fixture(t,{uncertain=false}={}){
  const provider=join(root,'provider.json');await writeFile(provider,JSON.stringify({models:{providers:{clawling:{baseUrl:'https://song.fixture.invalid/v1',apiKey:'key'}}}}));
  const options={instanceId:'songs',dataDir:root,cwd:root,owners:[cc,qq],qq:{enabled:true},clawchat:{route:cc},singing:{enabled:true,providerConfigPath:provider}},cfg={ownerQQ:'1',enabled:true,dryRun:false};
  const counts={posts:0,downloads:0,sends:0,notes:0,qqSends:0};let factory;
- const client=createSongClient(options,{fetchImpl:async(url,o)=>{if(o.method==='POST'){counts.posts++;return Response.json({id:'job-1'});}if(url.endsWith('/audio.flac')){counts.downloads++;return new Response(Buffer.from('fLaC fixture audio'));}return Response.json({status:'succeeded'});}});
+ const client=createSongClient(options,{fetchImpl:async(url,o)=>{if(o.method==='POST'){counts.posts++;return Response.json({id:'job-1'});}if(url.endsWith('/audio.mp3')){counts.downloads++;return new Response(mp3Audio);}return Response.json({status:'succeeded',mp3_url:'/api/jobs/job-1/audio.mp3',mp3_status:'ready',duration_seconds:3.5});}});
  const native={onebot:{state:'connected'},hub:{turnSendersAllOwner:()=>true,sendSegments:async(_chat,segments)=>{assert.ok(segments[0].data.file.startsWith('base64://'),'Remote QQ gateways must receive bytes, not a local server path');counts.qqSends++;return {message_id:'qq-ack'};}}};
  const sent=[];
  const deps={getConfig:()=>cfg,getNative:()=>native,getRoute:id=>id==='qq-session'?qq:cc,client,
-  senderFor:(route,sid)=>({send:async input=>{assert.equal(client.list()[0].state,'saved');assert.ok((await readFile(input.filePath)).length);counts.sends++;sent.push({route,sid,input});return uncertain?{state:'uncertain',requestId:'media-held'}:{state:'confirmed',requestId:'media-'+input.requestId,messageId:'cc-ack',kind:'file'};},check:async()=>({state:'uncertain',requestId:'media-held'})})};
+  senderFor:(route,sid)=>({send:async input=>{assert.equal(client.list()[0].state,'saved');assert.ok((await readFile(input.filePath)).length);counts.sends++;sent.push({route,sid,input});return uncertain?{state:'uncertain',requestId:'media-held'}:{state:'confirmed',requestId:'media-'+input.requestId,messageId:'cc-ack',kind:'audio'};},check:async()=>({state:'uncertain',requestId:'media-held'})})};
  const adapter=createSongAdapter(options,deps);t.after(()=>adapter.close());
  const api={tool(fn){factory=fn;},lazy:name=>name==='mood'?{nudge(){}}:{addEvent:()=>counts.notes++},emit(){},rule(){},onDispose(){},log:{warn(){}}};adapter.module().setup(api);
  const tool=()=>factory({chat:{kind:'private',userId:'1'},level:'full',sessionId:'cc-session'});
@@ -34,7 +40,7 @@ async function fixture(t,{uncertain=false}={}){
 }
 test('one song is submitted per real user turn, saved before original-route delivery, and shared across platforms/restart',async t=>{
  const f=await fixture(t),first=await f.tool().execute(args,actor('song','请给我唱一首晚安的歌'));assert.equal(first.state,'queued');
- await f.adapter.advance(first.operationId);assert.equal(f.counts.posts,1);assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,1);assert.equal(f.sent[0].route.channel,'clawchat');assert.equal(f.sent[0].input.allowFileFallback,true);
+ await f.adapter.advance(first.operationId);assert.equal(f.counts.posts,1);assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,1);assert.equal(f.sent[0].route.channel,'clawchat');assert.equal(f.sent[0].input.allowFileFallback,undefined);assert.equal(f.sent[0].input.duration,3500);assert.ok(f.sent[0].input.filePath.endsWith('.mp3'));
  const repeat=await f.tool().execute(args,actor('song','请给我唱一首晚安的歌'));assert.equal(repeat.operationId,first.operationId);await f.adapter.advance(first.operationId);assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,1);
  await f.adapter.close();const restarted=createSongAdapter(f.options,f.deps);t.after(()=>restarted.close());restarted.module().setup(f.api);
  const listed=await restarted.managementTool(qq,'qq-session').execute({action:'list'},actor('list','查看歌曲',{channel:'qq'}));assert.equal(listed.items.length,1);assert.equal(listed.items[0].operationId,first.operationId);
@@ -215,5 +221,93 @@ test('list and status retain readable song state when one receipt check throws',
   confirmed=true;await tool.execute(query,actor('later','状态'));await tool.execute(query,actor('again','状态'));
   assert.equal(f.client.inspect(old.operationId).delivery.state,'confirmed');assert.equal(f.counts.sends,1);assert.equal(f.counts.notes,2);
   assert.equal(notices.filter(n=>n.replyNotice.kind==='song:playback').length,2);
+ }
+});
+
+test('companion_songs recover migrates legacy cached WAV path to MP3 without reposting and preserves historical saved WAV/FLAC resends',async t=>{
+ const f=await fixture(t),first=await f.tool().execute(args,actor('song','请写一首晚安歌'));
+ const stale=f.client.inspect(first.operationId);
+ stale.state='ready';stale.downloadPath='/api/jobs/job-1/audio.wav';stale.error='歌曲超过本实例保存上限，已保留原平台任务，不重新生成';stale.pollingHeld=true;
+ f.client.save(stale);
+ const recovered=await f.adapter.managementTool(cc,'cc-session').execute({action:'recover',operationId:first.operationId},actor('recover','恢复已有歌曲'));
+ assert.equal(recovered.saved,true);assert.equal(recovered.state,'saved');
+ const saved=f.client.inspect(first.operationId);
+ assert.equal(saved.artifact.mime,'audio/mpeg');assert.ok(saved.artifact.path.endsWith('.mp3'));
+ assert.equal(f.counts.posts,1);assert.equal(f.counts.downloads,1);assert.equal(f.counts.sends,0);
+ // Repeat recover reuses the saved file without re-downloading
+ await f.adapter.managementTool(cc,'cc-session').execute({action:'recover',operationId:first.operationId},actor('recover2','再次恢复'));
+ assert.equal(f.counts.downloads,1);
+
+ // Historical saved WAV and FLAC resend intact via ClawChat and QQ file fallback
+ const songsDir=join(f.root,'media/outgoing/songs');await mkdir(songsDir,{recursive:true});
+ const qqFiles=[];const native=f.deps.getNative();
+ native.hub.sendSegments=async()=>{throw new OneBotError('send_private_msg',{status:'failed',retcode:100,message:'upload rejected'});};
+ native.onebot.call=async(_action,params)=>{qqFiles.push(params.name);return {};};
+ for(const [ext,mime,bytes] of [['wav','audio/wav',await readFile(new URL('./fixtures/media/audio.wav',import.meta.url))],['flac','audio/flac',Buffer.from('fLaC historical song')]]){
+  const histId='whalenest-song-'+hash('historical-'+ext),histPath=join(songsDir,histId+'.'+ext);
+  await writeFile(histPath,bytes);
+  f.client.save({schema:1,scope:ownerScope(f.options),requestId:histId,jobId:'hist-'+ext,origin:'https://song.fixture.invalid',state:'saved',
+   parameters:args,route:cc,sessionId:'cc-session',createdAt:new Date().toISOString(),
+   artifact:{path:histPath,size:bytes.length,mime,sha256:createHash('sha256').update(bytes).digest('hex')}});
+  const ccRes=await f.adapter.managementTool(cc,'cc-session').execute({action:'send',operationId:histId},actor('cc-'+ext,'发来'));
+  assert.equal(ccRes.state,'confirmed');
+  const lastSent=f.sent.at(-1);assert.equal(lastSent.input.filePath,histPath);
+  assert.equal(lastSent.input.allowFileFallback,ext==='flac'?true:undefined);
+  const qqRes=await f.adapter.managementTool(qq,'qq-session').execute({action:'send',operationId:histId},actor('qq-'+ext,'发来',{channel:'qq'}));
+  assert.equal(qqRes.state,'confirmed');assert.equal(qqRes.kind,'file');
+  assert.equal(f.client.inspect(histId).artifact.mime,mime);
+ }
+ assert.deepEqual(qqFiles,[args.title+'.wav',args.title+'.flac']);
+});
+
+test('default song senderFor allows 33 MiB MP3 under default and legacy 32 MiB singing config while ordinary media stays at 16 MiB',async t=>{
+ for(const maxBytes of [undefined,LEGACY_DEFAULT_SONG_MAX_BYTES]){
+  const root=await mkdtemp(join(tmpdir(),'whalenest-song-50mib-send-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const connectBin=join(root,'fake-connect.mjs');
+  await writeFile(connectBin,`#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === '__clawnest-state') {
+  console.log(JSON.stringify({ userId: 'agent', ownerId: 'owner', conversationId: 'dm', connected: true }));
+} else if (args[0] === 'plugin') {
+  console.log(JSON.stringify({ running: null }));
+} else {
+  console.log(JSON.stringify({ status: 'succeeded', result: { sent: true, messageId: 'msg-33mib' } }));
+}
+`);
+  await chmod(connectBin,0o755);
+  const provider=join(root,'provider.json');
+  await writeFile(provider,JSON.stringify({models:{providers:{clawling:{baseUrl:'https://song.fixture.invalid/v1',apiKey:'key'}}}}));
+  const options={instanceId:'songs-50mib',dataDir:root,cwd:root,owners:[cc],clawchat:{route:cc,delivery:{connectBin,configPath:join(root,'connect.json'),mediaEnabled:true}},
+   singing:{enabled:true,providerConfigPath:provider,...(maxBytes!==undefined?{maxBytes}:{})}};
+  const size33MiB=33*1024*1024;
+  const fill=Buffer.alloc(1024*1024,0x55);
+  const client=createSongClient(options,{fetchImpl:async(url,o)=>{
+   if(o.method==='POST')return Response.json({id:'job-33mib'});
+   if(url.endsWith('/audio.mp3')){
+    let sent=0;
+    return new Response(new ReadableStream({
+     pull(ctrl){
+      if(sent>=size33MiB){ctrl.close();return;}
+      if(sent===0){const first=Buffer.alloc(1024*1024,0x55);mp3Header.copy(first);sent+=first.length;ctrl.enqueue(first);}
+      else{sent+=fill.length;ctrl.enqueue(fill);}
+     }
+    }),{headers:{'content-type':'audio/mpeg'}});
+   }
+   return Response.json({status:'succeeded',mp3_url:'/api/jobs/job-33mib/audio.mp3',mp3_status:'ready',duration_seconds:180});
+  }});
+  const cfg={ownerQQ:'1',enabled:true,dryRun:false};
+  const adapter=createSongAdapter(options,{getConfig:()=>cfg,getNative:()=>({onebot:{state:'connected'},hub:{turnSendersAllOwner:()=>true}}),getRoute:()=>cc,client});
+  t.after(()=>adapter.close());
+  adapter.module().setup({tool(){},lazy:()=>({nudge(){},addEvent(){}}),emit(){},rule(){},onDispose(){},log:{warn(){}}});
+  const created=await adapter.create(args,{sessionId:'cc-session'},actor('big','请唱一首长歌'));
+  await adapter.advance(created.operationId);
+  const saved=client.inspect(created.operationId);
+  assert.equal(saved.state,'saved');
+  assert.equal(saved.artifact.size,size33MiB);
+  assert.equal(saved.artifact.mime,'audio/mpeg');
+  assert.equal(saved.delivery?.state,'confirmed',saved.error||saved.delivery?.error);
+  // Verify ordinary media sender remains capped at 16 MiB
+  const regularSender=createMediaSender(options,cc,{sessionId:'regular-session'});
+  await assert.rejects(regularSender.send({filePath:saved.artifact.path,requestId:'regular-over-16mib'}),/超过限制/);
  }
 });

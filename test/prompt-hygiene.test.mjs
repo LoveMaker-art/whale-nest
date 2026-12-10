@@ -106,6 +106,8 @@ test('US-001: personaEchoText stays <= 120 chars, dynamically uses persona name,
 
   const veryLongName = personaEchoText('超级无敌霹雳宇宙第一深海小蓝鲸测试超长人格名称用来验证长度上限保护', { channel: 'clawchat' });
   assert.ok(veryLongName.length <= 120, `Long name echo must stay <= 120 chars, got ${veryLongName.length}`);
+  assert.match(ccDefault, /短气泡|短句/);
+  assert.match(ccDefault, /正事稳重清晰/);
 });
 
 test('US-001: installPromptHygiene scopes filtering strictly to managed scopes and degrades safely on non-DSH or throwing contexts', async () => {

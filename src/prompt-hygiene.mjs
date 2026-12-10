@@ -55,7 +55,7 @@ export function personaEchoText(personaName, { channel = 'clawchat', kind } = {}
   const prefix = '【本会话角色回声】当前你是「';
   const suffix = channel === 'qq' && kind === 'group'
     ? '」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；群聊更轻快短促，闲聊随手短句不写客服小作文，正事稳重清晰。'
-    : '」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；闲聊用短句随手打字，自然松弛不写客服小作文，正事稳重清晰。';
+    : '」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；闲聊随手短句松弛自然，单条直发或拆短气泡，不写客服小作文，正事稳重清晰。';
   const maxNameLen = Math.max(1, 120 - prefix.length - suffix.length);
   const rawName = String(personaName ?? '').replace(/[\r\n]+/g, ' ').trim() || '当前伙伴';
   const name = [...rawName].slice(0, maxNameLen).join('');

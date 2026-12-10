@@ -95,10 +95,14 @@ export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDeliver
                 };
                 if (key === 'start') return async startContext => {
                   const session = await target.start(startContext);
-                  let expressing=false,cancelled=false,activeInputId,pendingSticker,replyController;
+                  let expressing=false,cancelled=false,inVoiceCall=false,activeInputId,pendingSticker,replyController;
+                  const voiceMode=typeof session.voiceMode==='function'
+                    ? Object.assign(async(enabled,...rest)=>{const result=await session.voiceMode(enabled,...rest);inVoiceCall=Boolean(enabled);return result;},
+                      session.voiceMode.acceptsPlayback?{acceptsPlayback:true}:{})
+                    : session.voiceMode;
                   const native = {
                     prepareVoice: session.prepareVoice,
-                    voiceMode: session.voiceMode,
+                    voiceMode,
                     voicePlayback: session.voicePlayback,
                     async finishPendingSticker(inputId) {
                       if(!pendingSticker||pendingSticker!==inputId||cancelled)return;
@@ -190,10 +194,20 @@ export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDeliver
                     const visible=new Map();
                     for await(const activity of native.prompt(input)){
                       if(activity.data?.requiredControl!==true)visible.set(activity.id,activity);
-                      if(pendingSticker===input.turnId&&activity.kind==='assistant'&&activity.data?.outputKind==='final'){
+                      const isFinalLive=activity.kind==='assistant'&&activity.data?.outputKind==='final'&&activity.source==='live';
+                      const wantsStickerDelivery=pendingSticker===input.turnId&&activity.kind==='assistant'&&activity.data?.outputKind==='final';
+                      const wantsBubbleSplit=!wantsStickerDelivery&&isFinalLive&&!cancelled&&!inVoiceCall&&Boolean(input.turnId)&&!input.command
+                        &&input.metadata?.origin!=='client'&&input.outputPolicy?.mode!=='client-full'&&input.metadata?.whalenestSource!=='realtime-call'
+                        &&!activity.data?.expression?.voice&&!activity.data?.qqManagement
+                        &&typeof activity.text==='string'&&activity.text.includes('\n');
+                      if(wantsStickerDelivery||wantsBubbleSplit){
                         const options=readOptions(),coordinator=replyDeliveryFactory(options,options.clawchat.route);
                         let plan;
-                        try{plan=await coordinator.prepare([...visible.values()],input,startContext.sessionId);}catch{/* Keep the ordinary Core reply on a preparation failure. */}
+                        try{
+                          plan=wantsStickerDelivery
+                            ? await coordinator.prepare([...visible.values()],input,startContext.sessionId)
+                            : await coordinator.prepare([...visible.values()],input,startContext.sessionId,{onlyWhenSplit:true});
+                        }catch{/* Keep the ordinary Core reply on a preparation failure. */}
                         if(plan){
                           // Core buffers ordinary outputs until prompt ends.
                           // Updating each original ID to projection-only removes
@@ -202,11 +216,13 @@ export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDeliver
                           replyController=new AbortController();let receipt;
                           try{receipt=await coordinator.send(plan,{signal:replyController.signal,isCurrent:()=>!cancelled});}
                           finally{replyController=undefined;}
-                          if(receipt.state==='confirmed'&&receipt.followUpAllowed!==false&&!cancelled)await finishSticker(input.turnId);
-                          else pendingSticker=undefined;
+                          if(wantsStickerDelivery){
+                            if(receipt.state==='confirmed'&&receipt.followUpAllowed!==false&&!cancelled)await finishSticker(input.turnId);
+                            else pendingSticker=undefined;
+                          }
                           continue;
                         }
-                        pendingSticker=undefined;
+                        if(wantsStickerDelivery)pendingSticker=undefined;
                       }
                       yield activity;
                     }

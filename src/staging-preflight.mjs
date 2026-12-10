@@ -42,11 +42,17 @@ export function findExposurePluginBundle(dirs = []) {
   return null;
 }
 
+function shellQuote(value) {
+  const text = String(value ?? '');
+  if (!text) return "''";
+  return /^[a-zA-Z0-9_./:@=-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
+}
+
 export function buildExposureInstallCommand({ connectBin, connectConfigPath, bundlePath } = {}) {
-  const bin = connectBin || '/usr/local/bin/clawchat-connect';
-  const cfgFlag = connectConfigPath ? ` --config ${connectConfigPath}` : '';
+  const bin = shellQuote(connectBin || '/usr/local/bin/clawchat-connect');
+  const cfgFlag = connectConfigPath ? ` --config ${shellQuote(connectConfigPath)}` : '';
   if (bundlePath) {
-    return `${bin} plugin install ${bundlePath}${cfgFlag} && ${bin} plugin enable ${EXPOSURE_LIVEWARE_PLUGIN}${cfgFlag}`;
+    return `${bin} plugin install ${shellQuote(bundlePath)}${cfgFlag} && ${bin} plugin enable ${EXPOSURE_LIVEWARE_PLUGIN}${cfgFlag}`;
   }
   return `${bin} plugin install /path/to/clawling.exposure.liveware*.connect-plugin${cfgFlag} && ${bin} plugin enable ${EXPOSURE_LIVEWARE_PLUGIN}${cfgFlag}`;
 }
@@ -68,11 +74,25 @@ export function parsePluginListOutput(stdout) {
     }
   } catch { /* fall through to human-readable line parser */ }
 
+  const rawLines = text.split(/\r?\n/);
+  const hasBulletHeaders = rawLines.some(line => /^-\s+[a-z0-9_-]+\.[a-z0-9._-]+/i.test(line));
   const rows = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of rawLines) {
+    if (!line.trim()) continue;
+    if (hasBulletHeaders) {
+      const m = line.match(/^-\s+([a-z0-9_-]+\.[a-z0-9._-]+)(?:@([^\s\[\]]+))?\s*(?:\[([^\]]+)\])?/i);
+      if (!m) continue;
+      const rawStatus = m[3] ? m[3].trim().toLowerCase() : 'unknown';
+      rows.push({
+        pluginId: m[1],
+        version: m[2] ? m[2].trim() : null,
+        status: rawStatus === 'enabled' ? 'active' : rawStatus,
+      });
+      continue;
+    }
+    if (/^\s+/.test(line)) continue;
     const trimmed = line.trim();
-    if (!trimmed) continue;
-    const idMatch = trimmed.match(/\b([a-z0-9_-]+\.[a-z0-9._-]+)\b/i);
+    const idMatch = trimmed.match(/^([a-z0-9_-]+\.[a-z0-9._-]+)\b/i);
     if (!idMatch) continue;
     const pluginId = idMatch[1];
     const verMatch = trimmed.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
@@ -131,10 +151,27 @@ export function inspectGreetingTemplate(rawText, source = 'unknown') {
   };
 }
 
-function defaultOfficialPluginsDirs({ connectConfigPath, cwd, repoRoot }) {
+function releaseOfficialPluginDirs(homeDir) {
+  if (!homeDir) return [];
+  const releasesRoot = join(homeDir, '.clawnest-integrations/deepseek-harness/releases');
+  if (!existsSync(releasesRoot)) return [];
+  try {
+    return readdirSync(releasesRoot, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort()
+      .reverse()
+      .map(name => join(releasesRoot, name, 'official-plugins'));
+  } catch {
+    return [];
+  }
+}
+
+export function defaultOfficialPluginsDirs({ connectConfigPath, cwd, repoRoot, homeDir = homedir() } = {}) {
   const dirs = [];
-  const home = homedir();
-  if (home) dirs.push(join(home, 'official-plugins'));
+  dirs.push(...releaseOfficialPluginDirs(homeDir));
+  if (homeDir !== '/home/node') dirs.push(...releaseOfficialPluginDirs('/home/node'));
+  if (homeDir) dirs.push(join(homeDir, 'official-plugins'));
   dirs.push('/home/node/official-plugins');
   if (connectConfigPath) dirs.push(join(dirname(connectConfigPath), 'official-plugins'));
   if (cwd) dirs.push(join(cwd, 'official-plugins'));
@@ -144,8 +181,13 @@ function defaultOfficialPluginsDirs({ connectConfigPath, cwd, repoRoot }) {
 
 function resolveInstanceOptions({ instancePath, instanceOptions }) {
   if (instanceOptions) return { options: instanceOptions, path: instancePath ?? null };
+  if (instancePath) {
+    if (!existsSync(instancePath)) {
+      throw new Error(`指定的 instance.json 不存在: ${instancePath}`);
+    }
+    return { options: JSON.parse(readFileSync(instancePath, 'utf8')), path: instancePath };
+  }
   const candidates = [
-    instancePath,
     process.env.DSH_HOME ? join(process.env.DSH_HOME, 'companion/aurabot-v1/instance.json') : null,
     join(homedir(), '.dsh/companion/aurabot-v1/instance.json'),
   ].filter(Boolean);
@@ -154,7 +196,7 @@ function resolveInstanceOptions({ instancePath, instanceOptions }) {
       return { options: JSON.parse(readFileSync(file, 'utf8')), path: file };
     }
   }
-  return { options: null, path: instancePath ?? null };
+  return { options: null, path: null };
 }
 
 async function defaultListPlugins({ connectBin, connectConfigPath, skipHttp = false }) {

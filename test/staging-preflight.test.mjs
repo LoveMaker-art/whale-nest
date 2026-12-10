@@ -14,6 +14,8 @@ import {
   runStagingPreflight,
   parsePluginListOutput,
   findExposurePluginBundle,
+  defaultOfficialPluginsDirs,
+  buildExposureInstallCommand,
   REQUIRED_PLUGINS,
 } from '../src/staging-preflight.mjs';
 import { defaultWhaleGirlPersona } from '../src/persona-management.mjs';
@@ -277,7 +279,7 @@ test('US-004: staging-preflight blocks missing exposure.liveware with exact inst
   assert.equal(healthyCloned.ok, true, JSON.stringify(healthyCloned));
   assert.equal(healthyCloned.mode, 'cloned');
 
-  // 6. parsePluginListOutput handles both JSON and human CLI table text
+  // 6. parsePluginListOutput handles JSON, compact table text, and real multi-line clawchat-connect blocks
   const parsedTable = parsePluginListOutput([
     'clawling.runtime.deepseek-harness  0.2.27  active',
     'clawling.exposure.liveware         0.2.27  active',
@@ -285,6 +287,46 @@ test('US-004: staging-preflight blocks missing exposure.liveware with exact inst
   ].join('\n'));
   assert.deepEqual(parsedTable.map(p => p.pluginId), REQUIRED_PLUGINS);
   assert.ok(parsedTable.every(p => p.status === 'active'));
+
+  const parsedMultiLine = parsePluginListOutput([
+    '- clawling.exposure.liveware@0.1.0-beta.9 [active]',
+    '  source: local:/home/node/.clawnest-integrations/deepseek-harness/releases/0.3.3/official-plugins/clawling.exposure.liveware-0.1.0-beta.9-linux-x64.connect-plugin',
+    '  capabilities: liveware (exposure)',
+    '- clawling.runtime.deepseek-harness@0.1.0-beta.9 [active]',
+    '  capabilities: deepseek-harness (runtime:deepseek-harness), deepseek-harness-web (managed-web-app:DeepSeek Harness Web; native: clawling.runtime.deepseek-harness/deepseek-harness; compatible: none)',
+    '- whalenest.runtime.deepseek-harness@1.4.5 [active]',
+    '  source: github:LoveMaker-art/whale-nest@v1.4.5',
+    '  capabilities: deepseek-harness (runtime:deepseek-harness), whalenest-liveware (managed-web-app:鲸栖通话; native: whalenest.runtime.deepseek-harness/deepseek-harness; compatible: none)',
+    '  retained versions: 1.4.3 (sha256-abc)',
+  ].join('\n'));
+  assert.deepEqual(parsedMultiLine, [
+    { pluginId: 'clawling.exposure.liveware', version: '0.1.0-beta.9', status: 'active' },
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.1.0-beta.9', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.4.5', status: 'active' },
+  ]);
+
+  // 7. defaultOfficialPluginsDirs discovers ClawNest releases/*/official-plugins, shell quotes spaces, and explicit missing --instance throws
+  const fakeHome = join(root, 'fake-home');
+  const releasePluginsDir = join(fakeHome, '.clawnest-integrations/deepseek-harness/releases/0.3.3-abc/official-plugins');
+  mkdirSync(releasePluginsDir, { recursive: true });
+  const releaseBundle = join(releasePluginsDir, 'clawling.exposure.liveware-0.1.0-beta.9-linux-x64.connect-plugin');
+  writeFileSync(releaseBundle, '{}');
+  const discoveredDirs = defaultOfficialPluginsDirs({ homeDir: fakeHome });
+  assert.equal(findExposurePluginBundle(discoveredDirs), releaseBundle);
+
+  const quotedCmd = buildExposureInstallCommand({
+    connectBin: '/opt/my bin/clawchat-connect',
+    connectConfigPath: '/tmp/my cfg/config.json',
+    bundlePath: '/tmp/my plugins/clawling.exposure.liveware.connect-plugin',
+  });
+  assert.ok(quotedCmd.includes("'/opt/my bin/clawchat-connect'"));
+  assert.ok(quotedCmd.includes("'/tmp/my cfg/config.json'"));
+  assert.ok(quotedCmd.includes("'/tmp/my plugins/clawling.exposure.liveware.connect-plugin'"));
+
+  await assert.rejects(
+    () => runStagingPreflight({ instancePath: join(root, 'does-not-exist.json') }),
+    /指定的 instance\.json 不存在/,
+  );
 });
 
 test('US-004: scripts/verify-staging.mjs CLI exits 0 on pass and non-zero on failure with structured JSON', t => {

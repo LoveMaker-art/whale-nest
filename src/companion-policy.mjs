@@ -187,6 +187,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(s.paused)return 'paused';
   if(kind==='contact'?!s.contactEnabled:!s.automatic&&!externalNotice)return kind==='contact'?'contact-disabled':'automatic-disabled';
+  if(activeCall(options))return 'active-call';
   if(c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60)return 'quiet-hours';
   if(message){
    if(!silentIcebreak&&now()-state.lastOwnerAt<s.idleMinutes*60000)return 'owner-recently-active';
@@ -238,9 +239,9 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return {contact,browse,diary};
  }
  function status(){refreshOnboarding();const c=clock();return {settings:structuredClone(state.settings),date:c.date,todayOffsets:dailyOffsets(c.date),dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,onboarding:structuredClone(state.onboarding),jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
- function input(text,{id,route:origin,source='user',realtimeVoice=false}={}){if(source!=='user'||text.includes('运维自测'))return;
+ function input(text,{id,route:origin,source='user',realtimeVoice=false}={}){if(source!=='user'||text.includes('运维自测'))return false;
   if(origin)assert.ok(origin.kind==='private'&&options.owners?.some(o=>senderKey(o)===senderKey(origin)),'Verified owner interaction required');
-  if(id){state.ownerInputs??={};const key=hash([origin?routeKey(origin):'',id]);if(state.ownerInputs[key])return;state.ownerInputs[key]=now();const keys=Object.keys(state.ownerInputs);for(const k of keys.slice(0,Math.max(0,keys.length-256)))delete state.ownerInputs[k];}
+  if(id){state.ownerInputs??={};const key=hash([origin?routeKey(origin):'',id]);if(state.ownerInputs[key])return false;state.ownerInputs[key]=now();const keys=Object.keys(state.ownerInputs);for(const k of keys.slice(0,Math.max(0,keys.length-256)))delete state.ownerInputs[k];}
   state.lastOwnerAt=now();
   refreshOnboarding();
   if(!realtimeVoice){
@@ -252,7 +253,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
     if(state.onboarding.prologueStage==='settling'&&state.onboarding.ownerTurns>SETTLING_MAX_TURNS)state.onboarding.prologueStage='echo_pending';
    }
   }
-  save();}
+  save();return true;}
  function jobForInput(ids){return Object.values(state.jobs).find(job=>ids.includes(job.inputId));}
  function requestJob(request){
   const message=request.messages.findLast(m=>m.role==='user'&&['user','schedule','aurabot'].includes(m.source?.kind));
@@ -276,6 +277,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(backgroundPressure())return 'memory-pressure';
   if(s.paused)return 'paused';
+  if(activeCall(options))return 'active-call';
   if(!ignoreQuietHours&&isQuietHours())return 'quiet-hours';
   const blocked=budgetBlocked(kind);
   if(blocked)return blocked;
@@ -323,10 +325,12 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  function accept(id,sessionId,inputId){const job=state.jobs[id];assert.ok(job&&['queued','deferred'].includes(job.state)&&!job.cancelRequested,'Job was already accepted');
   const blocked=reason({kind:job.kind,...(job.kind==='contact'?{message:true,silentIcebreak:job.onboarding==='silent-icebreak'}:{})});assert.equal(blocked,null,'Background admission blocked: '+blocked);
   job.sessionId=sessionId;job.inputId=inputId;job.state='running';save();}
- function finish(ids,{text,completed=true}={}){const job=jobForInput(ids);if(!job)return null;
+ function finish(ids,{text,completed=true,callInvite}={}){const job=jobForInput(ids);if(!job)return null;
   if(job.state==='confirmed')return {...job};
   job.reply=text??'';job.finishedAt=now();const silent=!text||text==='[SKIP]'||parseReply(text).silent;
   job.state=job.cancelRequested?'suppressed':completed&&!silent?'awaiting-delivery':completed?'suppressed':'failed';
+  if(job.state==='awaiting-delivery'&&callInvite)job.callInvite=structuredClone(callInvite);
+  else delete job.callInvite;
   if(job.onboarding==='silent-icebreak'&&job.state!=='awaiting-delivery'&&state.onboarding.silentIcebreak==='pending'){
    state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';
   }

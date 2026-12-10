@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import {hash} from './routing.mjs';
 import {localClock} from './companion-policy.mjs';
-import {stripCallInviteMarkers} from './proactive-call.mjs';
+import {activeCall} from './call-state.mjs';
+import {realtimeCallUrl} from './chat-liveware.mjs';
+import {canInviteCall,parseCallInviteReply,recordNormalContact,registerCallInvite,stripCallInviteMarkers,supersedeCallInviteByText} from './proactive-call.mjs';
 import {readOwnerName} from './addressing.mjs';
 import originalSpeakUp from './aurabot-speakup.generated.mjs';
 
+const privateCallPortUrlPattern=/https?:\/\/[^\s]*:8897(?:\/[^\s]*)?/gi;
+
 /** Original topic/timing strategy with shared state and two dispatch adapters. */
-export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,prepareContactPrompt=null,contactText=t=>t,onContactConfirmed=null,now=Date.now,random=Math.random}) {
+export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,prepareContactPrompt=null,contactText=t=>t,onContactConfirmed=null,lifeEvents=null,now=Date.now,random=Math.random}) {
   const sending=new Set(),flights=new Set();let stopped=false,syntheticInputSeq=0;
   const ownerChat=()=>`private:${getConfig().ownerQQ}`;
   function track(promise){flights.add(promise);promise.finally(()=>flights.delete(promise)).catch(()=>{});return promise;}
@@ -74,13 +78,34 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     };
     return {...speakUp,tick:wrappedTick};
   }};}
+  function sanitizeQQContactText(text){
+    let out=stripCallInviteMarkers(text);
+    const callUrl=realtimeCallUrl(options,options.clawchat?.route);
+    if(callUrl&&out.includes(callUrl))out=out.replaceAll(callUrl,'');
+    out=out.replace(privateCallPortUrlPattern,'');
+    return out.replace(/[ \t]{2,}/g,' ').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+  }
   async function sendPrepared(job,send){
     if(stopped||job.state!=='awaiting-delivery'||job.deliveryHeld||sending.has(job.id))return;
     sending.add(job.id);
     try{await send();}catch(error){if(policy.getJob(job.id).deliveryHeld)policy.nativeReceipt(job.id,{error:true});throw error;}
     finally{
       const updated=policy.nativeReceipt(job.id,{done:true});
-      if(updated?.state==='confirmed'&&updated.cueEventId)onContactConfirmed?.(updated);
+      if(updated?.state==='confirmed'){
+        const at=now();
+        if(updated.callInvite&&!activeCall(options)&&canInviteCall(options,{now:at,route:updated.route,enabled:policy.status().settings.callInviteEnabled!==false})){
+          registerCallInvite(options,{
+            jobId:updated.callInvite.jobId??updated.id,
+            memo:updated.callInvite.memo,
+            message:updated.callInvite.message??updated.reply,
+            sourceChannel:updated.callInvite.sourceChannel??'qq',
+            now:at,
+          });
+        }else if(!updated.callInvite){
+          recordNormalContact(options,{now:at});
+        }
+        if(updated.cueEventId)onContactConfirmed?.(updated);
+      }
       sending.delete(job.id);
     }
   }
@@ -93,8 +118,16 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     completeTurn({jobId,session,text,completed,send}){return track((async()=>{
       const job=policy.getJob(jobId);assert.equal(job?.sessionId,String(session.id),'QQ completion identity mismatch');
       assert.ok(await ctx.sessions.flush(session),'QQ background completion must be durable');
-      const cleaned=stripCallInviteMarkers(contactText(text,{excludeJobId:job.id}));
-      const finished=policy.finish([job.inputId],{text:cleaned,completed});
+      const parsed=parseCallInviteReply(text);
+      const deduped=contactText(text,{excludeJobId:job.id});
+      const cleaned=deduped==='[沉默]'||deduped==='[SKIP]'?deduped:sanitizeQQContactText(deduped);
+      const canCrossInvite=Boolean(
+        completed&&parsed.invited&&job.onboarding!=='silent-icebreak'&&job.route?.channel==='qq'
+        &&cleaned&&cleaned!=='[SKIP]'&&cleaned!=='[沉默]'
+        &&canInviteCall(options,{now:now(),route:job.route,enabled:policy.status().settings.callInviteEnabled!==false})
+      );
+      const callInvite=canCrossInvite?{jobId:job.id,memo:parsed.memo,message:cleaned,sourceChannel:'qq'}:undefined;
+      const finished=policy.finish([job.inputId],{text:cleaned,completed,callInvite});
       await sendPrepared(finished,()=>send(finished.reply));
     })());},
     beforeSend(jobId,{chatId}){
@@ -111,8 +144,14 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     ownerInput(msg){
       if(msg.kind!=='private'||String(msg.userId)!==getConfig().ownerQQ)return;
       const owner=options.owners.find(o=>o.channel==='qq'&&o.sender===String(msg.userId)&&o.account===getConfig().botQQ);
+      const text=String(msg.text??'');
       const inputId=msg.id&&msg.id!=='0'?msg.id:`qq-synthetic-${now()}-${++syntheticInputSeq}`;
-      if(owner)policy.input(msg.text,{id:inputId,route:{...owner,kind:'private',conversation:owner.sender}});
+      if(owner){
+        const accepted=policy.input(text,{id:inputId,route:{...owner,kind:'private',conversation:owner.sender}});
+        if(accepted!==false&&text.trim()&&!text.includes('运维自测')){
+          supersedeCallInviteByText(options,{now:now(),lifeEvents,channel:'qq'});
+        }
+      }
     },
     ownerGuide({text}){
       if(text.includes('运维自测'))return '';
@@ -125,7 +164,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     for(const job of policy.pendingContacts()){
       if(['queued','deferred'].includes(job.state))return policy.dispatchJob(job.id,dispatchContact);
       if(job.state==='awaiting-delivery'&&job.route.channel==='qq'&&!job.deliveryHeld)
-        return track(sendPrepared(job,()=>getNative().hub.deliver(ownerChat(),stripCallInviteMarkers(job.reply),{own:true,backgroundJob:job.id})));
+        return track(sendPrepared(job,()=>getNative().hub.deliver(ownerChat(),sanitizeQQContactText(job.reply),{own:true,backgroundJob:job.id})));
     }
   }
   return {wrapModule,background,resume,async dispose(){stopped=true;await Promise.allSettled([...flights]);}};

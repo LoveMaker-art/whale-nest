@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {createBiliRules} from '../src/bili-rules.mjs';
 import {createBiliInbox} from '../src/bili-inbox.mjs';
 import {createCompanionPolicy} from '../src/companion-policy.mjs';
+import {callStateFile} from '../src/call-state.mjs';
+import {writeState} from '../src/state.mjs';
 async function fixture(t){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-bili-inbox-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));const route={channel:'clawchat',account:'a',sender:'owner',conversation:'dm',kind:'private'},options={instanceId:'test',dataDir,owners:[route],clawchat:{route},activities:{automatic:false,maxDailyBackgroundModelCalls:0}};let at=Date.parse('2026-11-15T01:00:00Z'),uid='123',count=0,items=[],error=null;
  const now=()=>at,rules=createBiliRules(options,route,{now}),policy=createCompanionPolicy(options,route,{now});rules.configure({watchOn:true});policy.configure({awakeFrom:0,awakeTo:24,idleMinutes:0,cooldownMinutes:0});
  const account={status:()=>({uid}),getCookie:()=>uid?'TEST_COOKIE':'',generation:()=>1},http={inbox:async()=>{count++;return {streams:{dm:{items,error,partial:!!error,fetched:!error,cursor:{}}}};}};
@@ -68,4 +70,27 @@ test('P1-6: suppressing a pending bili-inbox notice on platform switch allows re
  const before=queued.length;
  await inbox.tick(n=>queued.push(n),{force:true});
  assert.equal(queued.length,before,'Confirmed item must remain deduplicated on same platform');
+});
+
+test('Stage 1 US-005: active realtime call defers automatic bili-inbox polling and delivery without losing messages, then resumes cleanly',async t=>{
+ const f=await fixture(t),queued=[];
+ f.setItems([f.make('1')]);
+ await f.inbox.tick(n=>queued.push(n),{force:true});
+ assert.equal(queued.length,0);
+ f.advance(2000);
+ f.setItems([f.make('2'),f.make('1')]);
+ const callsBefore=f.calls;
+ writeState(callStateFile(f.options),{active:true,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:f.now()});
+ assert.equal(f.inbox.status().state,'active-call');
+ assert.deepEqual(await f.inbox.tick(n=>queued.push(n),{force:true}),{state:'active-call'});
+ assert.equal(f.calls,callsBefore,'Active call must skip automatic inbox polling');
+ assert.equal(queued.length,0);
+
+ // Hang up -> next tick polls and queues notice cleanly
+ writeState(callStateFile(f.options),{active:false,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:f.now()+1000});
+ assert.equal(f.inbox.status().state,'ready');
+ const res=await f.inbox.tick(n=>queued.push(n),{force:true});
+ assert.equal(res.state,'checked');
+ assert.equal(res.queued,1);
+ assert.equal(queued.length,1);
 });

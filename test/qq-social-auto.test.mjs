@@ -8,10 +8,12 @@ import {normalize} from '../vendor/aurabot/src/core/config.js';
 import {createQQNative,enableQQNativeModules,qqSocialModule,QQ_NATIVE_MODULES} from '../src/qq-native.mjs';
 import {createCompanionPolicy,budgetedStream} from '../src/companion-policy.mjs';
 import {protectQQSocialRollback} from '../src/runtime-upgrade.mjs';
+import {callStateFile} from '../src/call-state.mjs';
+import {writeState} from '../src/state.mjs';
 
 async function fixture(t,{limit=5,comments=3,friends=false,failLike=false,failModel=false,failComment=false,afterDraft,clock=()=>Date.parse('2030-01-01T04:00:00Z')}={}){
  const root=await mkdtemp(join(tmpdir(),'whalenest-qq-social-'));t.after(()=>rm(root,{recursive:true,force:true}));const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
- const route={channel:'clawchat',account:'agent',sender:'owner',conversation:'dm',kind:'private'},options={instanceId:'qq-auto',dataDir,owners:[route],qq:{enabled:true,nativeModules:true},activities:{automatic:false,maxDailyBackgroundModelCalls:limit}};
+ const route={channel:'clawchat',account:'agent',sender:'owner',conversation:'dm',kind:'private'},options={instanceId:'qq-auto',dataDir,owners:[route],clawchat:{route},qq:{enabled:true,nativeModules:true},activities:{automatic:false,maxDailyBackgroundModelCalls:limit}};
  const policy=createCompanionPolicy(options,route,{now:clock});let cfg=normalize({enabled:true,dryRun:false,ownerQQ:'10000001',botQQ:'20000002',qzoneSocial:{enabled:true,replyOwn:!friends,commentFriends:friends,friendChance:1,ownerChance:1,maxPerDay:8,intervalMin:1}}),models=0;
  const calls=[],outside=new AsyncResource('social-model-worker');let backend,qq;
  const onebot={state:'connected',async call(action,params,settings){calls.push({action,params,settings});if(action==='get_qzone_msg_list')return {msglist:[{tid:'own',comment_num:comments,time:Date.now()/1000,content:'公开资料'}]};
@@ -26,7 +28,7 @@ async function fixture(t,{limit=5,comments=3,friends=false,failLike=false,failMo
   await afterDraft?.(policy);return '公开评论回复';}};
  const native={onebot,getConfig:()=>cfg,setConfig:v=>{cfg=normalize(v);},modules:{use:id=>id==='qzone-social'?backend:{}}};
  function boot(){qq=createQQNative(options,()=>native,{policy,now:clock});backend=qq.module().setup({config:()=>cfg,core:{onebot,hub},lazy:()=>({addEvent(){}}),every(){},route(){},log:{debug(){},info(){},warn(){}}});return qq;}
- boot();return {root,dataDir,policy,native,calls,boot,qq,models:()=>models,set:patch=>{cfg=normalize({...cfg,...patch});},state:()=>readFile(join(dataDir,'aurabot/qzone-social.json'),'utf8').then(JSON.parse)};
+ boot();return {root,dataDir,options,route,policy,native,calls,boot,qq,models:()=>models,set:patch=>{cfg=normalize({...cfg,...patch});},state:()=>readFile(join(dataDir,'aurabot/qzone-social.json'),'utf8').then(JSON.parse)};
 }
 test('QQ auto and memory share one safety ceiling and respect per-task caps across days',async t=>{
  let now=Date.parse('2030-01-01T04:00:00Z');const f=await fixture(t,{clock:()=>now,limit:2});
@@ -137,4 +139,23 @@ test('qq_social preflight checks per-task quota before like_qzone, settles held 
  assert.equal(resetRes.reset,true);
  assert.equal(g.qq.status().automaticBlockedReason,null);
  assert.equal(g.calls.filter(c=>c.action==='like_qzone').length,2,'Reset must never replay writes');
+});
+
+test('Stage 1 US-005: active realtime call blocks qq_qzone_social cleanly without failed/held state or quota use, and resumes after hangup',async t=>{
+ let clock=Date.parse('2030-01-01T04:00:00Z');
+ const f=await fixture(t,{limit:10,comments:1,clock:()=>clock});
+ writeState(callStateFile(f.options),{active:true,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:clock});
+ assert.equal(f.qq.status().automaticBlockedReason,'active-call');
+ const blocked=await f.qq.tick();
+ assert.deepEqual(blocked,{state:'blocked',reason:'active-call'});
+ assert.equal(f.calls.length,0,'Active call must prevent Qzone API reads/writes');
+ assert.equal(f.models(),0,'Active call must prevent Qzone model calls');
+ assert.equal(f.qq.status().lastAutomaticRun,null,'Active call deferral must not write failed/held state');
+
+ // Call ends -> next tick completes cleanly
+ writeState(callStateFile(f.options),{active:false,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:clock+1000});
+ assert.equal(f.qq.status().automaticBlockedReason,null);
+ const resumed=await f.qq.tick();
+ assert.equal(resumed.state,'completed');
+ assert.equal(resumed.replies,1);
 });

@@ -3,6 +3,7 @@ import {join,resolve} from 'node:path';
 import {hash,routeKey,senderKey} from './routing.mjs';
 import {readState,writeState} from './state.mjs';
 import {localClock} from './companion-policy.mjs';
+import {activeCall} from './call-state.mjs';
 import {loadBiliOwnerState} from './bili-state.mjs';
 
 /** Durable, account-partitioned GET polling. It never invokes a model. */
@@ -20,7 +21,7 @@ export function createBiliInbox(options,route,{account,http,rules,policy,now=Dat
   }return box;
  }
  function blockedPoll(){const settings=rules.settings(),owner=policy.status().settings,c=localClock(now());
-  if(closed)return 'closed';if(!settings.inboxOn)return 'inbox-disabled';if(!settings.watchOn)return 'watch-disabled';if(!uid()||!account.getCookie())return 'login-required';if(owner.paused)return 'paused';
+  if(closed)return 'closed';if(!settings.inboxOn)return 'inbox-disabled';if(!settings.watchOn)return 'watch-disabled';if(!uid()||!account.getCookie())return 'login-required';if(owner.paused)return 'paused';if(activeCall(options))return 'active-call';
   const box=current();if(box?.authBlocked&&box.authBlockedGeneration===(account.generation?.()??0))return 'login-expired';
   if(!settings.watchDm&&!settings.watchAt)return 'categories-disabled';
   if(settings.watchScope==='valley'&&(c.minutes<owner.awakeFrom*60||c.minutes>=owner.awakeTo*60))return 'quiet-hours';return null;

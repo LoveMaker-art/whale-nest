@@ -303,7 +303,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         const target=policy.target();
         return target.ok&&canInviteCall(options,{now:nowFn(),route:target.route,enabled:policy.status().settings.callInviteEnabled!==false});
       }});
-    speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
+    speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,lifeEvents,
       contactPrompt:discovery.contactPrompt,prepareContactPrompt:discovery.prepareContactPrompt,contactText:discovery.contactText,
       onContactConfirmed:job=>{if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());}});
     const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),
@@ -627,7 +627,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       save(); // A restart with an ambiguous running input never blindly reruns it.
       try {
         const userText = humanMessageText(input.text);
-        if(owner&&input.source==='user'){policy.input(userText,{id:input.id,route:input.route});supersedeCallInviteByText(options,{now:nowFn()});}
+        if(owner&&input.source==='user'){const accepted=policy.input(userText,{id:input.id,route:input.route});if(accepted!==false&&!userText.includes('运维自测'))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents,channel:input.route.channel});}
         if (input.source === 'user' && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText,
           nickname: chat.nickname, direct: chat.kind === 'private', owner: chat.userId === ownerId, chatId: chat.chatId });
         const content = await modules.filter('prompt', [{ type: 'text', text: input.text }],
@@ -681,7 +681,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       expressions,
       policy,
       bili:biliFeatures,
-      async tickBiliInbox(settings={}){if(policy.startupPending())return {state:'startup-initializing'};if(policy.backgroundPressure())return {state:'memory-pressure'};return biliFeatures?biliFeatures.inbox.tick(notice=>enqueue(()=>{
+      async tickBiliInbox(settings={}){if(policy.startupPending())return {state:'startup-initializing'};if(policy.backgroundPressure())return {state:'memory-pressure'};if(activeCall(options))return {state:'active-call'};return biliFeatures?biliFeatures.inbox.tick(notice=>enqueue(()=>{
         const old=state.outbox[notice.id];if(old)return old.state!=='suppressed';
         const target=policy.target();if(!target.ok)return false;
         state.outbox[notice.id]={id:notice.id,route:target.route,targetBasis:target.basis,targetGeneration:policy.proactiveGeneration(),text:notice.text,replyNotice:notice.replyNotice,source:'bili-inbox',biliNoticeId:notice.id,state:'pending'};save();return true;
@@ -794,8 +794,8 @@ export async function createCompanion(ctx, options, ports = {}) {
         const userText = humanMessageText(text);
         const proactiveVoice = isProactiveVoiceInput(inputId);
         if(turn.owner&&!proactiveVoice){
-          policy.input(userText,{id:inputId,route:state.externalRoutes[id],realtimeVoice:isVoiceInput(inputId)||voiceSessions.has(id)});
-          if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents});
+          const accepted=policy.input(userText,{id:inputId,route:state.externalRoutes[id],realtimeVoice:isVoiceInput(inputId)||voiceSessions.has(id)});
+          if(accepted!==false&&!isVoiceInput(inputId)&&!userText.includes('运维自测'))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents,channel:state.externalRoutes[id]?.channel??'clawchat'});
         }
         if (!proactiveVoice && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
           direct: turn.chat.kind === 'private', owner: turn.chat.userId === ownerId, chatId: turn.chat.chatId });

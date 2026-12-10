@@ -1,39 +1,26 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { listPersonas, readPersona, savePersona, deletePersona } from '../vendor/aurabot/src/persona/personas.js';
 import { defineTool, str } from '../vendor/aurabot/src/tools/tools.js';
 import { readState, writeState } from './state.mjs';
 import { requireManualOwnerTurn } from './native-tool.mjs';
-import {syncGreeting} from './greeting.mjs';
+import { syncGreeting } from './greeting.mjs';
+import {
+  originalPersonaId,
+  originalPersonaName,
+  legacyDefaultPersonaHashes,
+  isLegacyDefaultPersonaBody,
+  defaultWhaleGirlPersona,
+} from './default-persona.mjs';
 
-export const originalPersonaId = 'dafeiyu-original';
-export const originalPersonaName = '鲸鱼娘';
-
-const sha = value => createHash('sha256').update(value).digest('hex');
-
-// Known historical factory default persona body digests (trimmed & raw):
-// - vendor/persona-reference/persona.md (legacy upstream rough persona)
-// - previous docs/whale-girl-persona.md editions (containing 大肥鱼 / 主人)
-export const legacyDefaultPersonaHashes = new Set([
-  '82f23bcba2e7c0879c5458fd1410b3d3e707764de5bd3c4a0283d5fecd94bc12',
-  '76e03b9180627f187b840c212fdf5a7d50ddd30851c7a1942819afb3d4146976',
-  'cf0c4b0bbd19674a76dffcccb12b8bfcbe615e5d2a10af64f0ae8f6b0ca0525a',
-  'd933c52486a7c028c0e4a2ad09728ff0459e0d5068f445364c88472d3f68293f',
-  'f8ecf5f43871c6675255e0f2c51bc7bbcc0268054c3cb4cf311007cc9eb0fcb0',
-  'c4d9375b4e853f57aa7e9769fad408223d5dfaca9a12a498a6e3259dec109c16',
-]);
-
-export function isLegacyDefaultPersonaBody(body) {
-  if (typeof body !== 'string' || !body.trim()) return false;
-  return legacyDefaultPersonaHashes.has(sha(body)) || legacyDefaultPersonaHashes.has(sha(body.trim()));
-}
-
-export function defaultWhaleGirlPersona() {
-  const raw = readFileSync(new URL('./assets/whale-girl-persona.md', import.meta.url), 'utf8');
-  return { id: originalPersonaId, name: originalPersonaName, tags: ['原始'], body: raw.trim() };
-}
+export {
+  originalPersonaId,
+  originalPersonaName,
+  legacyDefaultPersonaHashes,
+  isLegacyDefaultPersonaBody,
+  defaultWhaleGirlPersona,
+};
 
 /** The original card library, with one instance-wide selection and a per-turn
  * in-memory prompt. Platform/owner authentication stays in the host. */

@@ -14,7 +14,7 @@ import {songPlaybackUrl,songProjectUrl} from './song-playback.mjs';
 import {isArchivedSong,songRequestMaterial} from './song-studio.mjs';
 import {songMelodyFacts,analyzeSongMelody,revisionLyricPlan} from './song-melody.mjs';
 import {verifySongScoreEdit} from './song-score.mjs';
-import {songGuideForQQ} from './song-guidance.mjs';
+import {songGuideForQQCompact} from './song-guidance.mjs';
 import {createMediaSender} from './media-delivery.mjs';
 import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 
@@ -306,7 +306,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   }
   r=client.inspect(r.requestId);r.exports??={};r.exports[requestId]=result;client.save(r);return result;
  }
- function manage(route,sessionId){return defineTool({name:'companion_songs',description:'主人共同歌曲。draft读取当前旋律/精修草稿的真实资料，创建前调用，不生成歌曲；inspect读取原作品歌词、曲风和旋律。list列已有作品；status查询；recover恢复原任务；send重发音频；open提供页面；file发送已有歌词或乐谱文件；tags按主人要求设置至多6个标签。未知结果先核对，所有管理动作都不新建歌曲。主人指定歌词与谱冲突必须说明并让主人选择调词、scoreEdit局部改谱或preserveMelody=false重新作曲，禁止擅自改词或丢谱。',
+ function manage(route,sessionId){return defineTool({name:'companion_songs',description:'主人共同歌曲管理（所有管理动作均不新建歌曲）。draft 读取当前〔旋律:...〕/〔版本:...〕草稿的原谱段落、逐句音符数、原歌词与曲风，创建前调用；inspect 读取原作品歌词/曲风（改谱前传 includeScore=true 复制原谱）。list 列表；status 查询；recover 恢复原平台任务（未知结果不重新付费）；send 重发已有音频；open 提供 ClawChat 播放页；file 发送已有歌词/乐谱（format=lyrics/score）；tags 设至多6个标签。whole/keep 须严格遵守每乐句一行、每音符一发音单位（中文按字、英文按音节），主人指定歌词与谱冲突时须停止提交并给出调词、scoreEdit 局部改谱或 preserveMelody=false 重作三选项，禁止擅自改词或丢谱。',
   properties:{action:str('draft/inspect/list/status/recover/send/open/file/tags'),operationId:str('歌曲operationId'),melodyId:str('查询已有哼唱/画线编号，仅供读取'),melodyMode:{type:'string',enum:['graft','whole']},includeScore:{type:'boolean',description:'inspect时读取完整原谱，供核验或局部精修'},format:str('file时为lyrics或score'),tags:{type:'array',items:{type:'string'},maxItems:6}},render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],
   async execute(args,exec){
    const call=actor({sessionId},exec,route),action=args.action??'list';
@@ -342,12 +342,12 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   }});}
  function module(){return {id:'song',name:'平台唱歌',version:'1.0.0',description:'使用平台生成歌曲，两端共用作品，不运行RVC',setup(context){
   api=context;
-  api.rule?.(kind=>!client.enabled||kind!=='private'?[]:[songGuideForQQ]);
+  api.rule?.(kind=>!client.enabled||kind!=='private'?[]:[songGuideForQQCompact]);
   api.tool(where=>{
    if(!(client.enabled&&where.chat.kind==='private'&&where.chat.userId===getConfig().ownerQQ&&where.level==='full'))return [];
    const isQQ=getRoute(where.sessionId,where.chat)?.channel==='qq';
    return defineTool({
-    name:'sing_song',description:'闲聊、引用转述、拒绝、只要歌词不调用。主人确认已有草稿（唱吧/好呀）直接调用。主人明确要求制作歌曲且给出主题或歌词时调用，一次一首，按实际用量计费。页面旋律/版本引用先用companion_songs draft读取，跨轮显式传回 references 带谱，无需上传文件。whole/keep按原谱每乐句一行填词；graft写正常整首。style用英文，歌词用主人要求的语言。主人指定歌词与原谱冲突时停止提交，说明并给出调词、scoreEdit局部改谱或preserveMelody=false重新作曲选项；禁止擅自改主人指定歌词或丢谱。'+(isQQ?'受理回执含真实旋律采用状态，完成后系统保存并直接发送音频到当前QQ私聊（网页精修仅限ClawChat，QQ回复不附8898链接），勿重复生成或补发。':'受理回执含真实旋律采用状态和page进度链接，完成后系统保存并发回原会话，勿重复生成或补发。'),
+    name:'sing_song',description:'闲聊、引用转述、拒绝、只要歌词不调用；主人确认已有歌词草稿（唱吧/好呀）直接调用。主人明确要求写歌/改歌且给出主题或歌词时调用（无需索要 BPM/调性，只说写歌最多补问两必要问题），一次一首按用量计费。〔旋律:编号:graft/whole〕或〔版本:编号:keep/change〕先调 companion_songs action=draft 读取真实原谱与歌词，跨轮显式传回 references（无需上传文件）。哼唱/画线默认 graft（原旋律作副歌嵌入，写正常主副歌，两阶段）；仅明确选 whole 时整首按短谱演唱（提前说明短歌）。whole 与 keep 必须严格遵守 draft 原谱段落与逐句音符数（每乐句一行、每音符一发音单位：中文按字、英文按音节，禁扩写或重复段）；模型自拟词可调，主人指定词冲突则停止提交并给三选项（调词/scoreEdit 改谱/preserveMelody=false 重作），禁擅自改词或丢谱。精修先 draft/inspect 按段句修改未提部分保留（keep 保原谱、change 重作）；style 必须英文写明语言/曲风/演唱/乐器/节奏（咬字不清加 clear diction, precise articulation；太满用 restrained delivery；伴奏盖人声用 sparse arrangement, vocal forward；黏连用 detached syllables）。改谱先 inspect includeScore=true 再提交完整 ABC 的 scoreEdit（tempo 改 Q 且 style 同步 BPM；arrangement 去和弦保音符；phrase 改 startBar/endBar；structure 同步增删词段谱段）。'+(isQQ?'受理后按真实 melody 回执说明采用状态并告知完成后直发音频到当前 QQ 私聊，随即结束本轮不伪造已完成；QQ 端严禁输出 8898 或私有网页 URL（网页精修仅限 ClawChat），勿重复生成或补发。':'受理后按真实 melody 回执说明采用状态，page 完整 URL 单独放一行，随即结束本轮不等待也不伪造已完成，完成后系统保存并发回原会话，勿重复生成或补发。'),
     properties:{title:str('歌名'),lyrics:str('实际歌词；whole/keep必须符合draft原谱段落及逐句音符数'),style:str('英文曲风，包含歌唱语言、情绪、演唱、乐器和节奏'),voicePreset:str('none或hope；默认none'),cfgScale:{type:'number',minimum:0,maximum:3,description:'演唱指令强度，默认平台值；修复吐字等问题时可用2'},melodyId:str('本实例真实哼唱/画线档案编号；跨轮显式传回 draft references'),melodyMode:{type:'string',enum:['graft','whole'],description:'默认 graft；whole 按完整短谱演唱'},sourceOperationId:str('主人确认修改或重唱的真实原版本编号；与当前句标签须一致'),preserveMelody:{type:'boolean',description:'聊天修改原作品时是否保留旋律，默认true；重新作曲才为false'},scoreEdit:{type:'object',additionalProperties:false,required:['mode','abc'],properties:{mode:{type:'string',enum:['tempo','arrangement','phrase','structure']},abc:str('复制原谱后修改的完整ABC；不覆盖原文件'),startBar:{type:'integer',minimum:1},endBar:{type:'integer',minimum:1}}}},required:['title','lyrics','style'],render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],execute:(args,exec)=>create(args,where,exec),
    });
   });

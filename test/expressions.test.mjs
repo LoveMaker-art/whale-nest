@@ -259,6 +259,17 @@ test('Stage 2 US-003: non-Chinese/Latin replies skip automatic Chinese TTS and f
  assert.equal(isLikelyNonChineseReply('今天玩了一把 LOL'),false);
  assert.equal(isLikelyNonChineseReply('😊 123'),false);
  assert.equal(isLikelyNonChineseReply(''),false);
+ // High-Latin-ratio English replies with occasional Chinese words must also be detected as non-Chinese
+ assert.equal(isLikelyNonChineseReply('Sure thing! I can help you plan your weekend trip, 没问题!'),true);
+ assert.equal(isLikelyNonChineseReply('Haha, that sounds really exhausting, 抱抱! Hope you get some rest tonight.'),true);
+ assert.equal(isLikelyNonChineseReply('Hey there! Nice to meet you, 我是鲸鱼娘, let me know if you need anything!'),true);
+ // Normal Chinese replies with tech acronyms, URLs, Markdown links, or code snippets must remain Chinese
+ assert.equal(isLikelyNonChineseReply('明天把 API 文档和 PPT 发你 QQ 上，顺便核对一下 JSON 和 HTTP 参数。'),false);
+ assert.equal(isLikelyNonChineseReply('看下这个链接 https://docs.example.com/v1/reference/authentication-guide 里的说明吧'),false);
+ assert.equal(isLikelyNonChineseReply('参考 [DeepSeek Harness Documentation Guide](https://example.com/very/long/docs/path) 改一下就行'),false);
+ assert.equal(isLikelyNonChineseReply('运行 `npm run check && node scripts/test.mjs --reuse` 看看结果'),false);
+ assert.equal(isLikelyNonChineseReply('```js\nconst veryLongEnglishVariableName = "hello world from code block";\n```\n改好了'),false);
+ assert.equal(isLikelyNonChineseReply('发 API、SDK、HTTP、JSON、YAML、HTML、CSS、PPT、PDF、QQ 给我'),false);
 
  // 2. ClawChat + QQ: English turn 1 skips Chinese auto-voice & firstVoiceDone guarantee; Chinese turn 2 still receives 100% guarantee
  const root=await mkdtemp(join(tmpdir(),'whalenest-us003-lang-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -284,10 +295,21 @@ test('Stage 2 US-003: non-Chinese/Latin replies skip automatic Chinese TTS and f
  assert.equal(r1.replacementText,undefined);
  assert.equal(policy.status().onboarding.firstVoiceDone,false,'English turn must not consume firstVoiceDone');
 
- // QQ private English reply also skips Chinese TTS & preserves firstVoiceDone
+ // High-Latin mixed English reply with 1-2 Chinese words also skips automatic Chinese TTS & preserves firstVoiceDone
+ policy.input('Hey how is your weekend going?',{id:'en-mixed',route:cc});
+ const rMixed=await expressions.reply(agent('en-mixed','Hey how is your weekend going?','user','Haha, that sounds super relaxing, 抱抱! Hope you enjoy your weekend!'),'en-mixed');
+ assert.equal(tts,0,'High-Latin mixed English reply must skip automatic Chinese TTS');
+ assert.equal(send,0);
+ assert.equal(rMixed.replacementText,undefined);
+ assert.equal(policy.status().onboarding.firstVoiceDone,false,'High-Latin mixed reply must not consume firstVoiceDone');
+
+ // QQ private English & mixed high-Latin replies also skip Chinese TTS & preserve firstVoiceDone
  const qqEn=await voice.ports.runDelivery('private:10000001',{operationId:'qq-en-1'},()=>
   voice.ports.select([{kind:'text',value:'Hey! Glad to chat with you!'}],{cfg,mood:()=>({voice:1,sticker:1}),stickers:{pickForReply:()=>null},opts:{userText:'Hi!'},chatId:'private:10000001',random:()=>0}));
  assert.equal(qqEn[0].kind,'text','QQ pure English reply must skip automatic Chinese TTS');
+ const qqMixed=await voice.ports.runDelivery('private:10000001',{operationId:'qq-en-mixed'},()=>
+  voice.ports.select([{kind:'text',value:'Sure thing! I can help you check that right away, 没问题!'}],{cfg,mood:()=>({voice:1,sticker:1}),stickers:{pickForReply:()=>null},opts:{userText:'Can you help?'},chatId:'private:10000001',random:()=>0}));
+ assert.equal(qqMixed[0].kind,'text','QQ high-Latin mixed reply must skip automatic Chinese TTS');
  assert.equal(policy.status().onboarding.firstVoiceDone,false);
 
  // Turn 2 on ClawChat: switch back to Chinese -> firstVoiceDone guarantee still fires!

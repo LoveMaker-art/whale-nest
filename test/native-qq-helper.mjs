@@ -13,7 +13,7 @@ export async function until(predicate) {
   throw Error('Native QQ test timed out');
 }
 
-export async function linkedFixture(t,{limit,contactMode,loginDelayMs=700,bili=false,inbox=false,voiceServer,imageServer,songServer,expressions=false,nativeModules=false,lateNotice=false}={}){
+export async function linkedFixture(t,{limit,contactMode,loginDelayMs=700,bili=false,inbox=false,voiceServer,imageServer,songServer,expressions=false,nativeModules=false,lateNotice=false,beforeBoot}={}){
   const mock=await startMockOneBot({selfId:'20000002',loginDelayMs});
   t.after(()=>mock.close());
   const directory=await bridgeDirectory();
@@ -45,6 +45,7 @@ export async function linkedFixture(t,{limit,contactMode,loginDelayMs=700,bili=f
     mood:{enabled:true,judge:false},memory:{enabled:true,dailyConsolidate:false,shortTerm:false,extractIdleMinutes:0,vector:{enabled:false}},
     speakUp:{enabled:false},bili:{enabled:bili,minViews:0},chat:{seedHistory:false},
   }));
+  if(beforeBoot)await beforeBoot(directory);
   const bridge=await bootBridge(directory);t.after(()=>bridge.close());
   return {mock,directory,bridge,data};
 }

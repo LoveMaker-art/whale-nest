@@ -5,6 +5,7 @@ import {dirname,join} from 'node:path';
 import {readState,writeState} from './state.mjs';
 import {startupStatus} from './startup-state.mjs';
 import {parsePersona} from '../vendor/aurabot/src/persona/personas.js';
+import {originalPersonaId,isLegacyDefaultPersonaBody,defaultWhaleGirlPersona} from './default-persona.mjs';
 
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const instruction=readFileSync(new URL('./assets/greeting.md',import.meta.url),'utf8');
@@ -19,28 +20,18 @@ const managedInstructions=new Set([sha(instruction),
 const factoryGreeting='8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57';
 const isFactoryGreeting=value=>typeof value==='string'&&sha(value)===factoryGreeting;
 
-const legacyDefaultPersonaHashes=new Set([
-  '82f23bcba2e7c0879c5458fd1410b3d3e707764de5bd3c4a0283d5fecd94bc12',
-  '76e03b9180627f187b840c212fdf5a7d50ddd30851c7a1942819afb3d4146976',
-  'cf0c4b0bbd19674a76dffcccb12b8bfcbe615e5d2a10af64f0ae8f6b0ca0525a',
-  'd933c52486a7c028c0e4a2ad09728ff0459e0d5068f445364c88472d3f68293f',
-  'f8ecf5f43871c6675255e0f2c51bc7bbcc0268054c3cb4cf311007cc9eb0fcb0',
-  'c4d9375b4e853f57aa7e9769fad408223d5dfaca9a12a498a6e3259dec109c16',
-]);
-
 export function currentGreetingPersona(options){
   const config=readState(join(options.dataDir,'aurabot/config.json'),null);
-  const id=config?.persona?.current??readState(join(options.dataDir,'persona-state.json'),null)?.currentId??'dafeiyu-original';
+  const id=config?.persona?.current??readState(join(options.dataDir,'persona-state.json'),null)?.currentId??originalPersonaId;
   assert.match(id,/^[a-zA-Z0-9_-]{1,40}$/);
   const path=join(options.dataDir,'aurabot/personas',id+'.md');
   if(existsSync(path)){
     const card=parsePersona(id,readFileSync(path,'utf8'));
-    if(id!=='dafeiyu-original'||!legacyDefaultPersonaHashes.has(sha(card.body.trim())))return card;
+    if(id!==originalPersonaId||!isLegacyDefaultPersonaBody(card.body))return card;
   } else {
-    assert.equal(id,'dafeiyu-original','Selected greeting persona is missing');
+    assert.equal(id,originalPersonaId,'Selected greeting persona is missing');
   }
-  const raw=readFileSync(new URL('./assets/whale-girl-persona.md',import.meta.url),'utf8');
-  return {id,name:'鲸鱼娘',tags:['原始'],body:raw.trim()};
+  return defaultWhaleGirlPersona();
 }
 
 /** The official runtime remains the only greeting sender. We manage its input

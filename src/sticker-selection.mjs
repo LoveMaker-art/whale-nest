@@ -11,7 +11,7 @@ const directions = stickerDirections;
 const reserved = new Set([...stickerScenes,...directions,NEVER_RANDOM,'通用']);
 const open = '<whalenest-sticker>';
 const close = '</whalenest-sticker>';
-const guidance = '本轮已抽中自动配表情。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景和最具体的话题，可加补充词。表达方向为大肥鱼自己、给对方、一起或围观。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
+const guidance = '本轮已抽中自动配表情。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景和最具体的话题，可加补充词。表达方向为自己、给对方、一起或围观。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
 const safeTopic = value => typeof value==='string'&&/^[\p{L}\p{N}]{1,8}$/u.test(value);
 const normalized = value => value.normalize('NFKC').toLowerCase();
 const itemTopics = item => (item.tags??[]).filter(tag=>safeTopic(tag)&&!reserved.has(tag));
@@ -20,7 +20,8 @@ function parseDecision(value) {
   if(legacyScenes.includes(value))return value;
   const fields=value?.normalize('NFKC').split('|').map(field=>field.trim());
   if(fields?.length!==3)return null;
-  const [scene,terms,direction]=fields;
+  const [scene,terms,rawDirection]=fields;
+  const direction=rawDirection==='自己'?'大肥鱼自己':rawDirection;
   const topics=terms.split(/[,，]/).map(term=>term.trim());
   if(!stickerScenes.includes(scene)||!directions.includes(direction)||topics.length>3||
      topics.some(topic=>!safeTopic(topic)||(reserved.has(topic)&&topic!=='通用'))||

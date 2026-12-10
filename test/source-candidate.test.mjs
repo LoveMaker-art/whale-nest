@@ -58,7 +58,7 @@ test('source selection loads our modules and their resources without touching of
 
 test('source mode syncs the actual new greeting resource through the managed input entry',t=>{
  const f=fixture(t),manifestPath=join(f.source,'source-manifest.json'),manifest=JSON.parse(readFileSync(manifestPath));
- for(const name of ['src/greeting.mjs','src/state.mjs','src/startup-state.mjs','src/instance-binding.mjs','src/assets/greeting.md',
+ for(const name of ['src/greeting.mjs','src/default-persona.mjs','src/assets/whale-girl-persona.md','src/state.mjs','src/startup-state.mjs','src/instance-binding.mjs','src/assets/greeting.md',
   'vendor/aurabot/src/persona/personas.js','vendor/aurabot/src/core/store.js','vendor/aurabot/src/chat/faces.js']){
   const bytes=readFileSync(new URL('../'+name,import.meta.url));
   mkdirSync(dirname(join(f.source,name)),{recursive:true});writeFileSync(join(f.source,name),bytes);manifest.files[name]=sha(bytes);

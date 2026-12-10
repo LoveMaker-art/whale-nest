@@ -7,6 +7,7 @@ import {bootBridge} from './bridge-helper.mjs';
 import {createServer} from 'node:http';
 import {linkedFixture,until,call} from './native-qq-helper.mjs';
 import {readBridgeHistory} from '../src/bridge-history.mjs';
+import {createStickers} from '../src/stickers.mjs';
 
 test('native QQ and ClawChat use original voice, shared tone/settings and platform ASR without local or QQ STT fallback',{timeout:90000},async t=>{
  const wav=await readFile(new URL('./fixtures/media/audio.wav',import.meta.url)),requests=[];
@@ -173,4 +174,57 @@ test('QQ and ClawChat share one platform song module, durable archive and origin
  await until(async()=>{const r=await records();return r.length===2&&r.every(s=>s.delivery?.state==='confirmed');});assert.equal(posts,2);
  const ccSends=(await readFile(join(directory.root,'delivered.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(ccSends.filter(r=>r.input.path).length,1,'The QQ-generated song stays on its original route');
  assert.deepEqual(errors,[]);
+});
+
+test('Stage 2 US-006: QQ song send/file and Bili shot suppress automatic short voice via manualCall hook',{timeout:90000},async t=>{
+ // 1. Direct unit check on createStickers().ports.manualCall
+ const dummyStickers=createStickers({instanceId:'test',dataDir:'/tmp/whalenest-unused',owners:[]},{getConfig:()=>({}),getNative:()=>({})});
+ assert.equal(dummyStickers.ports.manualCall({name:'qq_send_shot',arguments:'{}'}),true);
+ assert.equal(dummyStickers.ports.manualCall({name:'companion_songs',arguments:JSON.stringify({action:'send',operationId:'s1'})}),true);
+ assert.equal(dummyStickers.ports.manualCall({name:'companion_songs',arguments:JSON.stringify({action:'file',operationId:'s1',format:'lyrics'})}),true);
+ assert.equal(dummyStickers.ports.manualCall({name:'companion_songs',arguments:JSON.stringify({action:'list'})}),false);
+ assert.equal(dummyStickers.ports.manualCall({name:'companion_songs',arguments:JSON.stringify({action:'status',operationId:'s1'})}),false);
+ assert.equal(dummyStickers.ports.manualCall({name:'companion_stickers',arguments:JSON.stringify({action:'send'})}),true);
+ assert.equal(dummyStickers.ports.manualCall({name:'companion_stickers',arguments:JSON.stringify({action:'list'})}),false);
+
+ // 2. Real native QQ turn: companion_songs(send) suppresses 100% auto short voice, while ordinary QQ turn triggers it
+ const wav=await readFile(new URL('./fixtures/media/audio.wav',import.meta.url));
+ let ttsCalls=0,songPosts=0;
+ const server=createServer(async(req,res)=>{
+  let body='';for await(const c of req)body+=c.toString();
+  if(req.url.endsWith('/speech')){ttsCalls++;res.writeHead(200,{'content-type':'audio/wav'});res.end(wav);return;}
+  if(req.url==='/api/jobs'&&req.method==='POST'){songPosts++;res.setHeader('content-type','application/json');res.end(JSON.stringify({id:'supp-song-'+songPosts}));return;}
+  if(req.url.endsWith('/audio.mp3')){res.end(Buffer.concat([Buffer.from([0x49,0x44,0x33,0x03,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xfb,0x90,0x00]),Buffer.from(' fixture mp3 song')]));return;}
+  res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'succeeded',mp3_url:'/api/jobs/supp-song-'+songPosts+'/audio.mp3',mp3_status:'ready'}));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));});
+ const baseUrl='http://127.0.0.1:'+server.address().port+'/v1';
+ const {mock,directory,bridge}=await linkedFixture(t,{voiceServer:baseUrl,songServer:baseUrl,limit:0,loginDelayMs:0});
+ await until(()=>mock.calls.some(c=>c.action==='get_login_info'));
+ const sid='cc-song-seed';
+ await bridge.request('create',{sessionId:sid,cwd:directory.root,whalenestChatId:'dm-alice',model:directory.options.model});
+ await bridge.turn(sid,'seed-song','运维自测，请唱一首晚安歌 '+call('sing_song',{title:'静谧海浪',lyrics:'[Verse]\n海浪轻轻拍打沙滩',style:'gentle female vocal'}));
+ const journal=join(directory.options.dataDir,'media/song-requests');
+ const records=async()=>{try{return await Promise.all((await readdir(journal)).filter(n=>n.endsWith('.json')).map(async n=>JSON.parse(await readFile(join(journal,n)))));}catch{return [];}};
+ await until(async()=>{const r=await records();return r[0]?.delivery?.state==='confirmed';});
+ const first=(await records())[0];
+
+ // Enable 100% auto short voice
+ await bridge.control('expressionConfigure',{enabled:true,voiceEnabled:true,voiceChance:1,stickerChance:0});
+ const sent=()=>mock.calls.filter(c=>c.action==='send_private_msg');
+ const push=(id,text)=>mock.push({post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:id,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text}}],sender:{user_id:10000001,nickname:'主人'}});
+
+ // Turn with companion_songs(send) + Chinese short reply -> song record sent, auto TTS MUST be suppressed (ttsCalls stays 0)
+ const beforeSong=sent().length;
+ push(9951,'把那首歌发我听听 VOICE_ZH_FIXTURE '+call('companion_songs',{action:'send',operationId:first.requestId}));
+ await until(()=>sent().slice(beforeSong).some(c=>c.params.message.some(s=>s.type==='text'&&s.data.text.includes('好呀'))));
+ assert.equal(sent().slice(beforeSong).some(c=>c.params.message.some(s=>s.type==='record')),true,'Song audio must be delivered');
+ assert.equal(ttsCalls,0,'companion_songs(send) must suppress automatic short voice TTS');
+
+ // Ordinary Chinese short reply turn WITHOUT manual media -> auto TTS fires (proving voiceChance=1 is active)
+ const beforeNormal=sent().length;
+ push(9952,'晚安呀 VOICE_ZH_FIXTURE');
+ await until(()=>sent().length>beforeNormal&&ttsCalls>=1);
+ assert.equal(ttsCalls,1,'Ordinary QQ turn still triggers automatic short voice when voiceChance=1');
 });

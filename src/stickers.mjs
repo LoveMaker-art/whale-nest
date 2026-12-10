@@ -94,7 +94,15 @@ export function createStickers(options,{getConfig,getNative,store:providedStore,
    return scene;
   },
   pickAuto(chatId,scene){return selection?.pick(selection.qqRoute(chatId),scene,store());},
-  manualCall(block){if(!['companion_stickers','companion_paintings'].includes(block.name))return false;try{return (typeof block.arguments==='string'?JSON.parse(block.arguments):block.arguments)?.action==='send';}catch{return true;}},async send(chatId,item,opts,send){
+  manualCall(block){
+   if(!block||typeof block.name!=='string')return false;
+   if(block.name==='qq_send_shot')return true;
+   if(block.name==='companion_songs'){
+    try{return ['send','file'].includes((typeof block.arguments==='string'?JSON.parse(block.arguments):block.arguments)?.action);}catch{return true;}
+   }
+   if(!['companion_stickers','companion_paintings'].includes(block.name))return false;
+   try{return (typeof block.arguments==='string'?JSON.parse(block.arguments):block.arguments)?.action==='send';}catch{return true;}
+  },async send(chatId,item,opts,send){
   const identity=[options.instanceId,chatId,opts.operationId];
   const id=opts.requestId??'whalenest-auto-sticker-'+hash(opts.automatic?[...identity,'optional']: [...identity,opts.index,item.md5]);
   assert.ok(opts.requestId||opts.operationId,'QQ表情发送缺少持久回合标识');

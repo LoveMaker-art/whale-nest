@@ -80,3 +80,29 @@ test('contactText excludes the current awaiting-delivery job from self-dedup whi
  assert.equal(d.contactText(msg,{excludeJobId:'contact-self'}),msg);
  assert.equal(d.contactText(msg,{excludeJobId:'contact-next'}),'[沉默]');
 });
+
+test('Stage 1 US-001: prepareContactPrompt emits QQ-specific no-URL call invite hint when QQ is proactive target and ClawChat call is ready',t=>{
+ const f=fixture(t);
+ const qqRoute={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+ const qqDiscovery=createBiliDiscovery({
+  activities:f.activities(),
+  policy:{status:()=>({settings:{...f.settings,proactivePlatform:'qq'},jobs:f.jobs}),target:()=>({ok:true,route:qqRoute})},
+  memory:()=>({ownerId:'1',items:[]}),
+  ownerInputs:()=>[],
+  canInviteCall:()=>true,
+ });
+ const qqPrompt=qqDiscovery.prepareContactPrompt('想找对方聊聊').prompt;
+ assert.match(qqPrompt,/\[约电话:/);
+ assert.match(qqPrompt,/ClawChat/);
+ assert.match(qqPrompt,/严禁.*链接|8897/);
+ assert.doesNotMatch(qqPrompt,/在消息末尾附上可点击的通话卡片/);
+
+ const degraded=createBiliDiscovery({
+  activities:f.activities(),
+  policy:{status:()=>({settings:{...f.settings,proactivePlatform:'qq'},jobs:f.jobs}),target:()=>({ok:true,route:qqRoute})},
+  memory:()=>({ownerId:'1',items:[]}),
+  ownerInputs:()=>[],
+  canInviteCall:()=>false,
+ });
+ assert.doesNotMatch(degraded.prepareContactPrompt('想找对方聊聊').prompt,/\[约电话:/);
+});

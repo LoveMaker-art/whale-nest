@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {activeCall} from './call-state.mjs';
 import {realtimeCallUrl} from './chat-liveware.mjs';
+import {resolveDeliveryTarget} from './routing.mjs';
 import {readState,writeState} from './state.mjs';
 import {createLifeEvents} from './life-events.mjs';
 
@@ -155,8 +156,16 @@ export function formatCallInviteMessage(cleanText, callUrl) {
 export function canInviteCall(options, {now = Date.now(), route = options.clawchat?.route, enabled = true} = {}) {
   if (enabled === false) return false;
   if (!options?.dataDir || options.realtime?.enabled !== true || options.realtime?.sessionEnabled === false) return false;
-  if (route?.channel !== 'clawchat') return false;
-  if (!realtimeCallUrl(options, route)) return false;
+  let callRoute = null;
+  if (route?.channel === 'clawchat') {
+    callRoute = route;
+  } else if (route?.channel === 'qq') {
+    if (options.qq?.enabled !== true) return false;
+    if (!resolveDeliveryTarget(options, {origin: route}).ok) return false;
+    callRoute = options.clawchat?.route;
+  }
+  if (callRoute?.channel !== 'clawchat') return false;
+  if (!realtimeCallUrl(options, callRoute)) return false;
   if (activeCall(options)) return false;
   const state = loadState(options);
   if (reconcileState(state, now, options)) writeState(proactiveCallFile(options), state);
@@ -177,7 +186,7 @@ export function recordNormalContact(options, {now = Date.now()} = {}) {
   writeState(proactiveCallFile(options), state);
 }
 
-export function registerCallInvite(options, {jobId, memo = '', message = '', now = Date.now(), ttlMs = PROACTIVE_CALL_TTL_MS} = {}) {
+export function registerCallInvite(options, {jobId, memo = '', message = '', sourceChannel = 'clawchat', now = Date.now(), ttlMs = PROACTIVE_CALL_TTL_MS} = {}) {
   if (!options?.dataDir) return null;
   const state = loadState(options);
   reconcileState(state, now, options);
@@ -189,6 +198,7 @@ export function registerCallInvite(options, {jobId, memo = '', message = '', now
   const invite = {
     id:'whalenest-call-invite-' + randomUUID().replace(/-/g,'').slice(0,20),
     jobId:jobId ? String(jobId) : null,
+    sourceChannel:sourceChannel === 'qq' ? 'qq' : 'clawchat',
     memo:cleanMemo,
     message:cleanMessage,
     preview,
@@ -238,7 +248,7 @@ export function dismissCallInvite(options, {now = Date.now(), lifeEvents, mood} 
  * When the owner chooses to reply by text in DM, unlock the consecutive-invite lock
  * and supersede any active pending invite so a later unrelated call does not replay an old opener.
  */
-export function supersedeCallInviteByText(options, {now = Date.now(), lifeEvents} = {}) {
+export function supersedeCallInviteByText(options, {now = Date.now(), lifeEvents, channel = null} = {}) {
   if (!options?.dataDir) return false;
   const state = loadState(options);
   let changed = reconcileState(state, now, options, {lifeEvents});
@@ -248,14 +258,16 @@ export function supersedeCallInviteByText(options, {now = Date.now(), lifeEvents
   }
   let superseded = false;
   let supersededInvite = null;
-  if (state.pending && state.pending.status === 'pending' && now > state.pending.createdAt) {
+  if (state.pending && state.pending.status === 'pending' && now >= state.pending.createdAt) {
+    const byChannel = channel === 'qq' || channel === 'clawchat' ? channel : null;
     supersededInvite = {...state.pending};
     state.pending = {
       ...state.pending,
       status:'superseded_by_text',
       supersededAt:now,
+      ...(byChannel ? {supersededByChannel:byChannel} : {}),
     };
-    state.lastOutcome = {status:'superseded_by_text', at:now, inviteId:state.pending.id};
+    state.lastOutcome = {status:'superseded_by_text', at:now, inviteId:state.pending.id, ...(byChannel ? {channel:byChannel} : {})};
     superseded = true;
     changed = true;
   }
@@ -308,6 +320,7 @@ export function claimCallInvite(options, callId, {now = Date.now()} = {}) {
   writeState(proactiveCallFile(options), state);
   return {
     id:claimed.id,
+    sourceChannel:claimed.sourceChannel ?? 'clawchat',
     memo:claimed.memo ?? '',
     message:claimed.message ?? '',
     preview:claimed.preview ?? '',
@@ -324,6 +337,7 @@ export function activePendingInvite(options, {now = Date.now()} = {}) {
   if (!pending || pending.status !== 'pending' || now > pending.expiresAt) return null;
   return {
     id:pending.id,
+    sourceChannel:pending.sourceChannel ?? 'clawchat',
     preview:pending.preview || pending.memo || '',
     createdAt:pending.createdAt,
     expiresAt:pending.expiresAt,

@@ -12,6 +12,7 @@ import {parseWav} from '../vendor/aurabot/src/voice/wav.js';
 import {readBridgeHistory} from '../src/bridge-history.mjs';
 import {prepareRuntimeInput} from '../src/media.mjs';
 import {createSpeechClient,defaultPlatformVoice} from '../src/speech.mjs';
+import {createStickers} from '../src/stickers.mjs';
 
 test('native read-only queries can append one sticker after body acknowledgement; failed reads and writes cannot',{timeout:90000},async t=>{
  const dir=await bridgeDirectory();dir.biliFixture=true;dir.options.clawchat.delivery.mediaEnabled=true;
@@ -214,4 +215,14 @@ test('Stage 2 US-003 native: 4-act prologue injects naming once, stops asking af
  await bridge.turn(sessionId,'p-turn-4','晚安啦');
  traces=await readTrace();
  assert.equal(latestContext(traces.at(-1)).includes('初遇序章'),false);
+});
+
+test('Stage 2 US-006: stickers manualCall hook covers qq_send_shot and companion_songs send/file while allowing read-only song queries',()=>{
+ const stickers=createStickers({instanceId:'expr-manual',dataDir:'/tmp/whalenest-expr-manual',owners:[]},{getConfig:()=>({}),getNative:()=>({})});
+ assert.equal(stickers.ports.manualCall({name:'qq_send_shot',arguments:{file:'shot.png'}}),true);
+ assert.equal(stickers.ports.manualCall({name:'companion_songs',arguments:{action:'send',operationId:'op1'}}),true);
+ assert.equal(stickers.ports.manualCall({name:'companion_songs',arguments:{action:'file',operationId:'op1',format:'lyrics'}}),true);
+ assert.equal(stickers.ports.manualCall({name:'companion_songs',arguments:{action:'list'}}),false);
+ assert.equal(stickers.ports.manualCall({name:'companion_songs',arguments:{action:'inspect',operationId:'op1'}}),false);
+ assert.equal(stickers.ports.manualCall({name:'companion_songs',arguments:'{bad-json'}),true);
 });

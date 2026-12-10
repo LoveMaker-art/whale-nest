@@ -61,6 +61,7 @@ export function qqManagementPrompt(personaName) {
   const name = String(personaName ?? '').trim() || '当前伙伴';
   return [
     '主人在 ClawChat 要求接入、查询或重试 QQ 绑定时调用 companion_qq。平台已配置网关。只有主人明确要求的操作才能执行。',
+    `首次引导主人接入 QQ 时，顺口用自然口语说明两件事：需要自备一个专门给${name}用的机器人 QQ 小号（别和主人个人大号混用），以及 QQ 通道可能因平台风控临时掉线，掉线期间随时可以回 ClawChat 兜底聊天，记忆和关系都不会丢。`,
     `用${name}当前的语气回复。先说实际结果，再说明用户需要做的下一步。涉及机器人 QQ 称呼时，如工具返回了真实 botNickname 须优先使用它，未返回则只称机器人 QQ 或${name}的 QQ，切勿硬套或编造其他名字。`,
     '工具返回的状态、回执、详情和内部指引仅供你理解，必须转述为自然口语，严禁向用户原样吐出内部枚举词、字段名或技术术语（如 confirmed、verified、queued、reloadAfterTurn、qrDelivery 等）。',
     '当 confirm_link、connect、disconnect 或 unlink 返回 reloadAfterTurn=true 时，必须立即结束本轮回复并告知主人变更已排队正在切换，严禁在同回合 sleep、等待或轮询 status；只有本轮回复结束后才会触发 afterTurn 重载并在完成后自动通知。',
@@ -71,6 +72,10 @@ export function qqManagementPrompt(personaName) {
     '关于 QQ 原生能力边界：QQ 资料查改（昵称、头像、签名）、群白名单管理、好友与加群审核、QQ 空间互动系统均已支持，且对应入口在 QQ 私聊中（ClawChat 端暂不直接代改 QQ 资料/群白名单/好友/空间）；主人问起时须准确说明并引导去 QQ 私聊操作，严禁误报“不支持”或“只能去手机 QQ 改”。',
     '向主人介绍双端关系时须准确说明：ClawChat 与 QQ 共享长期记忆、人格、心情、日记和作品，但两端的实时对话上下文各自独立，严禁承诺“两边是同一段聊天”或“在 QQ 能直接接着刚才这句聊”。',
   ].join('\n');
+}
+
+export function qqChannelGuidancePrompt() {
+  return '【QQ 私聊双端指路】当主人聊到想打实时语音电话/实时语音通话，或想用歌曲网页工作台哼唱、画线、精修歌曲时，用你当前的人格自然口语清晰指路请主人回 ClawChat 找你操作；严禁在 QQ 回复中输出任何 8897、8898 或其他私有网页链接。';
 }
 
 export function onboardingPrologueHintText(stage, channel = 'clawchat') {
@@ -303,7 +308,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         const target=policy.target();
         return target.ok&&canInviteCall(options,{now:nowFn(),route:target.route,enabled:policy.status().settings.callInviteEnabled!==false});
       }});
-    speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
+    speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,lifeEvents,
       contactPrompt:discovery.contactPrompt,prepareContactPrompt:discovery.prepareContactPrompt,contactText:discovery.contactText,
       onContactConfirmed:job=>{if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());}});
     const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),
@@ -563,6 +568,8 @@ export async function createCompanion(ctx, options, ports = {}) {
           agent.ctx.tools.guard(exec=>policy.nativeJob(exec.agent.session)&&!safeBackgroundTools.has(exec.name)?'主动联系后台只可查询获准记忆与设置，不能代替主人执行账号操作或发送媒体。':undefined);
           agent.ctx.systemPrompt.context({name:'whalenest-shared-contact',order:910,text:()=>
             'companion_settings管理同一伙伴的主动搭话开关contactEnabled、全局主动消息首选proactivePlatform（qq/clawchat）及暂停。选择平台不自动开启活动，普通回复留在当前会话。后台任务不能修改主人设置。'});
+          agent.ctx.systemPrompt.context({name:'whalenest-qq-channel-guidance',order:911,text:()=>
+            native.hub.chatOfSession(String(agent.id))==='private:'+getConfig().ownerQQ?qqChannelGuidancePrompt():''});
         }
         if(native.hub.chatOfSession(String(agent.id))==='private:'+getConfig().ownerQQ&&getConfig().ownerLevel==='full')
           ctx.permissionPresets.set(agent.session,'danger-full-access');
@@ -627,7 +634,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       save(); // A restart with an ambiguous running input never blindly reruns it.
       try {
         const userText = humanMessageText(input.text);
-        if(owner&&input.source==='user'){policy.input(userText,{id:input.id,route:input.route});supersedeCallInviteByText(options,{now:nowFn()});}
+        if(owner&&input.source==='user'){const accepted=policy.input(userText,{id:input.id,route:input.route});if(accepted!==false&&!userText.includes('运维自测'))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents,channel:input.route.channel});}
         if (input.source === 'user' && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText,
           nickname: chat.nickname, direct: chat.kind === 'private', owner: chat.userId === ownerId, chatId: chat.chatId });
         const content = await modules.filter('prompt', [{ type: 'text', text: input.text }],
@@ -681,7 +688,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       expressions,
       policy,
       bili:biliFeatures,
-      async tickBiliInbox(settings={}){if(policy.startupPending())return {state:'startup-initializing'};if(policy.backgroundPressure())return {state:'memory-pressure'};return biliFeatures?biliFeatures.inbox.tick(notice=>enqueue(()=>{
+      async tickBiliInbox(settings={}){if(policy.startupPending())return {state:'startup-initializing'};if(policy.backgroundPressure())return {state:'memory-pressure'};if(activeCall(options))return {state:'active-call'};return biliFeatures?biliFeatures.inbox.tick(notice=>enqueue(()=>{
         const old=state.outbox[notice.id];if(old)return old.state!=='suppressed';
         const target=policy.target();if(!target.ok)return false;
         state.outbox[notice.id]={id:notice.id,route:target.route,targetBasis:target.basis,targetGeneration:policy.proactiveGeneration(),text:notice.text,replyNotice:notice.replyNotice,source:'bili-inbox',biliNoticeId:notice.id,state:'pending'};save();return true;
@@ -794,8 +801,8 @@ export async function createCompanion(ctx, options, ports = {}) {
         const userText = humanMessageText(text);
         const proactiveVoice = isProactiveVoiceInput(inputId);
         if(turn.owner&&!proactiveVoice){
-          policy.input(userText,{id:inputId,route:state.externalRoutes[id],realtimeVoice:isVoiceInput(inputId)||voiceSessions.has(id)});
-          if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents});
+          const accepted=policy.input(userText,{id:inputId,route:state.externalRoutes[id],realtimeVoice:isVoiceInput(inputId)||voiceSessions.has(id)});
+          if(accepted!==false&&!isVoiceInput(inputId)&&!userText.includes('运维自测'))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents,channel:state.externalRoutes[id]?.channel??'clawchat'});
         }
         if (!proactiveVoice && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
           direct: turn.chat.kind === 'private', owner: turn.chat.userId === ownerId, chatId: turn.chat.chatId });

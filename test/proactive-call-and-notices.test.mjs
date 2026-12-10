@@ -144,6 +144,60 @@ test('proactive call store: natural marker parsing without keyword filtering, da
   assert.deepEqual(projected,[]);
 });
 
+test('Stage 1 US-001 & US-002: linked QQ cross-channel call invite gate, sourceChannel tracking, normal-contact unlock, and QQ text supersede', async t => {
+  const root = await mkdtemp(join(tmpdir(),'whalenest-qq-proactive-call-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const cc = {channel:'clawchat',account:'bot-1',kind:'private',conversation:'dm-1',sender:'usr_owner'};
+  const qq = {channel:'qq',account:'20000002',kind:'private',conversation:'10000001',sender:'10000001'};
+  const options = {
+    ...baseOptions(root),
+    owners:[
+      {channel:'clawchat',account:'bot-1',sender:'usr_owner'},
+      {channel:'qq',account:'20000002',sender:'10000001'},
+    ],
+    qq:{enabled:true},
+  };
+  const t0 = Date.parse('2026-12-10T08:00:00Z');
+
+  // Linked QQ owner route + ClawChat realtime ready -> allowed
+  assert.equal(canInviteCall(options,{now:t0,route:qq}),true);
+  assert.equal(canInviteCall(options,{now:t0,route:qq,enabled:false}),false,'callInviteEnabled=false blocks QQ invite');
+  // QQ group or unlinked QQ -> blocked
+  assert.equal(canInviteCall(options,{now:t0,route:{...qq,kind:'group',conversation:'group-1'}}),false);
+  assert.equal(canInviteCall({...options,qq:{enabled:false}},{now:t0,route:qq}),false);
+  // ClawChat realtime not ready -> degrades cleanly (returns false)
+  assert.equal(canInviteCall({...options,realtime:{...options.realtime,enabled:false}},{now:t0,route:qq}),false);
+  assert.equal(canInviteCall({...options,realtime:{...options.realtime,sessionEnabled:false}},{now:t0,route:qq}),false);
+  assert.equal(canInviteCall({...options,realtime:{enabled:true,port:0}},{now:t0,route:qq}),false,'Missing ClawChat call URL blocks QQ invite');
+
+  // Register QQ-originated invite -> tracks sourceChannel='qq' and 30m TTL
+  const inv = registerCallInvite(options,{jobId:'qq-job-1',memo:'聊聊今晚',message:'方便的话去 ClawChat 接我电话呀',sourceChannel:'qq',now:t0});
+  assert.equal(inv.sourceChannel,'qq');
+  assert.equal(inv.status,'pending');
+  assert.equal(inv.expiresAt,t0 + 30 * 60 * 1000);
+  assert.equal(activePendingInvite(options,{now:t0 + 1000})?.sourceChannel,'qq');
+  assert.equal(peekCallInvite(options,{now:t0 + 1000})?.dailyCount,1);
+  assert.equal(peekCallInvite(options,{now:t0 + 1000})?.lastContactWasInvite,true);
+
+  // QQ private text reply supersedes cleanly with zero missed penalty, even at same timestamp or later
+  assert.equal(supersedeCallInviteByText(options,{now:t0,channel:'qq'}),true);
+  const peeked = peekCallInvite(options,{now:t0 + 1000});
+  assert.equal(peeked?.status,'superseded_by_text');
+  assert.equal(peeked?.supersededByChannel,'qq');
+  assert.equal(peeked?.consecutiveMissed,0);
+  assert.equal(peeked?.cooldownUntil,0);
+  assert.equal(peeked?.lastContactWasInvite,false);
+  assert.equal(activePendingInvite(options,{now:t0 + 1000}),null);
+  assert.equal(claimCallInvite(options,'vs_' + 'e'.repeat(32),{now:t0 + 1000}),null);
+
+  // Next day: normal contact unlocks consecutive-invite lock after an earlier invite
+  const day2 = t0 + 24 * 60 * 60 * 1000;
+  registerCallInvite(options,{jobId:'qq-job-2',memo:'打个招呼',message:'想听你声音',sourceChannel:'qq',now:day2});
+  assert.equal(peekCallInvite(options,{now:day2 + 1000})?.lastContactWasInvite,true);
+  recordNormalContact(options,{now:day2 + 2000});
+  assert.equal(peekCallInvite(options,{now:day2 + 3000})?.lastContactWasInvite,false);
+});
+
 test('liveware-notices 3-state invariants: idle deduplication vs active-call full suppression', async t => {
   const root = await mkdtemp(join(tmpdir(),'whalenest-notices-'));
   t.after(() => rm(root,{recursive:true,force:true}));

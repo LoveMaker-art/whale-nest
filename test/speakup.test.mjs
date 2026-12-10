@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {createCompanionPolicy,budgetedStream} from '../src/companion-policy.mjs';
 import {resolveDeliveryTarget,hash,routeKey,senderKey,ownerScope} from '../src/routing.mjs';
 import {createSpeakUpAdapter} from '../src/speakup-adapter.mjs';
+import {activePendingInvite,canInviteCall,claimCallInvite,peekCallInvite,registerCallInvite} from '../src/proactive-call.mjs';
+import {createLifeEvents} from '../src/life-events.mjs';
 
 async function fixture(t,limit=5){
  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-speakup-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
@@ -334,5 +336,247 @@ test('Stage 2 US-003: echo_pending injects one-time moving-in echo into first re
    },
   });
   assert.equal(policy.status().onboarding.prologueStage,'done');
+ }
+});
+
+test('Stage 1 US-001: QQ cross-channel call invite strips markers & private URLs, registers 30m pending invite ONLY after confirmed QQ delivery, skips on failure/unready, and normal contact unlocks consecutive lock',async t=>{
+ // 1. Confirmed QQ call invite registers 30m pending invite strictly AFTER QQ ACK (not before, zero duplicate ClawChat DM)
+ {
+  const f=await fixture(t);
+  f.options.realtime={enabled:true,port:0,publicOrigin:'https://app-calltest.apps.clawling.io'};
+  f.policy.configure({contactEnabled:true,proactivePlatform:'qq',idleMinutes:0,cooldownMinutes:0,awakeFrom:0,awakeTo:24,maxProactivePerDay:5});
+  const job=f.policy.queueContact('QQ约电话');
+  f.policy.accept(job.id,'qq-s','in-call-1');
+  const delivered=[];
+  let pendingDuringSend='unset';
+  const adapter=createSpeakUpAdapter({sessions:{flush:async()=>true}},f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  await adapter.background.completeTurn({
+   jobId:job.id,session:{id:'qq-s'},
+   text:'主人，突然有点想听你声音啦，方便的话去 ClawChat 接我电话呀？ https://app-calltest.apps.clawling.io/ [约电话:想听听你声音]',
+   completed:true,
+   send:async cleaned=>{
+    delivered.push(cleaned);
+    assert.equal(adapter.background.beforeSend(job.id,{chatId:'private:10000001'}),null);
+    pendingDuringSend=activePendingInvite(f.options,{now:f.now()});
+    adapter.background.sent(job.id,{message_id:'qq-call-ack-1'});
+   },
+  });
+  assert.equal(delivered.length,1);
+  assert.doesNotMatch(delivered[0],/\[约电话|8897|app-calltest\.apps\.clawling\.io/);
+  assert.match(delivered[0],/去 ClawChat 接我电话/);
+  assert.equal(pendingDuringSend,null,'Pending call invite must NOT be registered before QQ confirmed delivery');
+  const active=activePendingInvite(f.options,{now:f.now()+1000});
+  assert.ok(active,'Confirmed QQ invite must register 30m pending call invite');
+  assert.equal(active.sourceChannel,'qq');
+  const peeked=peekCallInvite(f.options,{now:f.now()+1000});
+  assert.equal(peeked.memo,'想听听你声音');
+  assert.equal(peeked.dailyCount,1);
+  assert.equal(peeked.lastContactWasInvite,true);
+ }
+
+ // 2. QQ send failure -> must NOT register pending invite or consume daily call invite quota
+ {
+  const f=await fixture(t);
+  f.options.realtime={enabled:true,port:0,publicOrigin:'https://app-calltest.apps.clawling.io'};
+  f.policy.configure({contactEnabled:true,proactivePlatform:'qq',idleMinutes:0,cooldownMinutes:0,awakeFrom:0,awakeTo:24,maxProactivePerDay:5});
+  const job=f.policy.queueContact('QQ约电话失败');
+  f.policy.accept(job.id,'qq-s','in-call-fail');
+  const adapter=createSpeakUpAdapter({sessions:{flush:async()=>true}},f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  await assert.rejects(adapter.background.completeTurn({
+   jobId:job.id,session:{id:'qq-s'},
+   text:'方便的话去 ClawChat 接我电话呀 [约电话:聊聊]',
+   completed:true,
+   send:async()=>{
+    assert.equal(adapter.background.beforeSend(job.id,{chatId:'private:10000001'}),null);
+    adapter.background.sendError(job.id);
+    throw new Error('QQ offline');
+   },
+  }),/QQ offline/);
+  assert.equal(activePendingInvite(f.options,{now:f.now()+1000}),null);
+  assert.equal(peekCallInvite(f.options,{now:f.now()+1000}),null);
+  assert.equal(canInviteCall(f.options,{now:f.now()+1000,route:f.qq}),true,'Failed QQ send must not consume daily call invite quota');
+ }
+
+ // 3. ClawChat realtime not ready -> degrades to plain QQ text without registering invite, and normal QQ contact resets lastContactWasInvite
+ {
+  const f=await fixture(t);
+  f.options.realtime={enabled:false};
+  f.policy.configure({contactEnabled:true,proactivePlatform:'qq',idleMinutes:0,cooldownMinutes:0,awakeFrom:0,awakeTo:24,maxProactivePerDay:5});
+  // Seed a prior day invite so lastContactWasInvite=true
+  registerCallInvite(f.options,{jobId:'prior-inv',memo:'旧话题',message:'之前约过',sourceChannel:'qq',now:f.now()-25*60*60*1000});
+  assert.equal(peekCallInvite(f.options,{now:f.now()})?.lastContactWasInvite,true);
+  const job=f.policy.queueContact('QQ普通搭话');
+  f.policy.accept(job.id,'qq-s','in-normal-1');
+  const delivered=[];
+  const adapter=createSpeakUpAdapter({sessions:{flush:async()=>true}},f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  await adapter.background.completeTurn({
+   jobId:job.id,session:{id:'qq-s'},
+   text:'今天天气不错呀 [约电话:误带标记]',
+   completed:true,
+   send:async cleaned=>{
+    delivered.push(cleaned);
+    assert.equal(adapter.background.beforeSend(job.id,{chatId:'private:10000001'}),null);
+    adapter.background.sent(job.id,{message_id:'qq-normal-ack-1'});
+   },
+  });
+  assert.deepEqual(delivered,['今天天气不错呀']);
+  assert.equal(activePendingInvite(f.options,{now:f.now()+1000}),null);
+  assert.equal(peekCallInvite(f.options,{now:f.now()+1000})?.lastContactWasInvite,false,'Confirmed normal QQ contact must unlock consecutive-invite lock');
+ }
+});
+
+test('Stage 1 US-002: verified QQ owner private text supersedes pending call invite silently with zero penalty, while group/non-owner/self-test do not',async t=>{
+ const f=await fixture(t);
+ f.options.realtime={enabled:true,port:0,publicOrigin:'https://app-calltest.apps.clawling.io'};
+ const lifeEvents=createLifeEvents(f.options,{now:f.now});
+ const adapter=createSpeakUpAdapter({},f.options,{
+  policy:f.policy,now:f.now,lifeEvents,
+  getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+  getNative:()=>({}),
+ });
+ t.after(()=>adapter.dispose());
+
+ const inv=registerCallInvite(f.options,{jobId:'inv-us002',memo:'聊聊晚饭',message:'来通电话呀',sourceChannel:'clawchat',now:f.now()});
+ assert.equal(activePendingInvite(f.options,{now:f.now()+1000})?.id,inv.id);
+
+ // QQ group message from owner must NOT cancel pending invite
+ f.setTime('2026-11-16T01:01:00Z');
+ adapter.background.ownerInput({kind:'group',chatId:'group:888888',userId:'10000001',id:'g-1',text:'我在开会'});
+ assert.equal(activePendingInvite(f.options,{now:f.now()})?.id,inv.id);
+
+ // QQ private message from non-owner must NOT cancel pending invite
+ f.setTime('2026-11-16T01:02:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:99999999',userId:'99999999',id:'stranger-1',text:'你好'});
+ assert.equal(activePendingInvite(f.options,{now:f.now()})?.id,inv.id);
+
+ // QQ private self-test message from owner must NOT cancel pending invite
+ f.setTime('2026-11-16T01:03:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'st-qq-1',text:'运维自测：检查通道'});
+ assert.equal(activePendingInvite(f.options,{now:f.now()})?.id,inv.id);
+
+ // Verified QQ owner private normal text immediately supersedes pending invite silently (zero consecutiveMissed, zero penalty)
+ f.setTime('2026-11-16T01:04:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'qq-real-1',text:'在开会呢，晚点打给你'});
+ assert.equal(activePendingInvite(f.options,{now:f.now()+1000}),null);
+ assert.equal(claimCallInvite(f.options,'vs_'+'f'.repeat(32),{now:f.now()+1000}),null);
+ const peeked=peekCallInvite(f.options,{now:f.now()+1000});
+ assert.equal(peeked?.status,'superseded_by_text');
+ assert.equal(peeked?.supersededByChannel,'qq');
+ assert.equal(peeked?.consecutiveMissed,0);
+ assert.equal(peeked?.cooldownUntil,0);
+ assert.equal(lifeEvents.hasDailyInvitePenalty(f.now()),false,'Superseding by text must never apply mood penalty');
+
+ // Replaying an already-seen QQ message ID must NOT supersede a newer invite
+ const inv2=registerCallInvite(f.options,{jobId:'inv-us002-next',memo:'第二天聊',message:'明天聊聊',sourceChannel:'qq',now:f.now()+24*60*60*1000});
+ f.setTime('2026-11-17T01:05:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'qq-real-1',text:'在开会呢，晚点打给你'});
+ assert.equal(activePendingInvite(f.options,{now:f.now()})?.id,inv2.id,'Replayed QQ message ID must not cancel a newer invite');
+});
+
+test('Stage 2 US-003: QQ onboarding guide is read-only before inference, consumes only after completed reply, and skips when QQ already chosen or legacy QQ session exists',async t=>{
+ // 1. Read-only ownerGuide before inference; failed/empty turn does NOT consume; completed turn consumes once
+ {
+  const f=await fixture(t);
+  let sessionListener;
+  const fakeCtx={on(ev,fn){if(ev==='session/event')sessionListener=fn;return()=>{};}};
+  const adapter=createSpeakUpAdapter(fakeCtx,f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({hub:{chatOfSession:id=>id==='qq-owner-sess'?'private:10000001':null}}),
+  });
+  t.after(()=>adapter.dispose());
+
+  // Self-test returns empty without touching qqOnboarding
+  assert.equal(adapter.background.ownerGuide({text:'运维自测：ping'}),'');
+  assert.equal(f.policy.status().qqOnboarding,null);
+
+  // First call returns upgraded dual-channel division guide WITHOUT prematurely writing 'offered'
+  const g1=adapter.background.ownerGuide({text:'你好呀'});
+  assert.match(g1,/一次性的接入提示/);
+  assert.match(g1,/实时语音电话|网页精修/);
+  assert.match(g1,/ClawChat/);
+  assert.equal(f.policy.status().qqOnboarding,null,'ownerGuide must be read-only before model completion');
+
+  // Calling ownerGuide again (e.g. after a failed inference) STILL returns the guide
+  const makeTurnSession=(events)=>({id:'qq-owner-sess',seq:events.length-1,eventAt:i=>events[i]});
+  const failedEvents=[
+   {type:'turn/start',data:{turn:1}},
+   {type:'user/message',data:{message:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'你好呀'},{type:'text',text:g1}]}}},
+   {type:'turn/end',data:{turn:1,reason:{kind:'error'}}},
+  ];
+  sessionListener(makeTurnSession(failedEvents),failedEvents.at(-1));
+  assert.equal(f.policy.status().qqOnboarding,null,'Failed turn must not consume QQ onboarding');
+  assert.ok(adapter.background.ownerGuide({text:'重来一次'}).includes('一次性的接入提示'));
+
+  // Completed turn with empty reply text must NOT consume
+  const emptyEvents=[
+   {type:'turn/start',data:{turn:2}},
+   {type:'user/message',data:{message:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'重来一次'},{type:'text',text:g1}]}}},
+   {type:'assistant/message',data:{turn:2,message:{content:[{type:'text',text:'   '}]}}},
+   {type:'turn/end',data:{turn:2,reason:{kind:'completed'}}},
+  ];
+  sessionListener(makeTurnSession(emptyEvents),emptyEvents.at(-1));
+  assert.equal(f.policy.status().qqOnboarding,null,'Empty reply must not consume QQ onboarding');
+
+  // Completed turn with real reply text consumes QQ onboarding and subsequent turns get empty string
+  const okEvents=[
+   {type:'turn/start',data:{turn:3}},
+   {type:'user/message',data:{message:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'你好呀'},{type:'text',text:g1}]}}},
+   {type:'assistant/message',data:{turn:3,message:{content:[{type:'text',text:'QQ这边连好啦，以后日常在这边聊，想打电话再回ClawChat呀！'}]}}},
+   {type:'turn/end',data:{turn:3,reason:{kind:'completed'}}},
+  ];
+  sessionListener(makeTurnSession(okEvents),okEvents.at(-1));
+  assert.equal(f.policy.status().qqOnboarding?.state,'offered');
+  assert.equal(adapter.background.ownerGuide({text:'下一句'}),'');
+ }
+
+ // 2. Owner already chose proactivePlatform='qq' in ClawChat -> skips onboarding
+ {
+  const f=await fixture(t);
+  f.policy.configure({proactivePlatform:'qq'});
+  const adapter=createSpeakUpAdapter({},f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  assert.equal(adapter.background.ownerGuide({text:'第一次在QQ发消息'}),'');
+  assert.equal(f.policy.status().qqOnboarding?.state,'skipped');
+ }
+
+ // 3. Legacy instance with existing aurabot/sessions.json private QQ history -> skips on boot
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-legacy-qq-onboard-'));
+  t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  await mkdir(join(dataDir,'aurabot'),{recursive:true});
+  await writeFile(join(dataDir,'aurabot','sessions.json'),JSON.stringify({chats:{'private:10000001':{sessionId:'legacy-qq-sess'}}}));
+  const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+  const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+  const options={instanceId:'legacy-qq',dataDir,owners:[cc,qq],clawchat:{route:cc},qq:{enabled:true}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>Date.parse('2026-12-08T04:00:00Z'),available:()=>true});
+  assert.equal(policy.status().qqOnboarding?.state,'skipped');
+  assert.equal(policy.status().qqOnboarding?.reason,'legacy-qq-history');
+  const adapter=createSpeakUpAdapter({},options,{
+   policy,now:()=>Date.parse('2026-12-08T04:00:00Z'),
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  assert.equal(adapter.background.ownerGuide({text:'老用户回来聊天'}),'');
  }
 });

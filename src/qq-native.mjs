@@ -44,7 +44,7 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
   if(persist)writeState(automaticFile,settled);
   return settled;
  }
- function controlReason(){
+ function controlReason({ignoreActiveCall=false}={}){
   const n=getNative(),cfg=n?.getConfig();
   if(!cfg?.qzoneSocial.enabled)return 'social-disabled';
   if(options.qq?.enabled!==true||!cfg.enabled||cfg.dryRun||cfg.debug||n?.onebot.state!=='connected')return 'qq-unavailable';
@@ -52,12 +52,12 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
   const s=policy.status().settings;if(s.paused)return 'paused';
   // Only the common clock/window applies here; private-message targets and
   // their idle/cooldown counters do not route QQ space interactions.
-  const reason=policy.maintenanceReason('qq_social');
+  const reason=policy.maintenanceReason('qq_social',{ignoreActiveCall});
   return ['daily-model-limit','daily-qq-social-limit','background-model-disabled'].includes(reason)?null:reason;
  }
- const reason=()=>controlReason()??policy?.maintenanceReason('qq_social')??null;
+ const reason=({ignoreActiveCall=false}={})=>controlReason({ignoreActiveCall})??policy?.maintenanceReason('qq_social',{ignoreActiveCall})??null;
  function save(call){writeState(automaticFile,call.record);}
- function allowed(){const call=active.getStore();return !!call&&!call.uncertain&&!controlReason();}
+ function allowed(){const call=active.getStore();return !!call&&!call.uncertain&&!controlReason({ignoreActiveCall:true});}
  function modelContext(request){
   const user=request?.messages?.findLast(m=>m.role==='user'&&['user','schedule','aurabot'].includes(m.source?.kind));
   const id=user?.source?.taskId;if(!String(id??'').startsWith('whalenest-qq-social-auto-'))return null;
@@ -69,7 +69,7 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
   const previous=settleExpiredAutomatic(readState(automaticFile,null),{persist:true});
   if(previous&&['running','held'].includes(previous.state))return {state:'held',operationId:previous.runId,reason:'previous-run-unconfirmed'};
   const cfg=getNative().getConfig();if(now()-backend.state().lastRun<cfg.qzoneSocial.intervalMin*60000)return {state:'blocked',reason:'interval'};
-  busy=true;const runId='whalenest-qq-social-auto-'+randomUUID(),startedAt=now(),call={kind:'qq-social',runId,requests:0,effects:0,uncertain:false,record:{runId,state:'running',date:todayOf(startedAt),startedAt}};call.allowed=()=>!call.uncertain&&!controlReason();save(call);
+  busy=true;const runId='whalenest-qq-social-auto-'+randomUUID(),startedAt=now(),call={kind:'qq-social',runId,requests:0,effects:0,uncertain:false,record:{runId,state:'running',date:todayOf(startedAt),startedAt}};call.allowed=()=>!call.uncertain&&!controlReason({ignoreActiveCall:true});save(call);
   try{
    const result=await active.run(call,run),interrupted=!result.ok;
    call.record={...call.record,state:call.uncertain||interrupted&&call.effects?'held':interrupted?'blocked':'completed',requests:call.requests,effects:call.effects,result,finishedAt:now()};save(call);return {...result,state:call.record.state,operationId:runId};
@@ -78,11 +78,11 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
  }
  const ports={bind:value=>{backend=value;},lifecycle:{tick,canContinue:()=>!active.getStore()||!reason()&&!active.getStore().uncertain},
   async draft(hub,name,title,prompt,settings){const call=active.getStore();if(!call)return hub.runSystemTurn(name,title,prompt,{...settings,noTools:true});
-   assert.ok(allowed(),'QQ social draft blocked: '+(controlReason()??'uncertain'));
+   assert.ok(allowed(),'QQ social draft blocked: '+(controlReason({ignoreActiveCall:true})??'uncertain'));
    return hub.runSystemTurn(name,title,prompt,{...settings,noTools:true,backgroundTask:{id:call.runId,admit(sessionId,inputId){contexts.set(call.runId,{call,sessionId:String(sessionId),inputId:String(inputId)});}}});
   },
   async call(onebot,action,params,settings){const call=active.getStore(),write=['comment_qzone','like_qzone'].includes(action);
-   if(call){assert.ok(allowed(),'QQ social action blocked: '+(controlReason()??'uncertain'));if(action==='like_qzone')assert.equal(reason(),null,'No budget for the next interaction');if(action==='comment_qzone')assert.ok(call.requests>0,'A comment requires a budgeted model result');}
+   if(call){assert.ok(allowed(),'QQ social action blocked: '+(controlReason({ignoreActiveCall:true})??'uncertain'));if(action==='like_qzone')assert.equal(reason({ignoreActiveCall:true}),null,'No budget for the next interaction');if(action==='comment_qzone')assert.ok(call.requests>0,'A comment requires a budgeted model result');}
    if(call&&write){call.record.pendingAction={action,parameters:hash(params),state:'uncertain'};save(call);}
    try{const result=await onebot.call(action,params,write?{...settings,retries:0}:settings);
     if(call&&write){call.effects++;call.record.pendingAction=null;save(call);}return result;

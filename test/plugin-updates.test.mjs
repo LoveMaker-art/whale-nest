@@ -1088,3 +1088,85 @@ test('P1-6: switching proactivePlatform after suppressing pending plugin-update-
   await service.tick();
   assert.equal(Object.values(outbox).length, 2);
 });
+
+test('Stage 2 US-006: cross-channel re-confirmation of a scheduled update switches completion route while preserving confirm_joint signature boundary', async t => {
+  // 1. Scheduled in QQ (idle) -> re-confirmed in ClawChat (now) switches route to ClawChat
+  {
+    const f = await fixture(t);
+    let clock = 50_000_000;
+    const notices = [], launches = [];
+    const service = createPluginUpdates(f.options, join(f.options.dataDir, 'instance.json'), {
+      now: () => clock, host: f.host, connector: f.connector, discover: f.discover,
+      offpeak: { lastOwnerAt: () => clock, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => false },
+      launch: id => { launches.push(id); },
+      notify: intent => notices.push(intent),
+    });
+    await service.perform(qq, { action: 'check' }, '检查更新');
+    const scheduled = await service.perform(qq, { action: 'confirm', version: next, schedule: 'idle' }, '等空闲了再更');
+    assert.equal(scheduled.state, 'scheduled');
+    assert.deepEqual(readState(updateFiles(f.options).request).route, qq);
+
+    const switched = await service.perform(clawchat, { action: 'confirm', version: next, schedule: 'now' }, '算了现在就更吧');
+    assert.equal(switched.jobId, scheduled.jobId);
+    assert.equal(switched.state, 'queued');
+    assert.deepEqual(readState(updateFiles(f.options).request).route, clawchat, 'Re-confirming scheduled update in ClawChat must switch request.route to ClawChat');
+
+    const result = await executePluginUpdate(f.options, scheduled.jobId, f);
+    assert.equal(result.phase, 'completed');
+    const finalNotices = [...f.notices.values()].filter(n => n.source === 'plugin-update-result');
+    assert.equal(finalNotices.length, 1);
+    assert.deepEqual(finalNotices[0].route, clawchat, 'Completion report must route to latest confirming channel');
+  }
+
+  // 2. Scheduled in ClawChat (idle) -> re-confirmed in QQ (same schedule 'idle' AND changed schedule 'night') switches route to QQ
+  {
+    const f = await fixture(t);
+    let clock = 60_000_000;
+    const service = createPluginUpdates(f.options, join(f.options.dataDir, 'instance.json'), {
+      now: () => clock, host: f.host, connector: f.connector, discover: f.discover,
+      offpeak: { lastOwnerAt: () => clock, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => false },
+      launch: () => {},
+      notify: () => {},
+    });
+    await service.perform(clawchat, { action: 'check' }, '检查更新');
+    const scheduled = await service.perform(clawchat, { action: 'confirm', version: next, schedule: 'idle' }, '空闲更');
+    assert.deepEqual(readState(updateFiles(f.options).request).route, clawchat);
+
+    // Same strategy cross-channel re-confirmation switches route to QQ
+    const sameStrat = await service.perform(qq, { action: 'confirm', version: next, schedule: 'idle' }, '在QQ再确认一下空闲更');
+    assert.equal(sameStrat.jobId, scheduled.jobId);
+    assert.equal(sameStrat.state, 'scheduled');
+    assert.deepEqual(readState(updateFiles(f.options).request).route, qq, 'Same-strategy cross-channel re-confirm must switch route to QQ');
+
+    // Changing schedule to night from ClawChat switches route back to ClawChat
+    const night = await service.perform(clawchat, { action: 'confirm', version: next, schedule: 'night' }, '改成半夜更');
+    assert.equal(night.jobId, scheduled.jobId);
+    assert.equal(night.schedule, 'night');
+    assert.deepEqual(readState(updateFiles(f.options).request).route, clawchat);
+  }
+
+  // 3. confirm_joint scheduled job preserves original route signature security boundary
+  {
+    const f = await fixture(t);
+    f.host.identity = async () => ({ accountId: 'acct-1', key: 'original-private-binding', idle: true });
+    let clock = 70_000_000;
+    const service = createPluginUpdates(f.options, join(f.options.dataDir, 'instance.json'), {
+      now: () => clock, host: f.host, connector: f.connector, discover: f.discover,
+      offpeak: { lastOwnerAt: () => clock, isQuietHours: () => false, hasQuietHours: () => true, activeCall: () => false },
+      launch: () => {},
+      notify: () => {},
+    });
+    await service.perform(clawchat, { action: 'check' }, '检查更新');
+    const joint = await service.perform(clawchat, { action: 'confirm_joint', version: next, schedule: 'idle' }, '联合更新空闲升');
+    assert.equal(joint.state, 'scheduled');
+    const before = readState(updateFiles(f.options).request);
+    assert.ok(before.authorization?.scope);
+
+    // Re-confirming from QQ must NOT break authorization.scope === hash([instanceId, request.route])
+    await service.perform(qq, { action: 'confirm', version: next, schedule: 'now' }, '现在更吧');
+    const after = readState(updateFiles(f.options).request);
+    assert.equal(after.schedule, 'now');
+    assert.deepEqual(after.route, clawchat, 'confirm_joint request must keep signed original route');
+    assert.equal(after.authorization.scope, before.authorization.scope);
+  }
+});

@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {normalize} from '../vendor/aurabot/src/core/config.js';
 import {createMood} from '../vendor/aurabot/src/features/companion.js';
-import {createExpressions} from '../src/expressions.mjs';
+import {createExpressions,isLikelyNonChineseReply} from '../src/expressions.mjs';
 import {createCompanionPolicy} from '../src/companion-policy.mjs';
 import {createExpressionSettings} from '../src/expression-settings.mjs';
 import {createVoiceAdapter} from '../src/voice-adapter.mjs';
@@ -246,4 +246,55 @@ test('US-003: first 4 owner turns guarantee 1 short voice across ClawChat and QQ
   await expressions.reply(agent('o1','老用户第一句','user','老用户短回复'),'o1');
   assert.equal(tts,0,'Old instance must not override 15% voice probability');
  }
+});
+
+test('Stage 2 US-003: non-Chinese/Latin replies skip automatic Chinese TTS and firstVoiceDone guarantee without consuming eligibility',async t=>{
+ // 1. Language detector unit cases
+ assert.equal(isLikelyNonChineseReply('Hello! Nice to meet you.'),true);
+ assert.equal(isLikelyNonChineseReply("Hey, how's your day going? 😊"),true);
+ assert.equal(isLikelyNonChineseReply('Bonjour! Ça va bien?'),true);
+ assert.equal(isLikelyNonChineseReply('OK!'),true);
+ assert.equal(isLikelyNonChineseReply('你好呀！'),false);
+ assert.equal(isLikelyNonChineseReply('OK啦，今天去吃KFC吧！'),false);
+ assert.equal(isLikelyNonChineseReply('今天玩了一把 LOL'),false);
+ assert.equal(isLikelyNonChineseReply('😊 123'),false);
+ assert.equal(isLikelyNonChineseReply(''),false);
+
+ // 2. ClawChat + QQ: English turn 1 skips Chinese auto-voice & firstVoiceDone guarantee; Chinese turn 2 still receives 100% guarantee
+ const root=await mkdtemp(join(tmpdir(),'whalenest-us003-lang-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+ const cc={channel:'clawchat',account:'agent',sender:'owner',kind:'private',conversation:'chat'};
+ const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+ const options={instanceId:'us003-lang',dataDir,cwd:root,owners:[cc,qq],clawchat:{firstBinding:true,route:cc},expressions:{enabled:true},speech:{enabled:true,ttsModel:'test'}};
+ const policy=createCompanionPolicy(options,cc,{now:()=>Date.parse('2026-12-08T04:00:00Z')});
+ const cfg=normalize({ownerQQ:'10000001',botQQ:'20000002',voice:{autoChance:1},mood:{enabled:true,judge:false},stickers:{caption:false},dryRun:true});
+ const settings=createExpressionSettings(options,cfg);
+ let tts=0,send=0;
+ const expressions=await createExpressions({},options,{getConfig:()=>cfg,mood:createMood({getConfig:()=>cfg}),policy,settings,random:()=>0,
+  speech:{async synthesize(){tts++;return{path:join(root,'a.wav'),duration:100};}},
+  senderFor:()=>({async send(){return{state:'confirmed',messageId:'ack-'+(++send)};}})});
+ t.after(()=>expressions.dispose());
+ const voice=createVoiceAdapter({},options,{getConfig:()=>cfg,setConfig(){},getNative:()=>null,expressionSettings:settings,policy});
+
+ // Turn 1 on ClawChat: English reply even with autoChance=1 & random=0 & firstVoiceDone=false -> MUST skip Chinese TTS!
+ policy.input('Hi there, can we chat in English?',{id:'en-1',route:cc});
+ const r1=await expressions.reply(agent('en-1','Hi there, can we chat in English?','user','Sure! Nice to meet you!'),'en-1');
+ assert.equal(tts,0,'Pure English reply must skip automatic Chinese TTS');
+ assert.equal(send,0);
+ assert.equal(r1.replacementText,undefined);
+ assert.equal(policy.status().onboarding.firstVoiceDone,false,'English turn must not consume firstVoiceDone');
+
+ // QQ private English reply also skips Chinese TTS & preserves firstVoiceDone
+ const qqEn=await voice.ports.runDelivery('private:10000001',{operationId:'qq-en-1'},()=>
+  voice.ports.select([{kind:'text',value:'Hey! Glad to chat with you!'}],{cfg,mood:()=>({voice:1,sticker:1}),stickers:{pickForReply:()=>null},opts:{userText:'Hi!'},chatId:'private:10000001',random:()=>0}));
+ assert.equal(qqEn[0].kind,'text','QQ pure English reply must skip automatic Chinese TTS');
+ assert.equal(policy.status().onboarding.firstVoiceDone,false);
+
+ // Turn 2 on ClawChat: switch back to Chinese -> firstVoiceDone guarantee still fires!
+ policy.input('还是用中文聊吧',{id:'zh-2',route:cc});
+ const r2=await expressions.reply(agent('zh-2','还是用中文聊吧','user','好呀，那我们用中文慢慢聊！'),'zh-2');
+ assert.equal(tts,1,'Subsequent Chinese reply must still trigger firstVoiceDone voice');
+ assert.equal(send,1);
+ assert.equal(r2.replacementText,'');
+ assert.equal(policy.status().onboarding.firstVoiceDone,true);
 });

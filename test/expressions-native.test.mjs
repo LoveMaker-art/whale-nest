@@ -56,9 +56,9 @@ test('native reply exit sends mood-driven voice/sticker once, preserves text his
  await bridge.control('expressionConfigure',{voiceEnabled:false});
  await prompt('tag-sticker','请给大肥鱼开心加上庆祝标签。'+command('companion_stickers',{action:'update',query:'大肥鱼开心',tags:['庆祝']}));
  await bridge.control('expressionConfigure',{voiceEnabled:true});
- const result=await prompt('auto-first','运维自测：我拿到 offer 了！STICKER_FIXTURE_CELEBRATE');
+ const result=await prompt('auto-first','运维自测：我拿到 offer 了！STICKER_FIXTURE_CELEBRATE VOICE_ZH_FIXTURE');
  assert.equal(tts,1);const final=result.findLast(a=>a.kind==='assistant'&&a.data?.outputKind==='final');assert.equal(final.text,'');
- assert.ok(!result.some(a=>a.kind==='assistant'&&a.text==='fixture complete'),'Original short reply is not duplicated as text');
+ assert.ok(!result.some(a=>a.kind==='assistant'&&a.text==='好呀，fixture complete'),'Original short reply is not duplicated as text');
  const sent=()=>readFile(join(dir.root,'delivered.jsonl'),'utf8').then(s=>s.trim().split('\n').map(JSON.parse).filter(r=>r.tool!=='clawchat_send_message'));
  assert.deepEqual((await sent()).map(r=>r.tool),['clawchat_send_voice','clawchat_send_image'],'A confirmed voice is the primary reply for its selected sticker');
  assert.equal(session.afterClawChatReply,undefined,'Core never needs our private after-reply extension');
@@ -111,9 +111,10 @@ test('native reply exit sends mood-driven voice/sticker once, preserves text his
  assert.equal((await sent()).length,5,'Only another valid celebration triggers a sticker');
  await bridge.control('expressionConfigure',{stickerChance:0,voiceEnabled:true});
  const long=await prompt('long-reply','运维自测 LONG_EXPRESSION_FIXTURE');assert.equal(tts,2);assert.equal(long.findLast(a=>a.data?.outputKind==='final').text,'长'.repeat(120));
- stall=true;const inflight=prompt('cancel-automatic','运维自测，今天怎么样？');await bridge.wait(()=>tts===3);
+ const englishReply=await prompt('english-no-tts','运维自测：Hi there!');assert.equal(tts,2,'Pure English reply skips automatic Chinese TTS');assert.equal(englishReply.findLast(a=>a.data?.outputKind==='final').text,'fixture complete');
+ stall=true;const inflight=prompt('cancel-automatic','运维自测，今天怎么样？VOICE_ZH_FIXTURE');await bridge.wait(()=>tts===3);
  const cancelled=await Promise.race([session.cancel(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Automatic expression cancellation was blocked behind its own request')),5000))]);
- assert.equal(cancelled,true);const cancelledOutput=await inflight;assert.equal(cancelledOutput.findLast(a=>a.data?.outputKind==='final').text,'fixture complete');assert.equal((await sent()).length,5);
+ assert.equal(cancelled,true);const cancelledOutput=await inflight;assert.equal(cancelledOutput.findLast(a=>a.data?.outputKind==='final').text,'好呀，fixture complete');assert.equal((await sent()).length,5);
 });
 
 test('native ASR input triggers the native voice tool and one audio delivery, with receipt reuse after restart',{timeout:90000},async t=>{
@@ -171,4 +172,46 @@ test('US-004 native: 72h turn-3 light capability hint injects once on turn 3, co
  traces=await readTrace();
  assert.equal(latestContext(traces.at(-1)).includes('前72小时轻提示'),false);
  assert.equal(traces.filter(r=>latestContext(r).includes('前72小时轻提示')).length,1);
+});
+
+test('Stage 2 US-003 native: 4-act prologue injects naming once, stops asking after companion_addressing set, injects settling once on turn 3, and includes daily language adaptation',{timeout:90000},async t=>{
+ const dir=await bridgeDirectory();
+ dir.options.onboarding={enabled:true};
+ await writeFile(dir.configPath,JSON.stringify(dir.options));
+ const bridge=await bootBridge(dir);
+ t.after(async()=>{await bridge.close();await rm(dir.root,{recursive:true,force:true});});
+ const sessionId='onboarding-prologue-native';
+ await bridge.request('create',{sessionId,whalenestChatId:'dm-alice',cwd:dir.root,model:dir.options.model});
+ const readTrace=async()=>(await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+ const latestContext=row=>JSON.stringify(row.messages.findLast(m=>m.source?.kind==='runtime-context')??'');
+
+ // Turn 1: injects naming hint (NOT settling) + daily language adaptation; calling companion_addressing(set) immediately advances to settling
+ const setCall='FOUNDATION_TOOL '+JSON.stringify({name:'companion_addressing',args:{action:'set',name:'阿白'}});
+ await bridge.turn(sessionId,'p-turn-1','你好呀，以后叫我阿白吧 '+setCall);
+ let traces=await readTrace();
+ const t1Ctx=latestContext(traces.find(r=>JSON.stringify(r.messages).includes('以后叫我阿白吧')));
+ assert.match(t1Ctx,/初遇序章 · 自然认人/);
+ assert.equal(t1Ctx.includes('前72小时轻提示'),false,'Turn 1 must not stack settling hint with naming hint');
+ assert.match(t1Ctx,/跟随对方实际输入的语言自然回复/);
+ assert.equal((await bridge.control('policyState')).onboarding.prologueStage,'settling');
+
+ // Turn 2: already named -> ZERO naming hint and ZERO settling hint
+ await bridge.turn(sessionId,'p-turn-2','今天工作有点累');
+ traces=await readTrace();
+ const t2Ctx=latestContext(traces.at(-1));
+ assert.equal(t2Ctx.includes('初遇序章'),false,'Turn 2 after naming must not repeat naming or inject settling early');
+ assert.equal((await bridge.control('policyState')).onboarding.prologueStage,'settling');
+
+ // Turn 3: injects ONLY settling hint once and advances to echo_pending on completion
+ await bridge.turn(sessionId,'p-turn-3','你平时喜欢干嘛');
+ traces=await readTrace();
+ const t3Ctx=latestContext(traces.at(-1));
+ assert.match(t3Ctx,/初遇序章 · 无痕安家/);
+ assert.equal(t3Ctx.includes('自然认人'),false,'Turn 3 must never stack naming and settling hints');
+ assert.equal((await bridge.control('policyState')).onboarding.prologueStage,'echo_pending');
+
+ // Turn 4: ZERO prologue hint
+ await bridge.turn(sessionId,'p-turn-4','晚安啦');
+ traces=await readTrace();
+ assert.equal(latestContext(traces.at(-1)).includes('初遇序章'),false);
 });

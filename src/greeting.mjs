@@ -12,7 +12,8 @@ const instruction=readFileSync(new URL('./assets/greeting.md',import.meta.url),'
 const managedInstructions=new Set([sha(instruction),
   '882f454b40f5571d948108090c66a0f5c9a74376e930b29d89f91d43e6b24467',
   '4d0873ec5bacd7202d88f7f36ed8e1cdf61f733be92b42af1b3d24cacf63a7a2',
-  '93e326fd10857da55fd53428bc67c687259788fb64ec941e13d2ec0a01cd94e2']);
+  '93e326fd10857da55fd53428bc67c687259788fb64ec941e13d2ec0a01cd94e2',
+  '2363f6c510316445caba2a9850fdbd1edaf7bebbd4cea0116130e822bde0bdb0']);
 // Exact, observed platform-generated input from a clean ClawNest clone. Unknown
 // inputs and user edits retain custom ownership; no platform internals are read.
 const factoryGreeting='8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57';

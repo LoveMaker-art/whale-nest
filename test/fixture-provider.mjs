@@ -130,7 +130,7 @@ export function apply(ctx) {
           : toolWasCalled && /EXPLORE_BILI_FIXTURE|EXPERIENCES_FIXTURE/.test(lastText)
           ? (JSON.stringify(options.messages.slice(userIndex+1)).includes('TEST_OCEAN')?'EXPERIENCE_FOUND_TEST_OCEAN':'EXPERIENCE_NOT_FOUND')
           : lastText.includes('SKIP_SCHEDULE') ? '[SKIP]' : lastText.includes('RECALL_BLUE')
-          ? (all.includes('SECRET_BLUEBERRY') ? 'RECALLED_BLUE' : 'NO_PRIVATE_MEMORY') : lastText.includes('LONG_EXPRESSION_FIXTURE')?'长'.repeat(120):'fixture complete' };
+          ? (all.includes('SECRET_BLUEBERRY') ? 'RECALLED_BLUE' : 'NO_PRIVATE_MEMORY') : lastText.includes('LONG_EXPRESSION_FIXTURE')?'长'.repeat(120):lastText.includes('VOICE_ZH_FIXTURE')?'好呀，fixture complete':'fixture complete' };
       }
       const stickerGuide=options.messages.findLast(m=>m.source?.kind==='runtime-context')?.content
         .some(c=>c.type==='text'&&c.text.includes('本轮已抽中自动配表情'));

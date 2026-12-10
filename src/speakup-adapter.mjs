@@ -14,7 +14,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     const cfg=getConfig(),s=policy.status().settings;
     const minIntervalMinutes=Math.max(0,s.cooldownMinutes);
     const maxIntervalMinutes=minIntervalMinutes===0?0:Math.max(minIntervalMinutes,Math.min(minIntervalMinutes*2,minIntervalMinutes+60));
-    return {...cfg,enabled:true,speakUp:{...cfg.speakUp,enabled:s.contactEnabled,
+    return {...cfg,ownerName:readOwnerName(getConfig)||'对方',enabled:true,speakUp:{...cfg.speakUp,enabled:s.contactEnabled,
       idleMinutes:s.idleMinutes,minIntervalMinutes,maxIntervalMinutes,awakeFrom:s.awakeFrom,awakeTo:s.awakeTo,maxPerDay:s.maxProactivePerDay,nudge:false,allow:[]}};
   }
   async function dispatchContact(job){
@@ -28,10 +28,18 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
       [{type:'text',text:job.prompt}],'',{backgroundJob:{id:job.id,inputId}});
     return true;
   }
+  function prologueEchoContextText(ownerName){
+    const clean=typeof ownerName==='string'?ownerName.trim():'';
+    return clean
+      ?`【初遇搬家轻回响，仅作自然背景，不要刻意播报】这是你搬进新地方后的第一次主动找对方，可以自然带一点刚安家落户的熟悉感，顺口带上定好的称呼「${clean}」或初遇聊过的小事，保持轻松随意。`
+      :'【初遇搬家轻回响，仅作自然背景，不要刻意播报】这是你搬进新地方后的第一次主动找对方，可以自然带一点刚安家落户的熟悉感，自然称呼对方「你」，顺口提一句初遇聊过的小事，保持轻松随意。';
+  }
   async function queue(content){
     const raw=content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
     const prepared=prepareContactPrompt?prepareContactPrompt(raw):{prompt:contactPrompt(raw),cueEventId:null};
-    const job=policy.queueContact(prepared.prompt,{cueEventId:prepared.cueEventId});
+    const withEcho=Boolean(policy.shouldInjectPrologueEcho?.());
+    const prompt=withEcho?`${prepared.prompt}\n${prologueEchoContextText(readOwnerName(getConfig))}`:prepared.prompt;
+    const job=policy.queueContact(prompt,{cueEventId:prepared.cueEventId,prologueEcho:withEcho});
     return policy.dispatchJob(job.id,dispatchContact);
   }
   async function queueSilentIcebreak(){

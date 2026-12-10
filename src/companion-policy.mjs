@@ -26,6 +26,18 @@ const SILENT_ICEBREAK_MIN_MS=2*60*60*1000;
 const SILENT_ICEBREAK_MAX_MS=48*60*60*1000;
 const FIRST_VOICE_MAX_TURNS=4;
 const CALL_HINT_MIN_TURNS=3;
+const SETTLING_MAX_TURNS=4;
+const PROLOGUE_STAGES=new Set(['opening','naming','settling','echo_pending','done']);
+function derivePrologueStage(o){
+ if(!o?.eligible||o.graduatedAt!==null)return 'done';
+ if(typeof o.prologueStage==='string'&&PROLOGUE_STAGES.has(o.prologueStage))return o.prologueStage;
+ if(o.callHintDone)return 'echo_pending';
+ const turns=Number.isInteger(o.ownerTurns)&&o.ownerTurns>=0?o.ownerTurns:0;
+ if(turns===0)return 'opening';
+ if(turns<=2)return 'naming';
+ if(turns<=SETTLING_MAX_TURNS)return 'settling';
+ return 'echo_pending';
+}
 const emptyByKind=()=>({contact:0,browse:0,diary:0,memory:0,call_summary:0,reply_notice:0,qq_social:0});
 function hasHistoricalSessions(dataDir){
  const rt=readState(join(dataDir,'runtime.json'),null);
@@ -52,11 +64,11 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const freshEnabled=opt===true||(opt!==false&&options.clawchat?.firstBinding===true);
   const eligible=Boolean(freshEnabled&&!existed&&!hasHistoricalSessions(dataDir));
   state.onboarding=eligible
-   ?{eligible:true,boundAt:now(),ownerTurns:0,firstVoiceDone:false,silentIcebreak:'pending',callHintDone:false,graduatedAt:null}
-   :{eligible:false,boundAt:null,ownerTurns:0,firstVoiceDone:false,silentIcebreak:'ineligible',callHintDone:false,graduatedAt:null};
+   ?{eligible:true,boundAt:now(),ownerTurns:0,firstVoiceDone:false,silentIcebreak:'pending',callHintDone:false,graduatedAt:null,prologueStage:'opening'}
+   :{eligible:false,boundAt:null,ownerTurns:0,firstVoiceDone:false,silentIcebreak:'ineligible',callHintDone:false,graduatedAt:null,prologueStage:'done'};
  }else{
   const o=state.onboarding;
-  state.onboarding={
+  const normalized={
    eligible:Boolean(o.eligible),
    boundAt:Number.isFinite(o.boundAt)?o.boundAt:null,
    ownerTurns:Number.isInteger(o.ownerTurns)&&o.ownerTurns>=0?o.ownerTurns:0,
@@ -64,7 +76,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    silentIcebreak:typeof o.silentIcebreak==='string'?o.silentIcebreak:(o.eligible?'pending':'ineligible'),
    callHintDone:Boolean(o.callHintDone),
    graduatedAt:Number.isFinite(o.graduatedAt)?o.graduatedAt:null,
+   prologueStage:typeof o.prologueStage==='string'?o.prologueStage:undefined,
   };
+  normalized.prologueStage=derivePrologueStage(normalized);
+  state.onboarding=normalized;
  }
  if(!state.contact){
   const legacy=readState(join(dataDir,'aurabot','speakup.json'),{});
@@ -115,6 +130,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(elapsed>=ONBOARDING_WINDOW_MS){
    o.graduatedAt=at;
    if(o.silentIcebreak==='pending')o.silentIcebreak='expired';
+   o.prologueStage='done';
    dirty=true;
   }else if(elapsed>SILENT_ICEBREAK_MAX_MS&&o.silentIcebreak==='pending'){
    o.silentIcebreak='expired';
@@ -222,13 +238,20 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return {contact,browse,diary};
  }
  function status(){refreshOnboarding();const c=clock();return {settings:structuredClone(state.settings),date:c.date,todayOffsets:dailyOffsets(c.date),dailyModelRequestLimit:limit,perTaskLimits:perTaskMode?{contact:kindLimit('contact'),browse:kindLimit('browse'),diary:kindLimit('diary'),memory:kindLimit('memory'),call_summary:kindLimit('call_summary'),reply_notice:kindLimit('reply_notice'),qq_social:kindLimit('qq_social')}:null,usage:structuredClone(day()),platformBilling:'not-connected; local limits are not a platform balance',blockedReason:reason()??(backgroundPressure()?'memory-pressure':null),contactBlockedReason:contactReason(),proactiveTarget:target(),lastOwnerAt:state.lastOwnerAt,lastAutomaticAt:state.lastAutomaticAt,contact:{...state.contact},qqOnboarding:state.qqOnboarding??null,onboarding:structuredClone(state.onboarding),jobs:Object.values(state.jobs).slice(-20).map(j=>({...j}))};}
- function input(text,{id,route:origin,source='user'}={}){if(source!=='user'||text.includes('运维自测'))return;
+ function input(text,{id,route:origin,source='user',realtimeVoice=false}={}){if(source!=='user'||text.includes('运维自测'))return;
   if(origin)assert.ok(origin.kind==='private'&&options.owners?.some(o=>senderKey(o)===senderKey(origin)),'Verified owner interaction required');
   if(id){state.ownerInputs??={};const key=hash([origin?routeKey(origin):'',id]);if(state.ownerInputs[key])return;state.ownerInputs[key]=now();const keys=Object.keys(state.ownerInputs);for(const k of keys.slice(0,Math.max(0,keys.length-256)))delete state.ownerInputs[k];}
   state.lastOwnerAt=now();
   refreshOnboarding();
-  state.onboarding.ownerTurns=(state.onboarding.ownerTurns??0)+1;
-  if(state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='skipped-replied';
+  if(!realtimeVoice){
+   state.onboarding.ownerTurns=(state.onboarding.ownerTurns??0)+1;
+   if(state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='skipped-replied';
+   if(state.onboarding.eligible&&state.onboarding.graduatedAt===null){
+    if(state.onboarding.prologueStage==='opening')state.onboarding.prologueStage='naming';
+    if(state.onboarding.prologueStage==='naming'&&state.onboarding.ownerTurns>=CALL_HINT_MIN_TURNS)state.onboarding.prologueStage='settling';
+    if(state.onboarding.prologueStage==='settling'&&state.onboarding.ownerTurns>SETTLING_MAX_TURNS)state.onboarding.prologueStage='echo_pending';
+   }
+  }
   save();}
  function jobForInput(ids){return Object.values(state.jobs).find(job=>ids.includes(job.inputId));}
  function requestJob(request){
@@ -371,7 +394,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    }
    return null;
   }
-  if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();delete job.prevLastAutomaticAt;if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak='sent';save();return null;}
+  if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();delete job.prevLastAutomaticAt;if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak='sent';if(job.prologueEcho&&state.onboarding?.prologueStage==='echo_pending')state.onboarding.prologueStage='done';save();return null;}
   if(job.cancelRequested||['cancelled','suppressed','failed'].includes(job.state))return 'suppressed';
   if(job.state==='confirmed'||job.state==='uncertain'||job.deliveryHeld&&!continuing)return 'held';
   if(isStaleDelivery(job)){job.state='suppressed';if(job.onboarding==='silent-icebreak'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';save();return 'suppressed';}
@@ -490,20 +513,61 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(!state.onboarding||state.onboarding.firstVoiceDone)return false;
   state.onboarding.firstVoiceDone=true;save();return true;
  }
- function shouldInjectCallHint(){
+ function prologueHintStage({ownerName=''}={}){
+  if(!refreshOnboarding())return null;
+  const o=state.onboarding;
+  const hasOwnerName=typeof ownerName==='string'&&Boolean(ownerName.trim());
+  if(o.prologueStage==='naming'){
+   if(hasOwnerName)return null;
+   return o.ownerTurns>=1&&o.ownerTurns<=2?'naming':null;
+  }
+  if(o.prologueStage==='settling'){
+   return o.ownerTurns>=CALL_HINT_MIN_TURNS&&o.ownerTurns<=SETTLING_MAX_TURNS&&!o.callHintDone?'settling':null;
+  }
+  return null;
+ }
+ function markOwnerNamed(){
   if(!refreshOnboarding())return false;
   const o=state.onboarding;
-  return o.ownerTurns>=CALL_HINT_MIN_TURNS&&!o.callHintDone;
+  if(o.prologueStage==='opening'||o.prologueStage==='naming'){
+   o.prologueStage='settling';save();return true;
+  }
+  return false;
+ }
+ function completePrologueTurn({stage=null,completed=true}={}){
+  if(!completed||!refreshOnboarding())return false;
+  const o=state.onboarding;
+  let dirty=false;
+  if(stage==='settling'&&o.prologueStage==='settling'&&!o.callHintDone){
+   o.callHintDone=true;o.prologueStage='echo_pending';dirty=true;
+  }else if(o.prologueStage==='naming'&&o.ownerTurns>=2){
+   o.prologueStage='settling';dirty=true;
+  }else if(o.prologueStage==='settling'&&o.ownerTurns>=SETTLING_MAX_TURNS){
+   o.prologueStage='echo_pending';dirty=true;
+  }
+  if(dirty)save();
+  return dirty;
+ }
+ function shouldInjectCallHint(){
+  return prologueHintStage({ownerName:''})==='settling';
  }
  function markCallHintDone(){
   if(!state.onboarding||state.onboarding.callHintDone)return false;
-  state.onboarding.callHintDone=true;save();return true;
+  state.onboarding.callHintDone=true;
+  if(state.onboarding.eligible&&state.onboarding.graduatedAt===null&&['opening','naming','settling'].includes(state.onboarding.prologueStage)){
+   state.onboarding.prologueStage='echo_pending';
+  }
+  save();return true;
+ }
+ function shouldInjectPrologueEcho(){
+  if(!refreshOnboarding())return false;
+  return state.onboarding.prologueStage==='echo_pending';
  }
  function contactState(){return {...state.contact,day:clock().date,count:day().automaticMessages};}
  function saveContact(value){for(const key of ['nextAt','last','nudgedFor'])if(Number.isFinite(value[key]))state.contact[key]=value[key];save();}
- function queueContact(prompt,{cueEventId=null}={}){assert.equal(contactReason(),null,'Contact blocked: '+contactReason());
+ function queueContact(prompt,{cueEventId=null,prologueEcho=false}={}){assert.equal(contactReason(),null,'Contact blocked: '+contactReason());
   const resolved=target(),date=clock().date,index=state.contact.sequence++,id='whalenest-job-'+hash([scope,date,'contact',index]);
-  const job=state.jobs[id]={id,date,kind:'contact',state:'queued',startedAt:now(),prompt,...(cueEventId?{cueEventId:String(cueEventId)}:{}),route:resolved.route,targetBasis:resolved.basis};save();return structuredClone(job);
+  const job=state.jobs[id]={id,date,kind:'contact',state:'queued',startedAt:now(),prompt,...(cueEventId?{cueEventId:String(cueEventId)}:{}),...(prologueEcho?{prologueEcho:true}:{}),route:resolved.route,targetBasis:resolved.basis};save();return structuredClone(job);
  }
  async function dispatchJob(id,dispatch){const job=state.jobs[id];assert.ok(job&&['queued','deferred'].includes(job.state),'Job cannot dispatch');
   const isIcebreak=job.onboarding==='silent-icebreak';
@@ -533,10 +597,11 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
    if(job.state==='uncertain')job.uncertainAt??=now();
    if(job.nativeIncomplete)job.deliveryOutcome='partial';
    if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak=job.state==='confirmed'?'sent':'uncertain';
+   if(job.prologueEcho&&job.state==='confirmed'&&state.onboarding?.prologueStage==='echo_pending')state.onboarding.prologueStage='done';
   }
   save();return structuredClone(job);
  }
- return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,shouldInjectCallHint,markCallHintDone,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&isBlockingJob(j))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&isBlockingJob(j))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&isBlockingJob(j))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
+ return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,prologueHintStage,markOwnerNamed,completePrologueTurn,shouldInjectCallHint,markCallHintDone,shouldInjectPrologueEcho,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&isBlockingJob(j))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&isBlockingJob(j))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&isBlockingJob(j))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
 }
 
 export async function* budgetedStream(policy,request,next,maintenance,background){

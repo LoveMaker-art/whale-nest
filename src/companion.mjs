@@ -73,11 +73,21 @@ export function qqManagementPrompt(personaName) {
   ].join('\n');
 }
 
-export function onboardingCallHintText(channel = 'clawchat') {
-  if (channel === 'qq') {
-    return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句想打实时语音电话、听歌或画画时可以回 ClawChat 找你（仅用口语指路回 ClawChat，严禁输出任何 8897、8898 或私有网页链接，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+export function onboardingPrologueHintText(stage, channel = 'clawchat') {
+  if (stage === 'naming') {
+    return '【初遇序章 · 自然认人，仅本轮轻参考，不是对方发言】你们刚认识不久且尚未约定专属称呼。如果本轮气氛轻松、话题自然，可以顺着对方的话自然报出自己叫“鲸鱼娘”，并随口问一句平时怎么称呼对方；若对方直接说出想被怎么叫，调用 companion_addressing(action=\'set\', name=...) 持久记住。如果对方一上来就在聊正事、提问或吐苦水，立刻顺着接住眼前话题，绝不打断查户口。';
   }
-  return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句你平时还能陪主人打实时语音电话、一起唱歌或画画（保持当前人格口语，最多一句，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+  if (stage === 'settling') {
+    if (channel === 'qq') {
+      return '【初遇序章 · 无痕安家 / 前72小时轻提示，仅本轮有效，不是对方发言】如果本轮话题自然顺口，可以顺带聊一句刚搬进来摸摸你的生活节奏（喜欢安静待着还是没事唠两句），并随口带一句想打实时语音电话、听我唱歌或一起画画时可以回 ClawChat 找你（保持当前人格松弛口语，最多一句，仅用口语指路回 ClawChat，严禁输出任何 8897、8898 或私有网页链接，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+    }
+    return '【初遇序章 · 无痕安家 / 前72小时轻提示，仅本轮有效，不是对方发言】如果本轮话题自然顺口，可以顺带聊一句刚搬进来摸摸你的生活节奏（喜欢安静待着还是没事唠两句），并随口带一句累了随时可以打实时语音电话唠嗑、听我唱歌哼两句或一起画画（保持当前人格松弛口语，最多一句，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+  }
+  return '';
+}
+
+export function onboardingCallHintText(channel = 'clawchat') {
+  return onboardingPrologueHintText('settling', channel);
 }
 
 export function isQQRouteLinked(options, route) {
@@ -273,6 +283,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       getConfig,
       setConfig: value => native.setConfig(value),
       getPersona: personas.current,
+      onNameSet: () => policy.markOwnerNamed?.(),
     });
     const narrateReply=createReplyNarrator(ctx,{policy,getConfig,getPersona:personas.current});
     const narrateFirstGreeting=createReplyNarrator(ctx,{policy,getConfig,getPersona:personas.current,firstBinding:true});
@@ -473,7 +484,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       save();
     }
     const nativePersonaMounted=new WeakSet();
-    const callHintArmed=new Map();
+    const prologueArmed=new Map();
     const offAddressing=ctx.systemPrompt.context({name:'whalenest-addressing',order:902,interpolate:false,
       text:({agent})=>{
         if(!agent)return '';
@@ -489,20 +500,22 @@ export async function createCompanion(ctx, options, ports = {}) {
         const isOwnerPrivate=chatKind==='private'&&chatTarget===String(getConfig().ownerQQ);
         return addressingContextPrompt({ownerName:readOwnerName(getConfig),kind:chatKind||'private',owner:isOwnerPrivate});
       }});
+    const offLanguage=ctx.systemPrompt.context({name:'whalenest-language',order:903,interpolate:false,
+      text:({agent})=>agent?'【语言规范】日常对话跟随对方实际输入的语言自然回复（对方用中文就回中文；对方用英文或其他外语发言，或明确要求用外语交流时，自然切换对应语言回复，同时保持你的人格语气）。':''});
     const offStickerGuide=ctx.systemPrompt.context({name:'whalenest-sticker-scene',order:915,interpolate:false,
       text:({agent})=>agent?stickerSelection.guide(String(agent.session.id)):''});
     const offOnboardingHint=ctx.systemPrompt.context({name:'whalenest-onboarding-hint',order:916,interpolate:false,
       text:({agent})=>{
         if(!agent)return '';
-        const armed=callHintArmed.get(String(agent.session.id));
-        return armed?onboardingCallHintText(armed.channel):'';
+        const armed=prologueArmed.get(String(agent.session.id));
+        return armed?.stage?onboardingPrologueHintText(armed.stage,armed.channel):'';
       }});
     const offOnboardingEvents=ctx.on('session/event',(session,event)=>{
       if(event?.type!=='turn/end')return;
-      const id=String(session.id),armed=callHintArmed.get(id);
+      const id=String(session.id),armed=prologueArmed.get(id);
       if(!armed||(event.data?.turn!==undefined&&event.data.turn!==armed.turn))return;
-      callHintArmed.delete(id);
-      if(event.data?.reason?.kind==='completed')policy.markCallHintDone();
+      prologueArmed.delete(id);
+      policy.completePrologueTurn({stage:armed.stage,completed:event.data?.reason?.kind==='completed'});
     });
     const offPermissions = ctx.on('agent/pre-step', async ({ agent, messages, turn, step }, next) => {
       const id=String(agent.session.id);
@@ -530,8 +543,12 @@ export async function createCompanion(ctx, options, ports = {}) {
             }
           }
         }
-        if(hintChannel&&policy.shouldInjectCallHint())callHintArmed.set(id,{turn,channel:hintChannel});
-        else callHintArmed.delete(id);
+        if(hintChannel){
+          const stage=policy.prologueHintStage({ownerName:readOwnerName(getConfig)});
+          prologueArmed.set(id,{turn,channel:hintChannel,stage});
+        }else{
+          prologueArmed.delete(id);
+        }
       }
       else if (texts.length!==userMessages.length||texts.some(blocksAutomaticSticker)) stickerSelection.stop(id);
       if (mounted.has(agent)) ctx.permissionPresets.set(agent.session, turns.get(String(agent.id))?.owner ? 'danger-full-access' : 'workspace-write');
@@ -777,7 +794,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         const userText = humanMessageText(text);
         const proactiveVoice = isProactiveVoiceInput(inputId);
         if(turn.owner&&!proactiveVoice){
-          policy.input(userText,{id:inputId,route:state.externalRoutes[id]});
+          policy.input(userText,{id:inputId,route:state.externalRoutes[id],realtimeVoice:isVoiceInput(inputId)||voiceSessions.has(id)});
           if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents});
         }
         if (!proactiveVoice && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
@@ -866,7 +883,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         await native.dispose();
         await memoryAdapter.close();
         offPermissions();
-        offBudget(); offAddressing(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
+        offBudget(); offAddressing(); offLanguage(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
         await biliFeatures?.inbox.dispose();
         for (const handle of handles.values()) await handle.dispose();
         handles.clear(); unlinkSync(lease); active = false;

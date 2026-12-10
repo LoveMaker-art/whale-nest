@@ -342,7 +342,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
   }});}
  function module(){return {id:'song',name:'平台唱歌',version:'1.0.0',description:'使用平台生成歌曲，两端共用作品，不运行RVC',setup(context){
   api=context;
-  api.rule?.(kind=>!client.enabled||kind==='social'?[]:[songGuideForQQ]);
+  api.rule?.(kind=>!client.enabled||kind!=='private'?[]:[songGuideForQQ]);
   api.tool(where=>{
    if(!(client.enabled&&where.chat.kind==='private'&&where.chat.userId===getConfig().ownerQQ&&where.level==='full'))return [];
    const isQQ=getRoute(where.sessionId,where.chat)?.channel==='qq';

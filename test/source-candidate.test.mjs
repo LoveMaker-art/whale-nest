@@ -143,3 +143,31 @@ test('source selection upgrades only our vendored factory while leaving the inst
  f.record.manifestSha256=sha(bytes);writeFileSync(sourceCandidateFile(f.options),JSON.stringify(f.record));
  assert.equal(JSON.parse(f.run()).official,'candidate official factory');assert.equal(readFileSync(f.official,'utf8'),'export default "official unchanged";');
 });
+
+test('source-mode rollback does not call programFiles(sourcePath) or throw ENOENT when backup lacks deploy/serve-media.mjs',t=>{
+ const f=fixture(t);
+ const backup=join(f.root,'source-backups','2026-12-10-before-source');
+ const project=join(f.root,'project');
+ mkdirSync(join(backup,'launchers'),{recursive:true});
+ mkdirSync(project,{recursive:true});
+ // Backup directory intentionally has ONLY switch.json + launchers/, NO deploy/serve-media.mjs
+ writeFileSync(join(backup,'switch.json'),JSON.stringify({
+  instanceId:f.options.instanceId,
+  projectRoot:realpathSync(project),
+  activatedPointerHash:'stale-pointer-hash-to-stop-before-supervisord',
+  previousSource:null,
+  files:[],
+ }));
+ let stderr='';
+ try{
+  execFileSync(process.execPath,[
+   fileURLToPath(new URL('../scripts/source-mode.mjs',import.meta.url)),
+   'rollback',f.config,backup,project,
+  ],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  assert.fail('Expected rollback to fail on activatedPointerHash mismatch');
+ }catch(error){
+  stderr=String(error.stderr||error.message||'');
+ }
+ assert.doesNotMatch(stderr,/ENOENT|serve-media\.mjs/,'rollback must not call programFiles(sourcePath) on backup directory');
+ assert.match(stderr,/A later source selection owns this instance/,'rollback must reach switch.json validation directly');
+});

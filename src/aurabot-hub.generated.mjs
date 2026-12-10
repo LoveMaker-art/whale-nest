@@ -40,6 +40,7 @@ import { matchesMemoryKeyword, parseMemoryCommand } from '../vendor/aurabot/src/
 // 没填就用环境变量 AURABOT_WORKSPACE，再没有：老安装沿用 C:\Aurabot\qq-chats，新安装放在用户目录下（不用往 C 盘根目录写）
 const LEGACY_WORKSPACE = 'C:\\Aurabot\\qq-chats'
 const MAX_IMAGE_BYTES = 1024 * 1024 * 1024 // 图片大小不设实际限制，只防把内存撑爆
+const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024
 const MODEL_IMAGE_BYTES = 8 * 1024 * 1024 // 超过这个大小先缩小再给模型
 const MAX_MESSAGE_IMAGES = 8 // 一条消息最多给她看几张，合并转发里的图算在内
 export const WORKSPACE_DIR = process.env.AURABOT_WORKSPACE || (existsSync(LEGACY_WORKSPACE) ? LEGACY_WORKSPACE : join(homedir(), 'Aurabot', 'qq-chats'))
@@ -81,7 +82,7 @@ export function assistantReplyText (message) {
   return message.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
 }
 
-export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildTools, contextProviders, onActivity, memoryScore, onMemoryCommand, onCommand, isMuted, dislikes, random = Math.random, moodEffects, localApi, hooks, availableModels, toolsGeneration, capabilitiesOf, background, speech, stickerDelivery, narrateReply }) {
+export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildTools, contextProviders, onActivity, memoryScore, onMemoryCommand, onCommand, isMuted, dislikes, random = Math.random, moodEffects, localApi, hooks, availableModels, toolsGeneration, capabilitiesOf, background, speech, stickerDelivery, narrateReply, fetchImpl }) {
   // 心情对行为的影响（表情 / 语音概率、回复快慢、插话积极程度），没接就是 1
   const mood = () => (typeof moodEffects === 'function' ? moodEffects() : null) || { sticker: 1, voice: 1, delay: 1, chatty: 1 }
   const mapFile = () => dataDir('sessions.json')
@@ -100,6 +101,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   const SYSTEM_BACKOFF = [2, 5, 15, 30, 60, 120].map((minutes) => minutes * 60_000)
   const groupBuf = new Map() // groupId → [{t, uid, nick, text, at, replyId, quote}]
   const quoteCache = new Map() // chatId|replyId → { ok, who, uid, text, images, stickers, records, isBot }  引用消息解析缓存
+  const turnQuoteMedia = new Map() // chatId → 当前回合明确引用的媒体段
   const groupInterjects = new Map() // groupId → [t]  她主动开口（插话、接话）的时间
   const groupSaid = new Map() // groupId → [t]  她每次在群里说话的时间（刹车用）
   const groupRefs = new Map() // groupId → { 编号: { mid, uid } }  上一段提示词里的编号，引用回复用
@@ -1125,6 +1127,10 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       st.pendingSenders = new Set()
       st.directRequester = st.pendingDirectRequester || null
       st.pendingDirectRequester = null
+      st.quotedSeg = st.pendingQuotedSeg || null
+      st.pendingQuotedSeg = null
+      if (st.quotedSeg) turnQuoteMedia.set(chatId, st.quotedSeg)
+      else turnQuoteMedia.delete(chatId)
       st.directOwner = false
       st.system = null
       st.wantVoice = false
@@ -1276,18 +1282,43 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   }
 
   /** 生图复用收到的媒体段和引用缓存，不接受工具传来的路径、URL 或任意消息 ID。 */
-  async function referenceImage(chat, source = 'last') {
+  async function readReferenceBytes(seg, o = {}) {
+    const refFetch = o?.fetchImpl ?? fetchImpl
+    const netOpts = { maxBytes: MAX_REFERENCE_IMAGE_BYTES, allowLocal: false, ...(refFetch ? { fetchImpl: refFetch } : {}) }
+    const d = (seg && seg.data) || {}
+    const direct = [d.url, d.file, d.path].filter((x) => typeof x === 'string' && x.trim() && (/^https?:\/\//i.test(x.trim()) || x.trim().startsWith('base64://')))
+    let lastErr = null
+    for (const src of direct) {
+      try {
+        return await fetchImage(src, netOpts)
+      } catch (error) {
+        if (error?.message === '太大了') throw new Error('参考图超过 10 MiB 上限，请换一张小一点的图片')
+        lastErr = error
+      }
+    }
+    try {
+      return await segmentBytes(seg, onebot, netOpts)
+    } catch (error) {
+      if (error?.message === '太大了') throw new Error('参考图超过 10 MiB 上限，请换一张小一点的图片')
+      throw lastErr || error
+    }
+  }
+
+  async function referenceImage(chat, source = 'last', opts = {}) {
     if (disposed) throw disposedError()
     let seg
     if (source === 'quote') {
-      const now = Date.now()
-      const q = [...quoteCache.values()].findLast((item) => item.chatId === chat.chatId && item.ok && item.at <= now && now - item.at < 30 * 60_000)
-      seg = q?.images.at(-1) || q?.stickers.at(-1)
+      seg = running.has(chat.chatId) ? turnQuoteMedia.get(chat.chatId) : pending.get(chat.chatId)?.quotedSeg
     } else {
-      seg = recentMedia.get(chat.chatId).at(-1)?.seg
+      const list = recentMedia.get(chat.chatId)
+      const last = list.at(-1)
+      const sameMsgDirect = last?.fromReply && last.messageId
+        ? list.findLast((item) => item.messageId === last.messageId && !item.fromReply)
+        : null
+      seg = (sameMsgDirect || last)?.seg
     }
-    if (!seg) throw new Error(source === 'quote' ? '当前聊天没有可用的引用图片，请引用带图的消息再试' : '当前聊天最近半小时没有收到图片，请先发一张图')
-    return segmentBytes(seg, onebot, { maxBytes: MAX_IMAGE_BYTES, allowLocal: false })
+    if (!seg) throw new Error(source === 'quote' ? '当前聊天没有可用的引用图片，请发送或明确引用一张带图的消息再试' : '当前聊天最近半小时没有收到图片，请先发一张图')
+    return readReferenceBytes(seg, opts)
   }
 
   async function repliedToBot(replyId, msg) {
@@ -1450,10 +1481,19 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       recentFiles.set(msg.chatId, list.slice(-8))
     }
     // 最近发来的图片 / 表情记几张（「把刚才那张存下来」时用）
-    if (msg.stickers.length || msg.images.length) {
-      // 保留同一条消息里图片 / 表情的实际顺序，last 才真的是最后一张。
-      recentMedia.remember(msg.chatId, segmentsOf(event).filter((seg) => msg.images.includes(seg) || msg.stickers.includes(seg)).map((seg) => ({ seg, userId: msg.userId, sticker: msg.stickers.includes(seg), messageId: String(msg.messageId) })))
+    const ownMedia = (msg.stickers.length || msg.images.length)
+      ? segmentsOf(event).filter((seg) => msg.images.includes(seg) || msg.stickers.includes(seg)).map((seg) => ({ seg, userId: msg.userId, sticker: msg.stickers.includes(seg), messageId: String(msg.messageId) }))
+      : []
+    let ownMediaRemembered = false
+    const rememberOwnMedia = () => {
+      if (!ownMediaRemembered && ownMedia.length) {
+        ownMediaRemembered = true
+        recentMedia.remember(msg.chatId, ownMedia)
+      }
     }
+    // 私聊带引用消息时，先等引用图写入再写入本条消息的新图，避免引用图覆盖最新图（也不被 LIMIT 挤掉）
+    if (!(msg.kind === 'private' && msg.replyId)) rememberOwnMedia()
+    try {
     // 主人命令（/silent /active …）：总开关关着也处理，回复直接发
     if (onCommand && isOwner(cfg, msg.userId) && /^\s*[/／]/.test(msg.text)) {
       try {
@@ -1586,7 +1626,9 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     }
     // 引用消息：私聊现在就把被引用的内容取出来拼进正文；群聊留给 groupPrompt 懒加载（没交给她就白取）
     const quoted = msg.kind === 'private' && msg.replyId ? await quotedInfo(msg.replyId, msg) : null
+    const quotedSeg = quoted?.ok ? (quoted.images.at(-1) || quoted.stickers.at(-1) || null) : null
     if (quoted?.ok) recentMedia.remember(msg.chatId, [...quoted.images, ...quoted.stickers].map(seg => ({ seg, userId: String(quoted.uid), sticker: quoted.stickers.includes(seg), messageId: String(msg.messageId), referenceId: String(msg.replyId), fromReply: true })))
+    rememberOwnMedia()
     if (disposed) return
     // 群聊：不在这里拼文案。等这段消息攒齐了（或她回完上一段），flush 时把群里新来的话一次性交给她
     const content = msg.kind === 'group' ? [] : [{ type: 'text', text: `【私聊】${msg.nickname}(${msg.userId})：` + (text || '（没有文字）') + (quoted ? '\n' + quoteInline(quoted) : '') }]
@@ -1611,7 +1653,8 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     background?.ownerInput?.({ kind: msg.kind, chatId: msg.chatId, userId: msg.userId, id: String(msg.messageId), text })
     onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })
 
-    enqueue({ chatId: msg.chatId, kind: msg.kind, userId: msg.userId, groupId: msg.groupId, nickname: msg.nickname }, content, msg.userId, wantsVoice(msg.text), mode, { stickerPick, humanText: text })
+    enqueue({ chatId: msg.chatId, kind: msg.kind, userId: msg.userId, groupId: msg.groupId, nickname: msg.nickname }, content, msg.userId, wantsVoice(msg.text), mode, { stickerPick, humanText: text, quotedSeg })
+    } finally { rememberOwnMedia() }
   }
 
   /** 把消息里的「[合并转发]」换成里面的聊天记录，里面的图片并进这条消息一起给她看。 */
@@ -1777,7 +1820,10 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
         extraImages = await freshGroupImages(fresh, Math.max(0, imageRoom - quotedImages.length))
       }
     }
-    return { text: text + mediaNote, query, speakers, autoReply: pickAutoReply(fresh), directRequester: pickDirectRequester(fresh), images: [...quotedImages, ...extraImages] }
+    const directQuoted = fresh.findLast((x) => x.direct && x.quote?.ok && (x.quote.images.length || x.quote.stickers.length))
+    const anyQuoted = directQuoted || fresh.findLast((x) => x.quote?.ok && (x.quote.images.length || x.quote.stickers.length))
+    const quotedSeg = anyQuoted ? (anyQuoted.quote.images.at(-1) || anyQuoted.quote.stickers.at(-1) || null) : null
+    return { text: text + mediaNote, query, speakers, autoReply: pickAutoReply(fresh), directRequester: pickDirectRequester(fresh), images: [...quotedImages, ...extraImages], quotedSeg }
   }
 
   // ---------- 连发合并：人常常一口气发好几句，等对方说完再一起交给她，别一句一回 ----------
@@ -1807,6 +1853,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       else if (c.type === 'image' && p.images.length < MAX_MESSAGE_IMAGES) p.images.push(c)
     }
     if (extra.humanText !== undefined) (p.humanTexts ??= []).push(extra.humanText)
+    if (extra.quotedSeg) p.quotedSeg = extra.quotedSeg
     if (extra.stickerPick) p.stickerPick = (p.stickerPick || 0) + extra.stickerPick
     if (senderId) p.senders.add(String(senderId))
     p.wantVoice = p.wantVoice || wantVoice
@@ -1837,7 +1884,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       const query = p.texts.map((t) => t.replace(/^【私聊】[^：]*：/, '')).join('\n')
       const [first, ...rest] = [...p.senders]
       try {
-        await pushToSession(p.chat, content, first, { wantVoice: p.wantVoice, extraSenders: rest, queryText: query, humanText: p.humanTexts?.join('\n'), steer: true })
+        await pushToSession(p.chat, content, first, { wantVoice: p.wantVoice, extraSenders: rest, queryText: query, humanText: p.humanTexts?.join('\n'), steer: true, quotedSeg: p.quotedSeg || null })
       } catch (error) {
         bump('errors')
         log.error(`插话进 DSH 失败（${chatId}）：`, error.message)
@@ -1868,6 +1915,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       p.speakers = gp.speakers
       p.autoReply = gp.autoReply
       p.directRequester = gp.directRequester
+      p.quotedSeg = gp.quotedSeg || null
     } else {
       content = [{ type: 'text', text: p.texts.join('\n') + hint }, ...p.images]
     }
@@ -1877,8 +1925,9 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
       const [first, ...rest] = [...p.senders]
       // 私聊：检索记忆时去掉「【私聊】某某(QQ)：」这个头
       const query = p.query ?? p.texts.map((t) => t.replace(/^【私聊】[^：]*：/, '')).join('\n')
-      await pushToSession(p.chat, content, first, { wantVoice: p.wantVoice, extraSenders: rest, queryText: query, humanText: p.humanTexts?.join('\n'), speakers: p.speakers, autoReply: p.autoReply, directRequester: p.directRequester })
+      await pushToSession(p.chat, content, first, { wantVoice: p.wantVoice, extraSenders: rest, queryText: query, humanText: p.humanTexts?.join('\n'), speakers: p.speakers, autoReply: p.autoReply, directRequester: p.directRequester, quotedSeg: p.quotedSeg || null })
     } catch (error) {
+      turnQuoteMedia.delete(chatId)
       release(chatId)
       bump('errors')
       log.error(`转进 DSH 失败（${chatId}）：`, error.message)
@@ -2052,6 +2101,15 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     if (!opts.steer) {
       if (queuedNextTurn) st.pendingDirectRequester = opts.directRequester || null
       else st.directRequester = opts.directRequester || null
+    }
+    if (opts.steer) {
+      if (opts.quotedSeg) { st.quotedSeg = opts.quotedSeg; turnQuoteMedia.set(chat.chatId, opts.quotedSeg) }
+    } else if (queuedNextTurn) {
+      st.pendingQuotedSeg = opts.quotedSeg || null
+    } else {
+      st.quotedSeg = opts.quotedSeg || null
+      if (st.quotedSeg) turnQuoteMedia.set(chat.chatId, st.quotedSeg)
+      else turnQuoteMedia.delete(chat.chatId)
     }
     // 上一句也留着：这一句太短（「嗯嗯」「然后呢」）时一起拿去想起相关的事
     if (st.lastText) st.prevText = st.lastText
@@ -2463,6 +2521,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     systemFailures.clear()
     privateSources.clear()
     quoteCache.clear()
+    turnQuoteMedia.clear()
     busy.clear()
     running.clear()
     syncActiveTurns()

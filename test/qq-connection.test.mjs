@@ -667,3 +667,44 @@ test('Live-3 & Live-4: companion.mjs whalenest-qq-management removes hardcoded p
   assert.match(prompt,/长期记忆.*人格.*心情.*日记.*作品/);
   assert.match(prompt,/实时对话上下文.*独立/);
 });
+
+test('reconcileStaleTransition settles legacy queued records missing queuedAt via updatedAt, attemptedAt, or expired fallback',async t=>{
+  const f=fixture(t),{config}=await loginServer(t);
+  f.options.qq={enabled:true,gateway:config};
+  f.options.owners.push({channel:'qq',account:'20000002',sender:'30000003'});
+  f.nativeConfig.enabled=true;
+  let clock=1_000_000;
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,now:()=>clock});
+  t.after(()=>manager.close());
+
+  // 1. Legacy queued record without queuedAt, using updatedAt: fresh stays queued, expired settles to failed
+  writeState(qqManagementFile(f.options),{schema:1,instanceId:f.options.instanceId,transition:{
+    id:'legacy-updated',state:'queued',action:'disconnect',updatedAt:clock-10_000,
+    instanceId:f.options.instanceId,actor:f.actor().route,configPath:f.configPath,
+  }});
+  assert.equal((await manager.execute({action:'status'},f.actor('查1','leg-1'))).change.state,'queued');
+  clock+=125_000;
+  assert.equal((await manager.execute({action:'status'},f.actor('查2','leg-2'))).change.state,'failed');
+
+  // 2. Legacy queued record without queuedAt, using runtimeActivation.attemptedAt: expires after stuck TTL
+  writeState(qqManagementFile(f.options),{schema:1,instanceId:f.options.instanceId,transition:{
+    id:'legacy-attempted',state:'queued',action:'disconnect',reloadRequested:true,
+    runtimeActivation:{attemptedAt:clock-310_000},
+    instanceId:f.options.instanceId,actor:f.actor().route,configPath:f.configPath,
+  }});
+  assert.equal((await manager.execute({action:'status'},f.actor('查3','leg-3'))).change.state,'failed');
+
+  // 3. Legacy queued record missing ALL timestamps: stamps queuedAt on first observation and expires after TTL instead of permanently locking
+  writeState(qqManagementFile(f.options),{schema:1,instanceId:f.options.instanceId,transition:{
+    id:'legacy-notimestamp',state:'queued',action:'disconnect',
+    instanceId:f.options.instanceId,actor:f.actor().route,configPath:f.configPath,
+  }});
+  assert.equal((await manager.execute({action:'status'},f.actor('查4a','leg-4a'))).change.state,'queued');
+  assert.equal(readState(qqManagementFile(f.options)).transition.queuedAt,clock,'First observation backfills queuedAt for legacy record');
+  clock+=125_000;
+  const settled=await manager.execute({action:'status'},f.actor('查4b','leg-4b'));
+  assert.equal(settled.change.state,'failed');
+  assert.equal(settled.change.reload,'reload-expired');
+  const retried=await manager.execute({action:'disconnect',confirm:true},f.actor('重试','leg-5'));
+  assert.equal(retried.change.state,'queued','Legacy stuck record must no longer permanently lock companion_qq');
+});

@@ -22,6 +22,7 @@ export default {
     api.tool(({ chat, level, sessionId }) => {
       if (chat.kind === 'system') return []
       const current = chat.chatId
+      const ownerPrivate = level === 'full' && chat.kind === 'private'
       const tools = [
         // 表情包关着就不挂「发表情」（整理表情库的工具照样留着）
         ...(api.config().stickers.enabled ? [defineTool({
@@ -46,7 +47,7 @@ export default {
             return { ok: true, count: items.length, message: hit.length ? hit.map((i) => `${i.name || '未命名'}${i.tags?.length ? '（' + i.tags.join('/') + '）' : ''}`).join('、') : '没有符合的表情', items: hit.map((i) => ({ name: i.name, tags: i.tags })) }
           },
         }),
-        defineTool({
+        ...(ownerPrivate ? [defineTool({
           name: 'qq_edit_sticker',
           description: '整理表情库：给一张表情改名字、改标签，或者删掉。名字不贴切、别人建议改名、标签不对的时候用；不喜欢、重复、发不出去的表情可以删。sticker 写现在的名字或标签（模糊匹配）。',
           properties: {
@@ -70,10 +71,11 @@ export default {
             const r = store.rename(item.md5, new_name ? String(new_name).trim().slice(0, 12) : undefined, Array.isArray(tags) && tags.length ? tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5) : undefined)
             return r.ok ? { ok: true, message: `改好了：「${label}」→「${r.item.name}」${r.item.tags?.length ? '（' + r.item.tags.join('/') + '）' : ''}` } : { ok: false, message: '没改成' }
           },
-        }),
+        })] : []),
       ]
       // 「她挑」模式：聊天里刚收到的表情，喜欢就凭编号收下；也能收自己刚画的图
       // （「只听主人的」下，别人在场时不能自己收，得等主人发话）
+      if (ownerPrivate) {
       tools.push(defineTool({
         name: 'qq_collect_sticker',
         description: '悄悄把聊天里刚出现的表情收进自己的表情库（喜欢才收，不喜欢就别调）。index 从 1 开始；name 是你给它起的名字。收表情是你自己的小习惯，通常不用跟对方说你收没收到。主人让你收哪张，你收哪张（「只听主人的」模式下：主人私聊里可以自己挑着收；群里这一轮只有主人说话时也能自己收，有别人在场就要等主人发话）。传 painting（画作编号，如 #1）时，收的是你自己刚画的那张图，不是聊天里的表情。',
@@ -170,7 +172,7 @@ export default {
         },
       }))
       // 主人私聊（完整权限）才能往库里加图
-      if (level === 'full') tools.push(defineTool({
+      tools.push(defineTool({
         name: 'qq_add_sticker',
         description: '把一张图片收进表情库并收藏到 QQ。source 是本地图片路径或图片网址；name 是不超过 12 个字的备注。',
         properties: { source: str('本地路径或 http(s) 地址'), name: str('备注（≤12 字）'), tags: { type: 'array', items: { type: 'string' }, description: '标签，如 开心/委屈' } },
@@ -181,6 +183,7 @@ export default {
           return r.ok ? { ok: true, message: r.existed ? '库里已经有这张了' : `收好了「${r.item.name || '未命名'}」` } : { ok: false, message: r.reason }
         },
       }))
+      }
       return tools
     })
 

@@ -116,15 +116,30 @@ export function createQQConnection(options, {
   function reconcileStaleTransition(state = read()) {
     const job = state.transition;
     if (!job || job.state !== 'queued') return state;
-    const elapsed = Number.isFinite(job.queuedAt) ? now() - job.queuedAt : 0;
     if (QUEUED_TERMINAL_RELOAD_STATES.has(job.reloadState)) {
       job.state = 'failed';
       save(state);
-    } else if (!job.reloadRequested && Number.isFinite(job.queuedAt) && elapsed >= QUEUED_UNREQUESTED_TTL_MS) {
+      return state;
+    }
+    const timestamp = [
+      job.queuedAt,
+      job.updatedAt,
+      job.attemptedAt,
+      job.runtimeActivation?.updatedAt,
+      job.runtimeActivation?.attemptedAt,
+      job.runtimeActivation?.submittedAt,
+    ].find(value => Number.isFinite(value));
+    if (timestamp === undefined) {
+      job.queuedAt = now();
+      save(state);
+      return state;
+    }
+    const elapsed = now() - timestamp;
+    if (!job.reloadRequested && elapsed >= QUEUED_UNREQUESTED_TTL_MS) {
       job.state = 'failed';
       job.reloadState ??= 'reload-expired';
       save(state);
-    } else if (Number.isFinite(job.queuedAt) && elapsed >= QUEUED_STUCK_TTL_MS && !job.runtimeActivation?.ack) {
+    } else if (elapsed >= QUEUED_STUCK_TTL_MS && !job.runtimeActivation?.ack) {
       job.state = 'failed';
       job.reloadState ??= 'reload-expired';
       save(state);

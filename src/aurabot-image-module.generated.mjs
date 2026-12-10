@@ -116,10 +116,18 @@ export default {
         if (index && saved) out.message += `\n画作编号 #${index}（想换头像、收成表情时用这个编号）`
         // 只有**图真的交给模型了**才把本地路径告诉她（#59）：收录表情包 / 存素材 / qq_add_sticker 用；
         // 看不了图或开关关着时不给路径，免得她知道路径就去读图，绕开「不给看」的判断。
-        if (shown && saved) out.message += `\n已保存到本机：${saved}（要收录表情包、存素材时可以用这个路径）`
+        if (shown && saved) out.message += `\n已保存到作品库：${request.record.file}（要收成表情请用画作编号${index ? ' #' + index : ''} 或作品文件名配合 painting 参数，不要传本机路径）`
         return { ...out, generated: true, saved: true, file: request.record.file, operationId: request.id, state: sent.state, messageId: sent.messageId }
       }),
     }) : []))
+    api.rule?.((kind, cfg = api.config()) => {
+      if (kind !== 'private' || !gen.enabled()) return []
+      const g = cfg?.imageGen || {}
+      if ((g.enabled && g.baseUrl && g.model) || cfg?.local?.image) return []
+      const owner = cfg?.ownerName || '主人'
+      const who = g.ownerOnly ? `只给${owner}` : ''
+      return `- 你会画画：${who}画，别人让你画图时用 qq_draw_image 工具画好直接发出去，别说自己不会画；也可以给 image 参数，照着对方最近发的图、引用消息里的图或自己的画作来改。`
+    })
     return gen
   },
 }

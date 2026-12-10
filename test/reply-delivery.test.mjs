@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createReplyDelivery} from '../src/reply-delivery.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {deliverIntent} from '../src/delivery.mjs';
 import {readState,writeState} from '../src/state.mjs';
 import {createCompanionPolicy} from '../src/companion-policy.mjs';
@@ -214,4 +214,44 @@ test('P0-4 & P2-12: QQ outbox gate, per-item try/catch preventing ClawChat HOL b
   assert.equal(state.outbox['qq-definite'].state, 'confirmed');
   assert.equal(state.outbox['qq-timeout'].state, 'uncertain', 'Uncertain timeout must never resend');
   assert.equal(policy.status().usage.automaticMessages, 1);
+});
+
+test('connect-bridge drainOutbox safely guards non-object thrown errors when checking definitelyNotSent', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'whalenest-bridge-nonobj-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cc = { channel: 'clawchat', account: 'local-agent', sender: 'alice', kind: 'private', conversation: 'dm-alice' };
+  const qq = { channel: 'qq', account: '20000002', sender: '10000001', kind: 'private', conversation: '10000001' };
+  const options = { instanceId: 'nonobj-test', dataDir: dir, owners: [cc, qq], clawchat: { route: cc }, qq: { enabled: true } };
+  const state = {
+    outbox: {
+      'qq-str': { id: 'qq-str', state: 'pending', route: qq, text: 'throw-string', source: 'song-notice' },
+      'qq-null': { id: 'qq-null', state: 'pending', route: qq, text: 'throw-null', source: 'song-notice' },
+    },
+  };
+  const errors = [];
+  const core = {
+    native: {
+      getConfig: () => ({ enabled: true, dryRun: false }),
+      onebot: { state: 'connected' },
+      hub: {
+        async sendSegments(_chat, segs) {
+          if (segs[0]?.data?.text === 'throw-string') throw 'raw-string-error';
+          throw null;
+        },
+      },
+    },
+    pendingOutbox: () => Object.values(state.outbox).filter(i => i.state === 'pending').map(i => structuredClone(i)),
+    prepareNotice: async id => state.outbox[id]?.state === 'pending' ? structuredClone(state.outbox[id]) : null,
+    suppressDelivery: () => {},
+    reconcileOutboxRoute: id => state.outbox[id] ? structuredClone(state.outbox[id]) : null,
+    backgroundDelivery: () => null,
+    deliver: (id, adapter) => deliverIntent(state, id, adapter, () => {}),
+  };
+  await drainOutbox({ core, options, route: cc, closed: () => false, onError: (intent, err) => errors.push({ id: intent.id, err }) });
+  assert.equal(errors.length, 2);
+  assert.ok(errors.every(e => e.err instanceof Error), 'Non-object errors must be wrapped into Error instances');
+  assert.equal(state.outbox['qq-str'].state, 'uncertain');
+  assert.equal(state.outbox['qq-null'].state, 'uncertain');
+  const bridgeSrc = readFileSync(new URL('../src/connect-bridge.mjs', import.meta.url), 'utf8');
+  assert.match(bridgeSrc, /typeof error === 'object' && error !== null/);
 });

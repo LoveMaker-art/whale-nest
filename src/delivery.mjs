@@ -13,7 +13,7 @@ export async function deliverIntent(state, id, adapter, save) {
     assert.ok(typeof receipt?.messageId === 'string' && receipt.messageId, 'Platform acknowledgement required');
     intent.state = 'confirmed'; intent.messageId = receipt.messageId; save();
   } catch (error) {
-    if (error.definitelyNotSent === true) intent.state = 'pending';
+    if (error?.definitelyNotSent === true) intent.state = 'pending';
     save(); throw error;
   }
   return structuredClone(intent);

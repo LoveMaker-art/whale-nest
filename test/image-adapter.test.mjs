@@ -124,3 +124,205 @@ test('P0-8: QQ deliver distinguishes definite failure (resendable via companion_
  const blocked=await adapter.managementTool(qqRoute,'qq-s').execute({action:'send',file:timedOut.file},qqActor('qq-resend-timeout','再发一遍'));
  assert.equal(blocked.state,'uncertain');assert.equal(qqSends,4,'Real uncertain timeout must still block duplicate send');
 });
+
+test('P2-3: platform imagegen adds private 你会画画 rule without duplicating, draw output avoids local-path qq_add_sticker guidance, and host rules strip qq_song_cover / social qq_edit_sticker',async t=>{
+ const f=await fixture(t);
+ const cfg=normalize({ownerQQ:'10000001',imageGen:{enabled:true,ownerOnly:true}});
+ const rules=[];
+ let factory;
+ const hub={turnSendersAllOwner:()=>true,canSeeImages:async()=>true};
+ const dsh={attachments:{register:async()=>({attachment:{id:'att-1',mediaType:'image/png'}})}};
+ const adapter=createImageAdapter({},f.options,{...f.deps,getConfig:()=>cfg,getNative:()=>({hub})});
+ adapter.module().setup({core:{hub,local:{active:()=>false}},dsh,config:()=>cfg,lazy:()=>({addEvent(){}}),route(){},rule:fn=>rules.push(fn),onDispose(){},log:{info(){},warn(){},debug(){}},tool(fn){factory=fn;}});
+ assert.equal(rules.length,1,'Platform imagegen must register a rule provider');
+ const privateRule=[].concat(rules[0]('private',cfg)||[]).join('\n');
+ assert.match(privateRule,/你会画画.*qq_draw_image/,'Platform imagegen must provide 你会画画 capability sentence in QQ private chat');
+ assert.deepEqual([].concat(rules[0]('social',cfg)||[]).filter(Boolean),[]);
+ assert.deepEqual([].concat(rules[0]('group',cfg)||[]).filter(Boolean),[]);
+ const cfgWithOpenAI=normalize({ownerQQ:'10000001',imageGen:{enabled:true,baseUrl:'https://api.example/v1',model:'img-1',ownerOnly:true}});
+ assert.deepEqual([].concat(rules[0]('private',cfgWithOpenAI)||[]).filter(Boolean),[],'Must not duplicate 你会画画 when personas.js already emits it');
+
+ // Rendered draw output when shown && saved must not direct model to pass local path to qq_add_sticker
+ const draw=factory({chat:{chatId:'private:10000001',kind:'private',userId:'10000001'},sessionId:'session'})[0];
+ const drawn=await draw.execute({prompt:'一只小鲸鱼',shape:'square'},actor('draw-shown','请画一只小鲸鱼'));
+ assert.equal(drawn.ok,true);
+ assert.ok(!drawn.message.includes('已保存到本机：'),'Must not tell model to pass local file path to qq_add_sticker');
+ assert.ok(!drawn.message.includes('可以用这个路径'),'Must not advise passing local path');
+ assert.match(drawn.message,/画作编号 #1/);
+
+ // Verify aurabot-host.generated.mjs and companion.mjs clean qq_song_cover and social qq_edit_sticker
+ const hostSrc=await readFile(new URL('../src/aurabot-host.generated.mjs',import.meta.url),'utf8');
+ assert.ok(hostSrc.includes('qq_song_cover'),'Generated host must strip non-existent qq_song_cover from rules');
+ assert.ok(hostSrc.includes('qq_edit_sticker'),'Generated host must strip qq_edit_sticker from non-private rules');
+ const companionSrc=await readFile(new URL('../src/companion.mjs',import.meta.url),'utf8');
+ assert.match(companionSrc,/cfg\.song\?\.enabled/);
+});
+
+test('P2-4: QQ img2img last prefers new image over quoted image in same message, quote strictly scopes to current turn, and >10 MiB download aborts early',async t=>{
+ const {createHub}=await import('../src/aurabot-hub.generated.mjs');
+ const dir=await mkdtemp(join(tmpdir(),'whalenest-p24-hub-'));
+ const prevAurabotDir=process.env.AURABOT_DATA_DIR;
+ process.env.AURABOT_DATA_DIR=dir;
+ t.after(async()=>{
+  if(prevAurabotDir===undefined)delete process.env.AURABOT_DATA_DIR;
+  else process.env.AURABOT_DATA_DIR=prevAurabotDir;
+  await rm(dir,{recursive:true,force:true});
+ });
+ const png=await readFile(new URL('./fixtures/media/image.png',import.meta.url));
+ const quotedImg=Buffer.from(png);
+ quotedImg[quotedImg.length-1]^=0xff;
+ const newImg=Buffer.from(png);
+ newImg[quotedImg.length-2]^=0xaa;
+ const OWNER='10000001',BOT='20000002',GROUP='30000001';
+ const privateChat={kind:'private',chatId:`private:${OWNER}`,userId:OWNER};
+ const groupChat={kind:'group',chatId:`group:${GROUP}`,groupId:GROUP};
+ const cfg=normalize({
+  enabled:true,botQQ:BOT,ownerQQ:OWNER,dryRun:true,workspaceDir:dir,
+  merge:{enabled:false},
+  titleFilter:{enabled:false},
+  stickers:{collect:false},
+  allow:{groups:[GROUP]},
+ });
+
+ const agents=new Map();
+ let sessionSeq=0,followupWaiter=null;
+ const nextFollowup=()=>new Promise((resolve,reject)=>{followupWaiter={resolve,reject};});
+ const dsh={
+  get:k=>dsh[k],
+  agents:{get:id=>agents.get(id)},
+  sessionController:{
+   create:async()=>{
+    const sid=`s-${++sessionSeq}`;
+    const agent={
+     id:sid,
+     session:{id:sid,seq:0,eventAt:()=>null},
+     ctx:{tools:{restrict:()=>()=>{},guard:()=>()=>{},definitions:()=>[],register:()=>()=>{}},systemPrompt:{context:()=>()=>{}}},
+     followup:async()=>{const w=followupWaiter;followupWaiter=null;w?.resolve();},
+    };
+    agents.set(sid,agent);
+    return {sessionId:sid};
+   },
+   rename:async()=>{},
+   resolveAgent:async sid=>({agent:agents.get(sid)}),
+  },
+  workspaceRegistry:{list:()=>[],create:async()=>({id:'ws-1',title:'Aurabot · QQ',path:dir}),archivedSessionIds:[]},
+  sessions:{flush:async()=>{}},
+ };
+
+ let getImageCalls=0;
+ const messages={
+  '7001':{message_type:'private',sender:{user_id:OWNER},message:[{type:'image',data:{file:'base64://'+quotedImg.toString('base64')}}]},
+  '7002':{message_type:'group',group_id:Number(GROUP),sender:{user_id:OWNER},message:[{type:'image',data:{file:'base64://'+quotedImg.toString('base64')}}]},
+ };
+ const onebot={
+  call:async(action,params)=>{
+   if(action==='get_msg')return messages[String(params.message_id)];
+   if(action==='get_image'){getImageCalls++;return {};}
+   return {};
+  },
+ };
+
+ const hub=createHub({dsh,getConfig:()=>cfg,log:{info(){},warn(){},debug(){},error(...a){const w=followupWaiter;followupWaiter=null;w?.reject(new Error(a.join(' ')));}},onebot,stickers:{}});
+ t.after(()=>hub.dispose());
+
+ // 1. Same private message contains BOTH a quoted image AND a newly sent image:
+ //    last MUST select newImg, quote MUST select quotedImg!
+ let turned=nextFollowup();
+ await hub.onMessage({
+  message_type:'private',self_id:BOT,user_id:OWNER,sender:{nickname:'主人'},message_id:'8001',
+  message:[
+   {type:'reply',data:{id:'7001'}},
+   {type:'image',data:{file:'base64://'+newImg.toString('base64')}},
+   {type:'text',data:{text:'改一下刚发的新图'}},
+  ],
+ });
+ await turned;
+ assert.deepEqual(await hub.referenceImage(privateChat,'last'),newImg,'last must pick newly sent image, not quoted image');
+ assert.deepEqual(await hub.referenceImage(privateChat,'quote'),quotedImg,'quote must pick current turn quoted image');
+
+ // End Turn 1
+ const privSid=hub.sessions()[privateChat.chatId].sessionId;
+ hub.onSessionEvent({id:privSid},{type:'turn/end',data:{turn:1,reason:{kind:'completed'}}});
+
+ // 2. Turn 2 has NO quote -> quote mode MUST fail instead of reusing Turn 1's quote (< 30 min old)!
+ turned=nextFollowup();
+ await hub.onMessage({
+  message_type:'private',self_id:BOT,user_id:OWNER,sender:{nickname:'主人'},message_id:'8002',
+  message:[{type:'text',data:{text:'把刚才引用的图改成水彩'}}],
+ });
+ await turned;
+ await assert.rejects(
+  hub.referenceImage(privateChat,'quote'),
+  /没有可用的引用图片|引用/,
+  'quote mode must not reuse an earlier turn quote from quoteCache',
+ );
+ hub.onSessionEvent({id:privSid},{type:'turn/end',data:{turn:2,reason:{kind:'completed'}}});
+
+ // 2b. Same strict quote scoping in group chat: Turn 1 quotes 7002 -> succeeds; Turn 2 without quote -> fails
+ turned=nextFollowup();
+ await hub.onMessage({
+  message_type:'group',group_id:Number(GROUP),self_id:BOT,user_id:OWNER,sender:{nickname:'主人'},message_id:'8101',
+  message:[{type:'at',data:{qq:BOT}},{type:'reply',data:{id:'7002'}},{type:'text',data:{text:'按这张引用画'}}],
+ });
+ await turned;
+ assert.deepEqual(await hub.referenceImage(groupChat,'quote'),quotedImg,'Group current turn quote must work');
+ const grpSid=hub.sessions()[groupChat.chatId].sessionId;
+ hub.onSessionEvent({id:grpSid},{type:'turn/end',data:{turn:1,reason:{kind:'completed'}}});
+ turned=nextFollowup();
+ await hub.onMessage({
+  message_type:'group',group_id:Number(GROUP),self_id:BOT,user_id:OWNER,sender:{nickname:'主人'},message_id:'8102',
+  message:[{type:'at',data:{qq:BOT}},{type:'text',data:{text:'再按引用画一张'}}],
+ });
+ await turned;
+ await assert.rejects(
+  hub.referenceImage(groupChat,'quote'),
+  /没有可用的引用图片|引用/,
+  'Group quote mode must not reuse previous turn quote',
+ );
+ hub.onSessionEvent({id:grpSid},{type:'turn/end',data:{turn:2,reason:{kind:'completed'}}});
+
+ // 3a. >10 MiB Content-Length rejected immediately before reading response body, without falling back to get_image
+ cfg.enabled=false;
+ await hub.onMessage({
+  message_type:'private',self_id:BOT,user_id:OWNER,sender:{nickname:'主人'},message_id:'8003',
+  message:[{type:'image',data:{file:'huge-cl.png',url:'https://93.184.216.34/huge-cl.png'}}],
+ });
+ let bodyReadAttempted=false;
+ await assert.rejects(
+  hub.referenceImage(privateChat,'last',{
+   fetchImpl:async()=>({
+    ok:true,status:200,
+    headers:new Headers({'content-length':String(11*1024*1024)}),
+    body:{getReader(){bodyReadAttempted=true;throw Error('body must not be read when Content-Length > 10 MiB');}},
+   }),
+  }),
+  /10 MiB|太大了/,
+ );
+ assert.equal(bodyReadAttempted,false,'Content-Length > 10 MiB must abort before reading body');
+ assert.equal(getImageCalls,0,'Size limit rejection must not retry via get_image');
+
+ // 3b. Streaming response without Content-Length aborts immediately once total exceeds 10 MiB
+ await hub.onMessage({
+  message_type:'private',self_id:BOT,user_id:OWNER,sender:{nickname:'主人'},message_id:'8004',
+  message:[{type:'image',data:{file:'huge-stream.png',url:'https://93.184.216.34/huge-stream.png'}}],
+ });
+ const chunk=Buffer.alloc(1024*1024,0x42);
+ let pulledChunks=0,streamCancelled=false;
+ const stream=new ReadableStream({
+  pull(controller){
+   pulledChunks++;
+   if(pulledChunks<=30)controller.enqueue(chunk);
+   else controller.close();
+  },
+  cancel(){streamCancelled=true;},
+ });
+ await assert.rejects(
+  hub.referenceImage(privateChat,'last',{
+   fetchImpl:async()=>new Response(stream,{status:200}),
+  }),
+  /10 MiB|太大了/,
+ );
+ assert.equal(streamCancelled,true,'Oversized stream must cancel reader immediately');
+ assert.ok(pulledChunks<=12,`Stream must abort near 10 MiB without downloading all 30 MiB (pulled ${pulledChunks})`);
+ assert.equal(getImageCalls,0,'Streaming size limit rejection must not retry via get_image');
+});

@@ -37,6 +37,18 @@ export async function buildAurabotImage(root,provenance){
  body=patch(body,'rememberPainting(chat.chatId, saved)','rememberPainting(api.imagePorts.paintingScope(request), saved)');
  body=patch(body,'try { memory.addEvent?.(', 'try { api.imagePorts.note(request, () => memory.addEvent?.(');
  body=patch(body,'importance: 0.4 }) }','importance: 0.4 })) }');
+ body=patch(body,'if (shown && saved) out.message += `\\n已保存到本机：${saved}（要收录表情包、存素材时可以用这个路径）`',
+  'if (shown && saved) out.message += `\\n已保存到作品库：${request.record.file}（要收成表情请用画作编号${index ? \' #\' + index : \'\'} 或作品文件名配合 painting 参数，不要传本机路径）`');
  module=module.slice(0,begin)+body+module.slice(finish).replace('\n      },\n    }) : []))','\n      }),\n    }) : []))');
+ module=patch(module,'    return gen',
+  `    api.rule?.((kind, cfg = api.config()) => {
+      if (kind !== 'private' || !gen.enabled()) return []
+      const g = cfg?.imageGen || {}
+      if ((g.enabled && g.baseUrl && g.model) || cfg?.local?.image) return []
+      const owner = cfg?.ownerName || '主人'
+      const who = g.ownerOnly ? \`只给\${owner}\` : ''
+      return \`- 你会画画：\${who}画，别人让你画图时用 qq_draw_image 工具画好直接发出去，别说自己不会画；也可以给 image 参数，照着对方最近发的图、引用消息里的图或自己的画作来改。\`
+    })
+    return gen`);
  await writeFile(new URL('src/aurabot-image-module.generated.mjs',root),'// Generated from pinned imagegen module; one original draw chain for both channels.\n'+module);
 }

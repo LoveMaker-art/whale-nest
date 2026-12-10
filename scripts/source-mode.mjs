@@ -35,7 +35,6 @@ assert.ok(isAbsolute(instancePath)&&isAbsolute(sourcePath)&&isAbsolute(projectPa
 const read=path=>JSON.parse(readFileSync(path,'utf8')),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hash=path=>existsSync(path)?sha(readFileSync(path)):null;
 const options=read(instancePath),core=createClawChatCore(options),pointer=sourceCandidateFile(options);
-const files=programFiles(sourcePath);
 const exposureId='clawling.exposure.liveware';
 const replaceExposure=path=>execFileSync(options.clawchat.delivery.connectBin,['plugin','replace',exposureId,path,'--offline','--config',options.clawchat.delivery.configPath],{cwd:options.cwd,timeout:120000,stdio:'pipe',env:{...process.env,WHALENEST_SOURCE_INSTANCE:''}});
 function exposurePlan(){
@@ -135,6 +134,7 @@ if(action==='rollback'){
   await idle();for(const service of services)ctl('stop',service);
   restore(sourcePath,record);await start();console.log(JSON.stringify({state:'restored',backup:sourcePath}));
 }else{
+  const files=programFiles(sourcePath);
   const selected=installedPlugin(options),bytes=readFileSync(join(sourcePath,'source-manifest.json')),manifest=JSON.parse(bytes);
   const candidate={schema:1,mode:'source-test',identity:sourceIdentity(options),target:sourceTarget(selected),
     root:resolve(sourcePath),version:manifest.version,manifestSha256:sha(bytes)};

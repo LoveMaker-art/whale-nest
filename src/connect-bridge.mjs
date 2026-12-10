@@ -68,11 +68,12 @@ export async function drainOutbox({ core, options, route, send, closed = () => f
             try {
               ack = await core.native.hub.sendSegments('private:' + current.route.sender, [{ type: 'text', data: { text: current.text } }], '伙伴主动通知', { retries: 0, throwOnError: true });
             } catch (error) {
+              const wrapped = typeof error === 'object' && error !== null ? error : new Error(String(error ?? 'QQ delivery error'));
               if (isDefiniteFailure(error)) {
                 core.backgroundDelivery(current, { revert: true });
-                throw Object.assign(error, { definitelyNotSent: true });
+                throw Object.assign(wrapped, { definitelyNotSent: true });
               }
-              throw error;
+              throw wrapped;
             }
             if (!ack) {
               core.backgroundDelivery(current, { revert: true });

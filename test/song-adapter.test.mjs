@@ -443,3 +443,14 @@ test('A2-review: currentRoute safely handles null/undefined getNative() during s
  assert.equal(res.deliveryHeld,undefined,'Recoverable null-native window must not lock deliveryHeld');
  assert.match(res.error,/QQ未连接/);
 });
+
+test('P2-3: song-adapter api.rule injects songGuideForQQ only for private chat and never for group or social prompts',async t=>{
+ const f=await fixture(t);await f.adapter.close();
+ const rules=[];
+ const adapter=createSongAdapter(f.options,f.deps);t.after(()=>adapter.close());
+ adapter.module().setup({...f.api,rule:fn=>rules.push(fn)});
+ assert.equal(rules.length,1);
+ assert.equal(rules[0]('private').length,1,'QQ private chat receives songGuideForQQ');
+ assert.deepEqual(rules[0]('group'),[],'QQ group prompt must not receive songGuideForQQ');
+ assert.deepEqual(rules[0]('social'),[],'QQ social prompt must not receive songGuideForQQ');
+});

@@ -106,7 +106,7 @@ export function createStickers(options,{getConfig,getNative,store:providedStore,
  }};
  const aliases={qq_save_sticker:a=>({...a,action:'add'}),qq_collect_sticker:a=>({...a,action:'add'}),qq_add_sticker:a=>({...a,action:'add'}),qq_edit_sticker:a=>({action:a.delete?'delete':'update',query:a.sticker,name:a.new_name,tags:a.tags,automatic:a.automatic}),qq_send_sticker:a=>({action:'send',query:a.name})};
  function module(){return {...original,setup(api){return original.setup({...api,
-  rule:rule=>api.rule(()=>'- 主人明确请求收录或发表情时使用表情工具，名称和用途以主人给出的信息为准。'+tagGuide+'“不随机”表示只手动发。普通聊天写正常回复，自动配图由本轮独立指令管理。QQ收藏导入必须明确要求。'),
+  rule:rule=>api.rule(kind=>kind==='private'?'- 主人明确请求收录或发表情时使用表情工具，名称和用途以主人给出的信息为准。'+tagGuide+'“不随机”表示只手动发。普通聊天写正常回复，自动配图由本轮独立指令管理。QQ收藏导入必须明确要求。':''),
   tool(factory){return api.tool(where=>factory(where).map(t=>{
    if(aliases[t.name])return defineTool({name:t.name,description:t.name==='qq_send_sticker'?'从共同图库发送到当前QQ会话，需confirmed和messageId；失败或未知不重发。':'主人明确要求时管理同一共同图库；收录不依赖自动开关，不同步QQ收藏，不自动看图起名。多图需index明确选择，paintings需明确要求。',properties:{...t.parameters.properties,inputId:str('当前会话来源消息编号'),index:int('多张图片编号，从1开始'),automatic:{type:'boolean'}},required:t.parameters.required,
     render:(_a,r)=>[{type:'text',text:JSON.stringify(r)}],async execute(args,exec){const cfg=getConfig(),route={channel:'qq',account:cfg.botQQ,sender:where.chat.userId,kind:where.chat.kind,conversation:where.chat.userId};

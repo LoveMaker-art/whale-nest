@@ -301,3 +301,44 @@ test('natural owner phrasing works for sticker add/update/delete while scheduled
  const stranger=createStickers(f.options,f.deps).tool({...route,sender:'stranger'},'session');
  assert.equal((await stranger.execute({action:'add'},actor('stranger','把这张留着以后斗图'))).ok,false);
 });
+
+test('P2-3: QQ sticker library management tools are exposed only in verified owner private chat and hidden in QQ groups',async t=>{
+ const f=await fixture(t);
+ f.cfg.ownerQQ='10000001';
+ f.cfg.botQQ='20000002';
+ f.cfg.stickers.enabled=true;
+ const registeredTools=[],registeredRules=[];
+ f.service.module().setup({
+  core:{hub:{},onebot:{call:async()=>({})},http:{}},
+  dsh:{},
+  config:()=>f.cfg,
+  log:{info(){},warn(){},debug(){}},
+  route(){},
+  rule:fn=>registeredRules.push(fn),
+  tool:fn=>registeredTools.push(fn),
+ });
+ assert.equal(registeredTools.length,1);
+ const build=registeredTools[0];
+ const groupNames=build({chat:{chatId:'group:30000001',kind:'group',groupId:'30000001'},level:'social',sessionId:'g1'}).map(tool=>tool.name);
+ assert.ok(groupNames.includes('qq_send_sticker'),'QQ group chat retains qq_send_sticker');
+ assert.ok(groupNames.includes('qq_list_stickers'),'QQ group chat retains read-only qq_list_stickers');
+ for(const forbidden of ['qq_edit_sticker','qq_add_sticker','qq_save_sticker','qq_collect_sticker','qq_import_qq_stickers']){
+  assert.equal(groupNames.includes(forbidden),false,`QQ group chat must hide ${forbidden}`);
+ }
+ const groupFullNames=build({chat:{chatId:'group:30000001',kind:'group',groupId:'30000001'},level:'full',sessionId:'g2'}).map(tool=>tool.name);
+ for(const forbidden of ['qq_edit_sticker','qq_add_sticker','qq_save_sticker','qq_collect_sticker','qq_import_qq_stickers']){
+  assert.equal(groupFullNames.includes(forbidden),false,`Even level=full in group must hide ${forbidden}`);
+ }
+ const strangerPrivateNames=build({chat:{chatId:'private:99999999',kind:'private',userId:'99999999'},level:'social',sessionId:'p-stranger'}).map(tool=>tool.name);
+ for(const forbidden of ['qq_edit_sticker','qq_add_sticker','qq_save_sticker','qq_collect_sticker','qq_import_qq_stickers']){
+  assert.equal(strangerPrivateNames.includes(forbidden),false,`Non-full private chat must hide ${forbidden}`);
+ }
+ const ownerPrivateNames=build({chat:{chatId:'private:10000001',kind:'private',userId:'10000001'},level:'full',sessionId:'p-owner'}).map(tool=>tool.name);
+ for(const expected of ['qq_send_sticker','qq_list_stickers','qq_edit_sticker','qq_add_sticker','qq_save_sticker','qq_collect_sticker','qq_import_qq_stickers']){
+  assert.ok(ownerPrivateNames.includes(expected),`Owner private chat must expose ${expected}`);
+ }
+ assert.equal(registeredRules.length,1);
+ assert.ok(String(registeredRules[0]('private')||'').includes('表情工具'));
+ assert.equal(String(registeredRules[0]('social')||''),'');
+ assert.equal(String(registeredRules[0]('group')||''),'');
+});

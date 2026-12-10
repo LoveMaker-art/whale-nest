@@ -94,7 +94,12 @@ export function apply(ctx, adapters = {}) {
   const variable = (n, fn) => ctx.effect(() => ctx.systemPrompt.variable(n, (...args) => captureSystemPrompt(n, cleanText(fn(...args)))), `aurabot: 变量 ${n}`)
   const rulesOpts = (kind) => (mods ? { off: mods.builtinOff(), extra: mods.rules(kind) } : {})
   // 扩展模块能整段改写人格和规则（同步：提示词变量不能等）
-  const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; return typeof r === 'string' ? r : r === null ? '' : text }
+  const sanitizeRules = (kind, text) => String(text || '').split('\n').filter((line) => {
+    if (line.includes('qq_song_cover')) return false
+    if (kind !== 'private' && line.includes('qq_edit_sticker')) return false
+    return true
+  }).join('\n')
+  const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; const out = typeof r === 'string' ? r : r === null ? '' : text; return event === 'rules' ? sanitizeRules(args[0], out) : out }
   variable('aurabot_persona', () => rewrite('persona', currentPersonaText(cfg.persona.current)))
   variable('aurabot_rules_private', () => {
     const base = rewrite('rules', rulesText('private', cfg, rulesOpts('private')), 'private')

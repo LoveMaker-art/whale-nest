@@ -33,6 +33,12 @@ export async function buildAurabotHost() {
   once('cfg = saveConfig(next)', 'cfg = adapters.saveConfig ? adapters.saveConfig(next) : saveConfig(next)');
   assert.equal(text.split('ctx.webServer.register({').length, 4);
   text = text.replaceAll('ctx.webServer.register({', "ctx.get('webServer')?.register({");
+  once("  const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; return typeof r === 'string' ? r : r === null ? '' : text }", `  const sanitizeRules = (kind, text) => String(text || '').split('\\n').filter((line) => {
+    if (line.includes('qq_song_cover')) return false
+    if (kind !== 'private' && line.includes('qq_edit_sticker')) return false
+    return true
+  }).join('\\n')
+  const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; const out = typeof r === 'string' ? r : r === null ? '' : text; return event === 'rules' ? sanitizeRules(args[0], out) : out }`);
   once('  const core = {\n    hub,', '  adapters.adaptHub?.(hub)\n  const core = {\n    hub,');
   once('  hub = createHub({', '  hub = createHub({\n    background: adapters.background,\n    speech: adapters.speech,\n    stickerDelivery: adapters.stickerDelivery,\n    narrateReply: adapters.narrateReply,');
   once('contextProviders: [(args) => mods.contextFor(args)]', 'contextProviders: [(args) => mods.contextFor(args), () => adapters.replyFactsGuide]');
@@ -156,7 +162,9 @@ async function buildBackgroundSources(provenance) {
       }
       if (roots.length && !insideRoots(src, roots) && !isControlledBiliLoginQr(src)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')`);
   hub = replace(hub, '    const offs = []\n    // 联动工具', '    const offs = []\n    if (chat.noTools) {\n      offs.push(agent.ctx.tools.restrict({ allow: [] }))\n      offs.push(agent.ctx.tools.guard(() => "后台选词及感想会话不能执行工具"))\n    } else if (level !== "full") {\n      const inherited = agent.ctx.tools.definitions(agent).map(t => t.name)\n      if (inherited.length) offs.push(agent.ctx.tools.restrict({ deny: inherited }))\n    }\n    // 联动工具');
-  hub = replace(hub, 'toolsGeneration, capabilitiesOf })', 'toolsGeneration, capabilitiesOf, background, speech, stickerDelivery, narrateReply })');
+  hub = replace(hub, "const MAX_IMAGE_BYTES = 1024 * 1024 * 1024 // 图片大小不设实际限制，只防把内存撑爆", "const MAX_IMAGE_BYTES = 1024 * 1024 * 1024 // 图片大小不设实际限制，只防把内存撑爆\nconst MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024");
+  hub = replace(hub, "  const quoteCache = new Map() // chatId|replyId → { ok, who, uid, text, images, stickers, records, isBot }  引用消息解析缓存", "  const quoteCache = new Map() // chatId|replyId → { ok, who, uid, text, images, stickers, records, isBot }  引用消息解析缓存\n  const turnQuoteMedia = new Map() // chatId → 当前回合明确引用的媒体段");
+  hub = replace(hub, 'toolsGeneration, capabilitiesOf })', 'toolsGeneration, capabilitiesOf, background, speech, stickerDelivery, narrateReply, fetchImpl })');
   hub = replace(hub, 'let fired = false\n                const isCurrent = () => !disposed && running.has(chat.chatId)',
     'let fired = false, finished = false\n                const isCurrent = () => !finished && !disposed && running.has(chat.chatId)');
   hub = replace(hub, 'const timer = setTimeout(() => {\n                  slowTimers.delete(timer)', 'const timer = setTimeout(async () => {\n                  slowTimers.delete(timer)');
@@ -194,11 +202,109 @@ async function buildBackgroundSources(provenance) {
       if (result?.state === 'confirmed') items = [...items, { kind: 'sticker', value: sticker }]
     }
     // 一条都没发出去`);
-  hub = replace(hub, 'mode, { stickerPick })', 'mode, { stickerPick, humanText: text })');
-  hub = replace(hub, '    if (extra.stickerPick) p.stickerPick', '    if (extra.humanText !== undefined) (p.humanTexts ??= []).push(extra.humanText)\n    if (extra.stickerPick) p.stickerPick');
+  hub = replace(hub, 'mode, { stickerPick })', 'mode, { stickerPick, humanText: text, quotedSeg })');
+  hub = replace(hub, '    if (extra.stickerPick) p.stickerPick', '    if (extra.humanText !== undefined) (p.humanTexts ??= []).push(extra.humanText)\n    if (extra.quotedSeg) p.quotedSeg = extra.quotedSeg\n    if (extra.stickerPick) p.stickerPick');
+  hub = replace(hub, '      p.directRequester = gp.directRequester', '      p.directRequester = gp.directRequester\n      p.quotedSeg = gp.quotedSeg || null');
+  hub = replace(hub, "    return { text: text + mediaNote, query, speakers, autoReply: pickAutoReply(fresh), directRequester: pickDirectRequester(fresh), images: [...quotedImages, ...extraImages] }",
+    `    const directQuoted = fresh.findLast((x) => x.direct && x.quote?.ok && (x.quote.images.length || x.quote.stickers.length))
+    const anyQuoted = directQuoted || fresh.findLast((x) => x.quote?.ok && (x.quote.images.length || x.quote.stickers.length))
+    const quotedSeg = anyQuoted ? (anyQuoted.quote.images.at(-1) || anyQuoted.quote.stickers.at(-1) || null) : null
+    return { text: text + mediaNote, query, speakers, autoReply: pickAutoReply(fresh), directRequester: pickDirectRequester(fresh), images: [...quotedImages, ...extraImages], quotedSeg }`);
+  hub = replace(hub, 'steer: true })', 'steer: true, quotedSeg: p.quotedSeg || null })');
+  hub = replace(hub, 'directRequester: p.directRequester })', 'directRequester: p.directRequester, quotedSeg: p.quotedSeg || null })');
+  hub = replace(hub, "    } catch (error) {\n      release(chatId)", "    } catch (error) {\n      turnQuoteMedia.delete(chatId)\n      release(chatId)");
+  hub = replace(hub, "    if (!opts.steer) {\n      if (queuedNextTurn) st.pendingDirectRequester = opts.directRequester || null\n      else st.directRequester = opts.directRequester || null\n    }",
+    `    if (!opts.steer) {
+      if (queuedNextTurn) st.pendingDirectRequester = opts.directRequester || null
+      else st.directRequester = opts.directRequester || null
+    }
+    if (opts.steer) {
+      if (opts.quotedSeg) { st.quotedSeg = opts.quotedSeg; turnQuoteMedia.set(chat.chatId, opts.quotedSeg) }
+    } else if (queuedNextTurn) {
+      st.pendingQuotedSeg = opts.quotedSeg || null
+    } else {
+      st.quotedSeg = opts.quotedSeg || null
+      if (st.quotedSeg) turnQuoteMedia.set(chat.chatId, st.quotedSeg)
+      else turnQuoteMedia.delete(chat.chatId)
+    }`);
+  hub = replace(hub, "      st.directRequester = st.pendingDirectRequester || null\n      st.pendingDirectRequester = null",
+    `      st.directRequester = st.pendingDirectRequester || null
+      st.pendingDirectRequester = null
+      st.quotedSeg = st.pendingQuotedSeg || null
+      st.pendingQuotedSeg = null
+      if (st.quotedSeg) turnQuoteMedia.set(chatId, st.quotedSeg)
+      else turnQuoteMedia.delete(chatId)`);
+  hub = replace(hub, "    quoteCache.clear()", "    quoteCache.clear()\n    turnQuoteMedia.clear()");
+  hub = replace(hub, `  async function referenceImage(chat, source = 'last') {
+    if (disposed) throw disposedError()
+    let seg
+    if (source === 'quote') {
+      const now = Date.now()
+      const q = [...quoteCache.values()].findLast((item) => item.chatId === chat.chatId && item.ok && item.at <= now && now - item.at < 30 * 60_000)
+      seg = q?.images.at(-1) || q?.stickers.at(-1)
+    } else {
+      seg = recentMedia.get(chat.chatId).at(-1)?.seg
+    }
+    if (!seg) throw new Error(source === 'quote' ? '当前聊天没有可用的引用图片，请引用带图的消息再试' : '当前聊天最近半小时没有收到图片，请先发一张图')
+    return segmentBytes(seg, onebot, { maxBytes: MAX_IMAGE_BYTES, allowLocal: false })
+  }`, `  async function readReferenceBytes(seg, o = {}) {
+    const refFetch = o?.fetchImpl ?? fetchImpl
+    const netOpts = { maxBytes: MAX_REFERENCE_IMAGE_BYTES, allowLocal: false, ...(refFetch ? { fetchImpl: refFetch } : {}) }
+    const d = (seg && seg.data) || {}
+    const direct = [d.url, d.file, d.path].filter((x) => typeof x === 'string' && x.trim() && (/^https?:\\/\\//i.test(x.trim()) || x.trim().startsWith('base64://')))
+    let lastErr = null
+    for (const src of direct) {
+      try {
+        return await fetchImage(src, netOpts)
+      } catch (error) {
+        if (error?.message === '太大了') throw new Error('参考图超过 10 MiB 上限，请换一张小一点的图片')
+        lastErr = error
+      }
+    }
+    try {
+      return await segmentBytes(seg, onebot, netOpts)
+    } catch (error) {
+      if (error?.message === '太大了') throw new Error('参考图超过 10 MiB 上限，请换一张小一点的图片')
+      throw lastErr || error
+    }
+  }
+
+  async function referenceImage(chat, source = 'last', opts = {}) {
+    if (disposed) throw disposedError()
+    let seg
+    if (source === 'quote') {
+      seg = running.has(chat.chatId) ? turnQuoteMedia.get(chat.chatId) : pending.get(chat.chatId)?.quotedSeg
+    } else {
+      const list = recentMedia.get(chat.chatId)
+      const last = list.at(-1)
+      const sameMsgDirect = last?.fromReply && last.messageId
+        ? list.findLast((item) => item.messageId === last.messageId && !item.fromReply)
+        : null
+      seg = (sameMsgDirect || last)?.seg
+    }
+    if (!seg) throw new Error(source === 'quote' ? '当前聊天没有可用的引用图片，请发送或明确引用一张带图的消息再试' : '当前聊天最近半小时没有收到图片，请先发一张图')
+    return readReferenceBytes(seg, opts)
+  }`);
   assert.equal(hub.split('queryText: query,').length,3);
   hub = hub.replaceAll('queryText: query,', "queryText: query, humanText: p.humanTexts?.join('\\n'),");
-  hub = replace(hub, '({ seg, userId: msg.userId, sticker: msg.stickers.includes(seg) })', '({ seg, userId: msg.userId, sticker: msg.stickers.includes(seg), messageId: String(msg.messageId) })');
+  hub = replace(hub, `    // 最近发来的图片 / 表情记几张（「把刚才那张存下来」时用）
+    if (msg.stickers.length || msg.images.length) {
+      // 保留同一条消息里图片 / 表情的实际顺序，last 才真的是最后一张。
+      recentMedia.remember(msg.chatId, segmentsOf(event).filter((seg) => msg.images.includes(seg) || msg.stickers.includes(seg)).map((seg) => ({ seg, userId: msg.userId, sticker: msg.stickers.includes(seg) })))
+    }`, `    // 最近发来的图片 / 表情记几张（「把刚才那张存下来」时用）
+    const ownMedia = (msg.stickers.length || msg.images.length)
+      ? segmentsOf(event).filter((seg) => msg.images.includes(seg) || msg.stickers.includes(seg)).map((seg) => ({ seg, userId: msg.userId, sticker: msg.stickers.includes(seg), messageId: String(msg.messageId) }))
+      : []
+    let ownMediaRemembered = false
+    const rememberOwnMedia = () => {
+      if (!ownMediaRemembered && ownMedia.length) {
+        ownMediaRemembered = true
+        recentMedia.remember(msg.chatId, ownMedia)
+      }
+    }
+    // 私聊带引用消息时，先等引用图写入再写入本条消息的新图，避免引用图覆盖最新图（也不被 LIMIT 挤掉）
+    if (!(msg.kind === 'private' && msg.replyId)) rememberOwnMedia()
+    try {`);
   hub = replace(hub, 'const sentIds = new Set()', 'const sentIds = new Map()');
   hub = replace(hub, 'sentIds.add(String(r.message_id))', 'sentIds.set(String(r.message_id), chatId)');
   hub = replace(hub, 'sentIds.delete(sentIds.values().next().value)', 'sentIds.delete(sentIds.keys().next().value)');
@@ -223,7 +329,12 @@ async function buildBackgroundSources(provenance) {
       if (!quoteInConversation(m, target, botQQ)) throw new Error('引用消息会话归属无法确认')
       const sender = m?.sender || {}`);
   hub = replace(hub, 'const hit = await quoteFromHistory(id, ctx)', 'const hit = await quoteFromHistory(id, target, out.uid, botQQ)');
-  hub = replace(hub, "    const quoted = msg.kind === 'private' && msg.replyId ? await quotedInfo(msg.replyId, msg) : null", "    const quoted = msg.kind === 'private' && msg.replyId ? await quotedInfo(msg.replyId, msg) : null\n    if (quoted?.ok) recentMedia.remember(msg.chatId, [...quoted.images, ...quoted.stickers].map(seg => ({ seg, userId: String(quoted.uid), sticker: quoted.stickers.includes(seg), messageId: String(msg.messageId), referenceId: String(msg.replyId), fromReply: true })))");
+  hub = replace(hub, "    const quoted = msg.kind === 'private' && msg.replyId ? await quotedInfo(msg.replyId, msg) : null", `    const quoted = msg.kind === 'private' && msg.replyId ? await quotedInfo(msg.replyId, msg) : null
+    const quotedSeg = quoted?.ok ? (quoted.images.at(-1) || quoted.stickers.at(-1) || null) : null
+    if (quoted?.ok) recentMedia.remember(msg.chatId, [...quoted.images, ...quoted.stickers].map(seg => ({ seg, userId: String(quoted.uid), sticker: quoted.stickers.includes(seg), messageId: String(msg.messageId), referenceId: String(msg.replyId), fromReply: true })))
+    rememberOwnMedia()`);
+  hub = replace(hub, "    enqueue({ chatId: msg.chatId, kind: msg.kind, userId: msg.userId, groupId: msg.groupId, nickname: msg.nickname }, content, msg.userId, wantsVoice(msg.text), mode, { stickerPick, humanText: text, quotedSeg })\n  }",
+    "    enqueue({ chatId: msg.chatId, kind: msg.kind, userId: msg.userId, groupId: msg.groupId, nickname: msg.nickname }, content, msg.userId, wantsVoice(msg.text), mode, { stickerPick, humanText: text, quotedSeg })\n    } finally { rememberOwnMedia() }\n  }");
   hub = replace(hub, 'const voice = await tts.speak(split.spoken)', 'const voice = await tts.speak(split.spoken, speech?.request(chatId, text))');
   hub = replace(hub, "const r = await sendSegments(chatId, [{ type: 'record', data: { file: 'base64://' + b64 } }], `[语音·${engine}] ${text.slice(0, 40)}`, { throwOnError: true, timeoutMs: FILE_TIMEOUT_MS })", "const send = () => sendSegments(chatId, [{ type: 'record', data: { file: 'base64://' + b64 } }], `[语音·${engine}] ${text.slice(0, 40)}`, { throwOnError: true, timeoutMs: FILE_TIMEOUT_MS, retries: 0 })\n      const r = speech?.enabled ? await speech.send(chatId, text, send) : await send()");
   hub = replace(hub, "if (extras && getConfig().voice.emojiSeparate !== false)", "if (!r?.replayed && extras && getConfig().voice.emojiSeparate !== false)");

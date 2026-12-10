@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {hash} from './routing.mjs';
 import {localClock} from './companion-policy.mjs';
 import {stripCallInviteMarkers} from './proactive-call.mjs';
+import {readOwnerName} from './addressing.mjs';
 import originalSpeakUp from './aurabot-speakup.generated.mjs';
 
 /** Original topic/timing strategy with shared state and two dispatch adapters. */
@@ -13,7 +14,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     const cfg=getConfig(),s=policy.status().settings;
     const minIntervalMinutes=Math.max(0,s.cooldownMinutes);
     const maxIntervalMinutes=minIntervalMinutes===0?0:Math.max(minIntervalMinutes,Math.min(minIntervalMinutes*2,minIntervalMinutes+60));
-    return {...cfg,enabled:true,speakUp:{...cfg.speakUp,enabled:s.contactEnabled,
+    return {...cfg,ownerName:readOwnerName(getConfig)||'对方',enabled:true,speakUp:{...cfg.speakUp,enabled:s.contactEnabled,
       idleMinutes:s.idleMinutes,minIntervalMinutes,maxIntervalMinutes,awakeFrom:s.awakeFrom,awakeTo:s.awakeTo,maxPerDay:s.maxProactivePerDay,nudge:false,allow:[]}};
   }
   async function dispatchContact(job){
@@ -22,19 +23,32 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     const native=getNative();
     if(native.hub.backgroundBusy(ownerChat()))return false;
     const inputId='whalenest-contact-input-'+hash(job.id);
-    await native.hub.pushToSession({chatId:ownerChat(),kind:'private',userId:getConfig().ownerQQ,nickname:getConfig().ownerName||'主人'},
+    const ownerName=readOwnerName(getConfig);
+    await native.hub.pushToSession({chatId:ownerChat(),kind:'private',userId:getConfig().ownerQQ,nickname:ownerName||'对方'},
       [{type:'text',text:job.prompt}],'',{backgroundJob:{id:job.id,inputId}});
     return true;
+  }
+  function prologueEchoContextText(ownerName){
+    const clean=typeof ownerName==='string'?ownerName.trim():'';
+    return clean
+      ?`【初遇搬家轻回响，仅作自然背景，不要刻意播报】这是你搬进新地方后的第一次主动找对方，可以自然带一点刚安家落户的熟悉感，顺口带上定好的称呼「${clean}」或初遇聊过的小事，保持轻松随意。`
+      :'【初遇搬家轻回响，仅作自然背景，不要刻意播报】这是你搬进新地方后的第一次主动找对方，可以自然带一点刚安家落户的熟悉感，自然称呼对方「你」，顺口提一句初遇聊过的小事，保持轻松随意。';
   }
   async function queue(content){
     const raw=content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
     const prepared=prepareContactPrompt?prepareContactPrompt(raw):{prompt:contactPrompt(raw),cueEventId:null};
-    const job=policy.queueContact(prepared.prompt,{cueEventId:prepared.cueEventId});
+    const withEcho=Boolean(policy.shouldInjectPrologueEcho?.());
+    const prompt=withEcho?`${prepared.prompt}\n${prologueEchoContextText(readOwnerName(getConfig))}`:prepared.prompt;
+    const job=policy.queueContact(prompt,{cueEventId:prepared.cueEventId,prologueEcho:withEcho});
     return policy.dispatchJob(job.id,dispatchContact);
   }
   async function queueSilentIcebreak(){
-    const owner=getConfig().ownerName||'主人';
-    const prompt=`【系统提醒，不是${owner}说的话】这是你与${owner}首次相识后的一次温和破冰（对方绑定后一直还没发过消息）。沿用你当前的人格和称呼，发 1–2 句轻松、自然、没有压迫感的问候（比如顺口关心对方是不是在忙、有空随时来找你唠嗑），给对方留足轻松回话的台阶。严禁催促、严禁列功能清单或推销、严禁发起通话邀约或输出链接。`;
+    const ownerName=readOwnerName(getConfig);
+    const who=ownerName?`「${ownerName}」`:'对方';
+    const addressRule=ownerName
+      ?`沿用你当前的人格和已约定称呼「${ownerName}」`
+      :'沿用你当前的人格，自然称呼对方为「你」，不要使用平台昵称或未约定的生硬敬称';
+    const prompt=`【系统提醒，不是${who}说的话】这是你与${who}首次相识后的一次温和破冰（对方绑定后一直还没发过消息）。${addressRule}，发 1–2 句轻松、自然、没有压迫感的问候（比如顺口关心对方是不是在忙、有空随时来找你唠嗑），给对方留足轻松回话的台阶。严禁催促、严禁列功能清单或推销、严禁发起通话邀约或输出链接。`;
     const job=policy.queueSilentIcebreak(prompt);
     return policy.dispatchJob(job.id,dispatchContact);
   }

@@ -41,7 +41,8 @@ import {createBiliAdapter,isBiliTool} from './bili-adapter.mjs';
 import {createBiliDiscovery} from './bili-discovery.mjs';
 import {readBiliReferenceImage} from './bili-media.mjs';
 import {createDiaryAdapter} from './diary-adapter.mjs';
-import { createPersonaManagement } from './persona-management.mjs';
+import { createPersonaManagement, defaultWhaleGirlPersona } from './persona-management.mjs';
+import { createAddressingTool, readOwnerName, addressingContextPrompt } from './addressing.mjs';
 import {planWorkspaceInstructions,applyWorkspaceInstructions} from './workspace-instructions.mjs';
 import { createMemoryAdapter, memoryCallContext, humanMessageText } from './memory-adapter.mjs';
 import {captureSystemPrompt} from '../vendor/aurabot/src/security/leak-guard.js';
@@ -72,11 +73,21 @@ export function qqManagementPrompt(personaName) {
   ].join('\n');
 }
 
-export function onboardingCallHintText(channel = 'clawchat') {
-  if (channel === 'qq') {
-    return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句想打实时语音电话、听歌或画画时可以回 ClawChat 找你（仅用口语指路回 ClawChat，严禁输出任何 8897、8898 或私有网页链接，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+export function onboardingPrologueHintText(stage, channel = 'clawchat') {
+  if (stage === 'naming') {
+    return '【初遇序章 · 自然认人，仅本轮轻参考，不是对方发言】你们刚认识不久且尚未约定专属称呼。如果本轮气氛轻松、话题自然，可以顺着对方的话自然报出自己叫“鲸鱼娘”，并随口问一句平时怎么称呼对方；若对方直接说出想被怎么叫，调用 companion_addressing(action=\'set\', name=...) 持久记住。如果对方一上来就在聊正事、提问或吐苦水，立刻顺着接住眼前话题，绝不打断查户口。';
   }
-  return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句你平时还能陪主人打实时语音电话、一起唱歌或画画（保持当前人格口语，最多一句，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+  if (stage === 'settling') {
+    if (channel === 'qq') {
+      return '【初遇序章 · 无痕安家 / 前72小时轻提示，仅本轮有效，不是对方发言】如果本轮话题自然顺口，可以顺带聊一句刚搬进来摸摸你的生活节奏（喜欢安静待着还是没事唠两句），并随口带一句想打实时语音电话、听我唱歌或一起画画时可以回 ClawChat 找你（保持当前人格松弛口语，最多一句，仅用口语指路回 ClawChat，严禁输出任何 8897、8898 或私有网页链接，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+    }
+    return '【初遇序章 · 无痕安家 / 前72小时轻提示，仅本轮有效，不是对方发言】如果本轮话题自然顺口，可以顺带聊一句刚搬进来摸摸你的生活节奏（喜欢安静待着还是没事唠两句），并随口带一句累了随时可以打实时语音电话唠嗑、听我唱歌哼两句或一起画画（保持当前人格松弛口语，最多一句，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
+  }
+  return '';
+}
+
+export function onboardingCallHintText(channel = 'clawchat') {
+  return onboardingPrologueHintText('settling', channel);
 }
 
 export function isQQRouteLinked(options, route) {
@@ -180,9 +191,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         ports.notificationQueued?.();
       },
     });
-    const lock = JSON.parse(readFileSync(new URL('../upstream.lock.json', import.meta.url)));
-    const persona = readFileSync(new URL('../' + lock.personaReference.localFile, import.meta.url), 'utf8');
-    assert.equal(createHash('sha256').update(persona).digest('hex'), lock.personaReference.sha256, 'Persona source changed');
+    const persona = defaultWhaleGirlPersona().body;
     const policyRoute = options.clawchat?.route ?? { ...options.owners[0], kind: 'private', conversation: options.owners[0].sender };
     const qqReady = route => isQQRouteLinked(options, route) && native?.getConfig?.()?.enabled === true && !native?.getConfig?.()?.dryRun && native?.onebot?.state === 'connected';
     const policy = createCompanionPolicy(options, policyRoute,{now:ports.now,
@@ -211,7 +220,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     });
     // Optional original memory maintenance uses the instance's shared budget.
     // Other original background/account modules remain disabled.
-    const seed = normalize({ enabled: false, dryRun: true, safeMode: true, ownerQQ: '1', ownerLevel: 'full',
+    const seed = normalize({ enabled: false, dryRun: true, safeMode: true, ownerQQ: '1', ownerName: '', ownerLevel: 'full',
       workspaceDir: resolve(options.cwd ?? directory),
       persona: {current: readState(join(directory,'persona-state.json'),{currentId:'dafeiyu-original'}).currentId},
       approvalViaQQ: false, security: { dangerConfirm: false }, model: options.model,
@@ -269,6 +278,12 @@ export async function createCompanion(ctx, options, ports = {}) {
     const personas = createPersonaManagement(options, persona, {
       get: () => getConfig().persona.current,
       set: id => native.setConfig({...getConfig(),persona:{...getConfig().persona,current:id}}),
+    });
+    const addressing = createAddressingTool(options, {
+      getConfig,
+      setConfig: value => native.setConfig(value),
+      getPersona: personas.current,
+      onNameSet: () => policy.markOwnerNamed?.(),
     });
     const narrateReply=createReplyNarrator(ctx,{policy,getConfig,getPersona:personas.current});
     const narrateFirstGreeting=createReplyNarrator(ctx,{policy,getConfig,getPersona:personas.current,firstBinding:true});
@@ -367,7 +382,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       api.tool(({chat,level})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?pluginUpdates.tool({channel:'qq',account:api.config().botQQ,kind:'private',conversation:chat.userId,sender:chat.userId}):[]);
       api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
-        ?[personas.tool(),memoryAdapter.tool(),companionSettingsTool(policy),voice.tool(),...(expressions?expressions.toolsForQQ():[]),stickers.tool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)),...(options.image?.enabled?[image.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId))]:[]),...(options.qq?.nativeModules?[qqNative.socialTool()]:[])]:[]);
+        ?[personas.tool(),addressing.tool(),memoryAdapter.tool(),companionSettingsTool(policy),voice.tool(),...(expressions?expressions.toolsForQQ():[]),stickers.tool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)),...(options.image?.enabled?[image.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId))]:[]),...(options.qq?.nativeModules?[qqNative.socialTool()]:[])]:[]);
       if(options.singing?.enabled)api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?singing.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)):[]);
       return {persona:personas};
@@ -403,7 +418,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           if (globals.length) scope.tools.restrict({ deny: globals });
         }
         scope.systemPrompt.context({name:'whalenest-reply-facts',order:909,text:()=>replyFactsGuide});
-        if (owner) { scope.tools.register(personas.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy)); scope.tools.register(pluginUpdates.tool(input.route)); }
+        if (owner) { scope.tools.register(personas.tool()); scope.tools.register(addressing.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy)); scope.tools.register(pluginUpdates.tool(input.route)); }
         if (owner && input.route.channel === 'clawchat' && qqConnection) {
           scope.tools.register(qqConnection.tool(input.route,sessionId));
           scope.systemPrompt.context({name:'whalenest-qq-management',order:914,text:()=>qqManagementPrompt(personas.current().name)});
@@ -469,21 +484,38 @@ export async function createCompanion(ctx, options, ports = {}) {
       save();
     }
     const nativePersonaMounted=new WeakSet();
-    const callHintArmed=new Map();
+    const prologueArmed=new Map();
+    const offAddressing=ctx.systemPrompt.context({name:'whalenest-addressing',order:902,interpolate:false,
+      text:({agent})=>{
+        if(!agent)return '';
+        const sessionId=String(agent.session.id);
+        if(mounted.has(agent)){
+          const info=turns.get(sessionId);
+          if(!info)return '';
+          return addressingContextPrompt({ownerName:readOwnerName(getConfig),kind:info.chat.kind,owner:info.owner});
+        }
+        const currentChatId=native.hub.chatOfSession(sessionId);
+        if(!currentChatId)return '';
+        const [chatKind,chatTarget]=String(currentChatId).split(':');
+        const isOwnerPrivate=chatKind==='private'&&chatTarget===String(getConfig().ownerQQ);
+        return addressingContextPrompt({ownerName:readOwnerName(getConfig),kind:chatKind||'private',owner:isOwnerPrivate});
+      }});
+    const offLanguage=ctx.systemPrompt.context({name:'whalenest-language',order:903,interpolate:false,
+      text:({agent})=>agent?'【语言规范】日常对话跟随对方实际输入的语言自然回复（对方用中文就回中文；对方用英文或其他外语发言，或明确要求用外语交流时，自然切换对应语言回复，同时保持你的人格语气）。':''});
     const offStickerGuide=ctx.systemPrompt.context({name:'whalenest-sticker-scene',order:915,interpolate:false,
       text:({agent})=>agent?stickerSelection.guide(String(agent.session.id)):''});
     const offOnboardingHint=ctx.systemPrompt.context({name:'whalenest-onboarding-hint',order:916,interpolate:false,
       text:({agent})=>{
         if(!agent)return '';
-        const armed=callHintArmed.get(String(agent.session.id));
-        return armed?onboardingCallHintText(armed.channel):'';
+        const armed=prologueArmed.get(String(agent.session.id));
+        return armed?.stage?onboardingPrologueHintText(armed.stage,armed.channel):'';
       }});
     const offOnboardingEvents=ctx.on('session/event',(session,event)=>{
       if(event?.type!=='turn/end')return;
-      const id=String(session.id),armed=callHintArmed.get(id);
+      const id=String(session.id),armed=prologueArmed.get(id);
       if(!armed||(event.data?.turn!==undefined&&event.data.turn!==armed.turn))return;
-      callHintArmed.delete(id);
-      if(event.data?.reason?.kind==='completed')policy.markCallHintDone();
+      prologueArmed.delete(id);
+      policy.completePrologueTurn({stage:armed.stage,completed:event.data?.reason?.kind==='completed'});
     });
     const offPermissions = ctx.on('agent/pre-step', async ({ agent, messages, turn, step }, next) => {
       const id=String(agent.session.id);
@@ -511,8 +543,12 @@ export async function createCompanion(ctx, options, ports = {}) {
             }
           }
         }
-        if(hintChannel&&policy.shouldInjectCallHint())callHintArmed.set(id,{turn,channel:hintChannel});
-        else callHintArmed.delete(id);
+        if(hintChannel){
+          const stage=policy.prologueHintStage({ownerName:readOwnerName(getConfig)});
+          prologueArmed.set(id,{turn,channel:hintChannel,stage});
+        }else{
+          prologueArmed.delete(id);
+        }
       }
       else if (texts.length!==userMessages.length||texts.some(blocksAutomaticSticker)) stickerSelection.stop(id);
       if (mounted.has(agent)) ctx.permissionPresets.set(agent.session, turns.get(String(agent.id))?.owner ? 'danger-full-access' : 'workspace-write');
@@ -758,7 +794,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         const userText = humanMessageText(text);
         const proactiveVoice = isProactiveVoiceInput(inputId);
         if(turn.owner&&!proactiveVoice){
-          policy.input(userText,{id:inputId,route:state.externalRoutes[id]});
+          policy.input(userText,{id:inputId,route:state.externalRoutes[id],realtimeVoice:isVoiceInput(inputId)||voiceSessions.has(id)});
           if(!isVoiceInput(inputId))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents});
         }
         if (!proactiveVoice && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText, nickname: turn.chat.nickname,
@@ -847,7 +883,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         await native.dispose();
         await memoryAdapter.close();
         offPermissions();
-        offBudget(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
+        offBudget(); offAddressing(); offLanguage(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
         await biliFeatures?.inbox.dispose();
         for (const handle of handles.values()) await handle.dispose();
         handles.clear(); unlinkSync(lease); active = false;

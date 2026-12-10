@@ -228,6 +228,20 @@ Core桥从原生已完成调度日志恢复投递意图及检查点，不重新�
 
 开场由官方Runtime独占生成、发送并保管回执，鲸栖不再另外发送欢迎语。鲸栖在首次准备、Core启动前和人格切换／编辑时，用当前完整人格加[问候模板](../src/assets/greeting.md)维护工作目录的`clawchat/greeting.md`；自定义文件发生冲突时保留，需另行检查。AGENTS继续只管能力总览。头像通过既有官方工具读取，已有头像直接保留，空头像按需设置随包的[鲸鱼娘头像 PNG](../src/assets/whalenest-avatar.png)。未知操作只核对原回执，不重发。真实模型措辞与全新实例自动生成、原通道送达分别取证；已有实例不清ACK或强行重发，不用运维输入成功代替新克隆自动路径。初始化修复历史记录原文保存在 Git 历史；现行开场修复见[1.3.0 版本说明](releases/1.3.0.md)
 
+### 商店镜像与干净克隆发布前体检
+
+制作 ClawNest 商店镜像或提交上架审核前，统一运行[发布体检脚本](../scripts/verify-staging.mjs)做硬门禁校验（任意单项失败返回非 `0` 退出码并输出结构化 JSON 诊断）：
+
+```sh
+# 1. Staging 镜像体检：校验 3 个必需插件全 active、版本号、新版默认人格与中文开场模板
+node scripts/verify-staging.mjs --expect-version 1.4.5
+
+# 2. 干净克隆机验真：在 Staging 体检基础上额外核对 startupStatus 全部就绪态与双 Liveware 应用挂牌
+node scripts/verify-staging.mjs --cloned --expect-version 1.4.5
+```
+
+若镜像缺少 `clawling.exposure.liveware` 激活，脚本会自动探测本机 `official-plugins/` 目录并输出精确的 `installCommand` 修复指引；`--cloned` 模式要求 `baseReady / avatarSettled / callSettled / songSettled / qqAllowed / backgroundAllowed` 全部为 `true`，且 `clawchat-connect liveware app list` 同时存在「鲸栖通话」与「鲸栖歌曲」。
+
 ## ClawChat 对话自测
 
 用户已要求可自动执行的ClawChat对话由Agent自行验证。测试输入明确标记运维自测，分别保存实际模型/工具、原会话、回答、平台message ID和当前健康；原生桥注入不能冒充客户端入站或播放。

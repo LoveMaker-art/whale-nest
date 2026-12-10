@@ -12,23 +12,35 @@ const instruction=readFileSync(new URL('./assets/greeting.md',import.meta.url),'
 const managedInstructions=new Set([sha(instruction),
   '882f454b40f5571d948108090c66a0f5c9a74376e930b29d89f91d43e6b24467',
   '4d0873ec5bacd7202d88f7f36ed8e1cdf61f733be92b42af1b3d24cacf63a7a2',
-  '93e326fd10857da55fd53428bc67c687259788fb64ec941e13d2ec0a01cd94e2']);
+  '93e326fd10857da55fd53428bc67c687259788fb64ec941e13d2ec0a01cd94e2',
+  '2363f6c510316445caba2a9850fdbd1edaf7bebbd4cea0116130e822bde0bdb0']);
 // Exact, observed platform-generated input from a clean ClawNest clone. Unknown
 // inputs and user edits retain custom ownership; no platform internals are read.
 const factoryGreeting='8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57';
 const isFactoryGreeting=value=>typeof value==='string'&&sha(value)===factoryGreeting;
+
+const legacyDefaultPersonaHashes=new Set([
+  '82f23bcba2e7c0879c5458fd1410b3d3e707764de5bd3c4a0283d5fecd94bc12',
+  '76e03b9180627f187b840c212fdf5a7d50ddd30851c7a1942819afb3d4146976',
+  'cf0c4b0bbd19674a76dffcccb12b8bfcbe615e5d2a10af64f0ae8f6b0ca0525a',
+  'd933c52486a7c028c0e4a2ad09728ff0459e0d5068f445364c88472d3f68293f',
+  'f8ecf5f43871c6675255e0f2c51bc7bbcc0268054c3cb4cf311007cc9eb0fcb0',
+  'c4d9375b4e853f57aa7e9769fad408223d5dfaca9a12a498a6e3259dec109c16',
+]);
 
 export function currentGreetingPersona(options){
   const config=readState(join(options.dataDir,'aurabot/config.json'),null);
   const id=config?.persona?.current??readState(join(options.dataDir,'persona-state.json'),null)?.currentId??'dafeiyu-original';
   assert.match(id,/^[a-zA-Z0-9_-]{1,40}$/);
   const path=join(options.dataDir,'aurabot/personas',id+'.md');
-  if(existsSync(path))return parsePersona(id,readFileSync(path,'utf8'));
-  assert.equal(id,'dafeiyu-original','Selected greeting persona is missing');
-  const lock=JSON.parse(readFileSync(new URL('../upstream.lock.json',import.meta.url)));
-  const raw=readFileSync(new URL('../'+lock.personaReference.localFile,import.meta.url),'utf8');
-  assert.equal(sha(raw),lock.personaReference.sha256);
-  return parsePersona(id,raw);
+  if(existsSync(path)){
+    const card=parsePersona(id,readFileSync(path,'utf8'));
+    if(id!=='dafeiyu-original'||!legacyDefaultPersonaHashes.has(sha(card.body.trim())))return card;
+  } else {
+    assert.equal(id,'dafeiyu-original','Selected greeting persona is missing');
+  }
+  const raw=readFileSync(new URL('./assets/whale-girl-persona.md',import.meta.url),'utf8');
+  return {id,name:'鲸鱼娘',tags:['原始'],body:raw.trim()};
 }
 
 /** The official runtime remains the only greeting sender. We manage its input
@@ -41,7 +53,11 @@ export function syncGreeting(options,persona=currentGreetingPersona(options),{ho
   const personaInput='<!-- whalenest: current persona for the official first greeting -->\n'
     +'以下是我当前的人格，首次见面时也沿用同一个身份、关系和说话方式。\n\n'
     +persona.body.trim()+'\n\n---\n\n';
-  const ownerSuffix=typeof ownerName==='string'&&ownerName.trim()?'\n主人已设置的称呼：“'+ownerName.trim()+'”。首次问候沿用这一称呼。\n':'';
+  const ownerSuffix=typeof ownerName==='string'&&ownerName.trim()
+    ?'\n主人已设置的称呼：“'+ownerName.trim()+'”。首次问候沿用这一称呼。\n'
+    :typeof ownerName==='string'
+      ?'\n当前尚未约定专属称呼，首次问候自然称呼对方“你”，不要使用未约定的生硬敬称或平台昵称。\n'
+      :'';
   let contents=personaInput+instruction+ownerSuffix;
   const managed=contents;
   const stripOwner=value=>ownerSuffix&&value.endsWith(ownerSuffix)?value.slice(0,-ownerSuffix.length):value;

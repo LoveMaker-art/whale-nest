@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPersonaManagement, originalPersonaId } from '../src/persona-management.mjs';
+import { createPersonaManagement, originalPersonaId, originalPersonaName, defaultWhaleGirlPersona, isLegacyDefaultPersonaBody } from '../src/persona-management.mjs';
+import { currentGreetingPersona } from '../src/greeting.mjs';
+import { readPersona, savePersona } from '../vendor/aurabot/src/persona/personas.js';
+import { writeState } from '../src/state.mjs';
 
 test('original persona library: CRUD, per-turn selection, persistence and validation', t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-'));
@@ -35,4 +38,85 @@ test('original persona library: CRUD, per-turn selection, persistence and valida
   restarted.perform({ action: 'delete', id: 'blue' });
   assert.throws(() => restarted.perform({ action: 'get', id: 'blue' }), /不存在/);
   assert.equal(restarted.current().body, reference);
+});
+
+test('US-001: new default whale-girl persona has zero 主人/大肥鱼, keeps 本鱼, and syncs docs asset', t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-new-'));
+  const old = process.env.AURABOT_DATA_DIR;
+  process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+  t.after(() => { if (old === undefined) delete process.env.AURABOT_DATA_DIR; else process.env.AURABOT_DATA_DIR = old; rmSync(dataDir, { recursive: true, force: true }); });
+  const asset = readFileSync(new URL('../src/assets/whale-girl-persona.md', import.meta.url), 'utf8');
+  const doc = readFileSync(new URL('../docs/whale-girl-persona.md', import.meta.url), 'utf8');
+  assert.equal(asset, doc, 'src/assets/whale-girl-persona.md and docs/whale-girl-persona.md must stay byte-identical');
+  assert.equal(asset.includes('主人'), false, 'New default persona must contain zero 主人');
+  assert.equal(asset.includes('大肥鱼'), false, 'New default persona must contain zero 大肥鱼');
+  assert.equal(asset.includes('鲸鱼娘'), true, 'New default persona must identify as 鲸鱼娘');
+  assert.equal(asset.includes('本鱼'), true, 'New default persona must preserve 本鱼');
+
+  const def = defaultWhaleGirlPersona();
+  assert.equal(def.id, originalPersonaId);
+  assert.equal(def.name, originalPersonaName);
+  assert.equal(originalPersonaName, '鲸鱼娘');
+  assert.equal(def.body, asset.trim());
+
+  const options = { instanceId: 'new-whale', dataDir, cwd: dataDir };
+  const manager = createPersonaManagement(options, def.body);
+  assert.equal(manager.current().name, '鲸鱼娘');
+  assert.equal(manager.current().body, asset.trim());
+  assert.equal(currentGreetingPersona(options).body, asset.trim());
+  assert.ok(readFileSync(join(dataDir, 'clawchat/greeting.md'), 'utf8').includes(asset.trim()));
+});
+
+test('US-001: legacy default persona migrates smoothly while custom edits and other active personas stay untouched', t => {
+  const vendorRaw = readFileSync(new URL('../vendor/persona-reference/persona.md', import.meta.url), 'utf8');
+  const def = defaultWhaleGirlPersona();
+  assert.equal(isLegacyDefaultPersonaBody(vendorRaw), true);
+  assert.equal(isLegacyDefaultPersonaBody(def.body), false);
+
+  // Case 1: Legacy unmodified vendor persona -> smooth migration + greeting refresh
+  {
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-mig-'));
+    const old = process.env.AURABOT_DATA_DIR;
+    process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+    t.after(() => { if (old === undefined) delete process.env.AURABOT_DATA_DIR; else process.env.AURABOT_DATA_DIR = old; rmSync(dataDir, { recursive: true, force: true }); });
+    const options = { instanceId: 'mig-vendor', dataDir, cwd: dataDir };
+    savePersona(originalPersonaId, { name: '大肥鱼', tags: ['原始'], body: vendorRaw });
+    writeState(join(dataDir, 'persona-state.json'), { schema: 1, instanceId: 'mig-vendor', currentId: originalPersonaId });
+    const manager = createPersonaManagement(options, def.body);
+    assert.equal(manager.current().name, '鲸鱼娘');
+    assert.equal(manager.current().body, def.body);
+    assert.equal(readPersona(originalPersonaId).name, '鲸鱼娘');
+    assert.ok(readFileSync(join(dataDir, 'clawchat/greeting.md'), 'utf8').includes(def.body));
+  }
+
+  // Case 2: User customized dafeiyu-original -> never overwritten
+  {
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-custom-'));
+    const old = process.env.AURABOT_DATA_DIR;
+    process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+    t.after(() => { if (old === undefined) delete process.env.AURABOT_DATA_DIR; else process.env.AURABOT_DATA_DIR = old; rmSync(dataDir, { recursive: true, force: true }); });
+    const options = { instanceId: 'mig-custom', dataDir, cwd: dataDir };
+    const customBody = '这是我自己魔改过的大肥鱼人格，绝不能覆盖。';
+    savePersona(originalPersonaId, { name: '我的大肥鱼', tags: ['自定义'], body: customBody });
+    writeState(join(dataDir, 'persona-state.json'), { schema: 1, instanceId: 'mig-custom', currentId: originalPersonaId });
+    const manager = createPersonaManagement(options, def.body);
+    assert.equal(manager.current().name, '我的大肥鱼');
+    assert.equal(manager.current().body, customBody);
+  }
+
+  // Case 3: User switched to another persona -> neither current nor untouched original is clobbered
+  {
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-other-'));
+    const old = process.env.AURABOT_DATA_DIR;
+    process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+    t.after(() => { if (old === undefined) delete process.env.AURABOT_DATA_DIR; else process.env.AURABOT_DATA_DIR = old; rmSync(dataDir, { recursive: true, force: true }); });
+    const options = { instanceId: 'mig-other', dataDir, cwd: dataDir };
+    savePersona(originalPersonaId, { name: '大肥鱼', tags: ['原始'], body: vendorRaw });
+    savePersona('catgirl', { name: '小橘猫', tags: ['自建'], body: '我是用户自建的小橘猫人格。' });
+    writeState(join(dataDir, 'persona-state.json'), { schema: 1, instanceId: 'mig-other', currentId: 'catgirl' });
+    const manager = createPersonaManagement(options, def.body);
+    assert.equal(manager.current().id, 'catgirl');
+    assert.equal(manager.current().body, '我是用户自建的小橘猫人格。');
+    assert.equal(readPersona(originalPersonaId).body, vendorRaw.trim());
+  }
 });

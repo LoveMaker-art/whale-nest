@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {callStateFile} from '../src/call-state.mjs';
 import {writeState} from '../src/state.mjs';
 import {createCompanionPolicy,budgetedStream,localClock} from '../src/companion-policy.mjs';
-import {onboardingCallHintText} from '../src/companion.mjs';
+import {onboardingCallHintText,onboardingPrologueHintText} from '../src/companion.mjs';
 import {withCompanionDefaults} from '../src/companion-defaults.mjs';
 import {createMemoryAdapter} from '../src/memory-adapter.mjs';
 import {createMemoryPressure} from '../src/memory-pressure.mjs';
@@ -322,7 +322,7 @@ test('US-002: fresh clone silent icebreak obeys quiet hours, morning jitter, 1x 
   const route={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
   const options={instanceId:'icebreak-1',dataDir,owners:[route],clawchat:{firstBinding:true,route}};
   const policy=createCompanionPolicy(options,route,{now:()=>at});
-  assert.deepEqual(policy.status().onboarding,{eligible:true,boundAt:at,ownerTurns:0,firstVoiceDone:false,silentIcebreak:'pending',callHintDone:false,graduatedAt:null});
+  assert.deepEqual(policy.status().onboarding,{eligible:true,boundAt:at,ownerTurns:0,firstVoiceDone:false,silentIcebreak:'pending',callHintDone:false,graduatedAt:null,prologueStage:'opening'});
   assert.equal(policy.silentIcebreakReason(),'silent-icebreak-too-early');
   assert.equal(policy.contactReason(),'onboarding-silent-wait');
 
@@ -645,4 +645,160 @@ test('P0-3: uncertain jobs preserve audit state and anti-resend hold, but stop b
  const nextDayBrowse=await policy.tick({dispatch:job=>{policy.accept(job.id,'s3','b-2');return true;}});
  assert.equal(nextDayBrowse.state,'running');
  assert.equal(policy.getJob(nextDayBrowse.jobId).date,'2026-12-09');
+});
+
+test('Stage 2 US-003: 4-act prologueStage transitions cleanly, merges 72h turn-3 hint with zero stacking, ignores self-test/realtimeVoice, and stays immune for legacy instances',async t=>{
+ // 1. Full path: opening -> naming (Turn 1) -> early markOwnerNamed() -> settling -> Turn 2 silent -> Turn 3 settling -> echo_pending -> confirmed contact -> done
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-prologue-early-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T04:00:00Z');
+  const cc={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'prologue-1',dataDir,owners:[cc],clawchat:{firstBinding:true,route:cc}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>at});
+  assert.equal(policy.status().onboarding.prologueStage,'opening');
+  assert.equal(policy.prologueHintStage({ownerName:''}),null);
+
+  // Self-test and realtime voice do NOT advance ownerTurns or prologueStage (realtime voice still updates lastOwnerAt)
+  policy.input('运维自测：预检',{id:'st-0',route:cc});
+  assert.equal(policy.status().onboarding.ownerTurns,0);
+  assert.equal(policy.status().onboarding.prologueStage,'opening');
+  at+=60_000;
+  policy.input('实时通话第一句',{id:'voice-0',route:cc,realtimeVoice:true});
+  assert.equal(policy.status().lastOwnerAt,at);
+  assert.equal(policy.status().onboarding.ownerTurns,0);
+  assert.equal(policy.status().onboarding.prologueStage,'opening');
+
+  // Turn 1: opening -> naming; naming hint active while ownerName is empty
+  policy.input('你好呀',{id:'t1',route:cc});
+  assert.equal(policy.status().onboarding.ownerTurns,1);
+  assert.equal(policy.status().onboarding.prologueStage,'naming');
+  assert.equal(policy.prologueHintStage({ownerName:''}),'naming');
+  assert.equal(policy.shouldInjectCallHint(),false);
+
+  // User sets ownerName during Turn 1 -> immediately transitions naming -> settling
+  assert.equal(policy.markOwnerNamed(),true);
+  assert.equal(policy.status().onboarding.prologueStage,'settling');
+  policy.completePrologueTurn({stage:'naming',completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'settling');
+
+  // Turn 2: already named -> NO naming hint and NOT yet Turn 3 settling hint
+  policy.input('今天挺忙的',{id:'t2',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:'阿白'}),null);
+  assert.equal(policy.shouldInjectCallHint(),false);
+  policy.completePrologueTurn({stage:null,completed:true});
+
+  // Turn 3: settling hint active (single hint, replaces old turn-3 hint with zero stacking)
+  policy.input('平时能干嘛',{id:'t3',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:'阿白'}),'settling');
+  assert.equal(policy.shouldInjectCallHint(),true);
+  // Interrupted turn does NOT consume settling
+  policy.completePrologueTurn({stage:'settling',completed:false});
+  assert.equal(policy.status().onboarding.callHintDone,false);
+  assert.equal(policy.status().onboarding.prologueStage,'settling');
+  // Completed Turn 3 marks callHintDone=true and moves to echo_pending
+  policy.completePrologueTurn({stage:'settling',completed:true});
+  assert.equal(policy.status().onboarding.callHintDone,true);
+  assert.equal(policy.status().onboarding.prologueStage,'echo_pending');
+  assert.equal(policy.shouldInjectPrologueEcho(),true);
+
+  // Turn 4: zero foreground hint
+  policy.input('晚安',{id:'t4',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:'阿白'}),null);
+
+  // Suppressed/silent regular contact does NOT consume echo_pending; confirmed regular contact DOES transition echo_pending -> done
+  at+=3*60*60*1000;
+  const silentJob=policy.queueContact('第一次尝试',{prologueEcho:true});
+  policy.accept(silentJob.id,'s1','in-silent');
+  policy.finish(['in-silent'],{text:'[沉默]',completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'echo_pending');
+  assert.equal(policy.shouldInjectPrologueEcho(),true);
+
+  const realJob=policy.queueContact('搬家首日主动找你',{prologueEcho:true});
+  policy.accept(realJob.id,'s1','in-echo');
+  policy.finish(['in-echo'],{text:'阿白在忙吗？刚安顿好来打个招呼',completed:true});
+  assert.equal(policy.delivery(realJob.id,{begin:true}),null);
+  assert.equal(policy.status().onboarding.prologueStage,'echo_pending','Unconfirmed delivery must not consume echo_pending');
+  assert.equal(policy.delivery(realJob.id,{confirmed:true}),null);
+  assert.equal(policy.status().onboarding.prologueStage,'done');
+  assert.equal(policy.shouldInjectPrologueEcho(),false);
+ }
+
+ // 2. Unnamed through Turn 2 auto-advances naming -> settling on Turn 2 completion; un-triggered settling auto-advances on Turn 4 completion
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-prologue-auto-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T04:00:00Z');
+  const cc={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'prologue-2',dataDir,owners:[cc],clawchat:{firstBinding:true,route:cc}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>at});
+  policy.input('帮我查个资料',{id:'a1',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:''}),'naming');
+  policy.completePrologueTurn({stage:'naming',completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'naming','Turn 1 without name stays naming for Turn 2');
+
+  policy.input('再查一个',{id:'a2',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:''}),'naming');
+  policy.completePrologueTurn({stage:'naming',completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'settling','Turn 2 completion without name auto-advances to settling');
+
+  policy.input('第三句',{id:'a3',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:''}),'settling');
+  policy.completePrologueTurn({stage:null,completed:true}); // simulate not injected
+  assert.equal(policy.status().onboarding.prologueStage,'settling');
+
+  policy.input('第四句',{id:'a4',route:cc});
+  assert.equal(policy.prologueHintStage({ownerName:''}),'settling');
+  policy.completePrologueTurn({stage:null,completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'echo_pending','Turn 4 completion auto-advances settling to echo_pending');
+
+  // 72h graduation forces echo_pending -> done
+  at+=72*60*60*1000;
+  assert.equal(policy.shouldInjectPrologueEcho(),false);
+  assert.equal(policy.status().onboarding.prologueStage,'done');
+ }
+
+ // 3. Smooth derivation from legacy onboarding states without prologueStage & copy constraints
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-prologue-legacy-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  const at=Date.parse('2026-12-08T04:00:00Z');
+  const cc={channel:'clawchat',account:'dsh',sender:'owner',kind:'private',conversation:'dm'};
+  const options={instanceId:'prologue-legacy',dataDir,owners:[cc],clawchat:{firstBinding:true,route:cc}};
+  const seed=createCompanionPolicy(options,cc,{now:()=>at});
+  const file=join(dataDir,'companion-policy.json');
+  const readRaw=async()=>JSON.parse(await (await import('node:fs/promises')).readFile(file,'utf8'));
+
+  // Legacy eligible mid-onboarding with callHintDone=true -> derives echo_pending
+  const raw1=await readRaw();
+  delete raw1.onboarding.prologueStage;
+  raw1.onboarding.ownerTurns=3;raw1.onboarding.callHintDone=true;
+  await writeFile(file,JSON.stringify(raw1));
+  assert.equal(createCompanionPolicy(options,cc,{now:()=>at}).status().onboarding.prologueStage,'echo_pending');
+
+  // Legacy eligible with ownerTurns=2, callHintDone=false -> derives naming
+  const raw2=await readRaw();
+  delete raw2.onboarding.prologueStage;
+  raw2.onboarding.ownerTurns=2;raw2.onboarding.callHintDone=false;
+  await writeFile(file,JSON.stringify(raw2));
+  assert.equal(createCompanionPolicy(options,cc,{now:()=>at}).status().onboarding.prologueStage,'naming');
+
+  // Legacy ineligible instance -> always done
+  const raw3=await readRaw();
+  delete raw3.onboarding.prologueStage;
+  raw3.onboarding.eligible=false;
+  await writeFile(file,JSON.stringify(raw3));
+  assert.equal(createCompanionPolicy(options,cc,{now:()=>at}).status().onboarding.prologueStage,'done');
+
+  // Verify naming & settling prompt copy
+  const namingCopy=onboardingPrologueHintText('naming','clawchat');
+  assert.match(namingCopy,/鲸鱼娘/);
+  assert.match(namingCopy,/companion_addressing/);
+  assert.match(namingCopy,/不打断查户口/);
+  const settlingCc=onboardingPrologueHintText('settling','clawchat');
+  assert.match(settlingCc,/生活节奏/);
+  assert.equal(settlingCc.includes('主人'),false);
+  const settlingQq=onboardingPrologueHintText('settling','qq');
+  assert.match(settlingQq,/ClawChat/);
+  assert.match(settlingQq,/8897.*8898/);
+  assert.doesNotMatch(settlingQq,/https?:\/\//);
+  assert.equal(settlingQq.includes('主人'),false);
+ }
 });

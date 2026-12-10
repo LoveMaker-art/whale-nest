@@ -14,6 +14,7 @@ import {defineTool,str} from '../vendor/aurabot/src/tools/tools.js';
 import {fetchImage} from '../vendor/aurabot/src/core/net.js';
 import {parseWav} from '../vendor/aurabot/src/voice/wav.js';
 import {activeCall} from './call-state.mjs';
+import {isLikelyNonChineseReply} from './expressions.mjs';
 
 const textOnlyRequest=text=>/(?:不要|不用|别|只用|仅用).{0,6}语音|文字回复|打字回复|只看文字|仅看文字/.test(text??'');
 
@@ -50,9 +51,12 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
    const d=delivery.getStore(),cfg=expressionSettings.project(args.cfg,{paused:policy.status().settings.paused});
    const userText=String(args.opts?.userText??'');
    const textOnly=textOnlyRequest(userText);
+   const replyText=items.filter(i=>i?.kind==='text').map(i=>i.value??'').join('\n');
+   const nonChineseReply=isLikelyNonChineseReply(replyText);
+   const explicitVoice=Boolean(args.opts?.wantVoice);
    const ownerChatId='private:'+getConfig().ownerQQ;
-   const allowVoice=args.opts?.allowVoice!==false&&!textOnly&&!activeCall(options);
-   const guarantee=Boolean(enabled&&allowVoice&&!args.opts?.backgroundJob&&args.chatId===ownerChatId&&!userText.includes('运维自测')&&cfg.voice.autoChance>0&&policy.shouldGuaranteeFirstVoice?.());
+   const allowVoice=args.opts?.allowVoice!==false&&!textOnly&&(!nonChineseReply||explicitVoice)&&!activeCall(options);
+   const guarantee=Boolean(enabled&&allowVoice&&!nonChineseReply&&!args.opts?.backgroundJob&&args.chatId===ownerChatId&&!userText.includes('运维自测')&&cfg.voice.autoChance>0&&policy.shouldGuaranteeFirstVoice?.());
    const selectCfg=guarantee?{...cfg,voice:{...cfg.voice,autoChance:1}}:cfg;
    const selectMood=guarantee?()=>{const m=args.mood();return {...m,voice:Math.max(1,m?.voice??1)};}:args.mood;
    const selectOpts=allowVoice===args.opts?.allowVoice?args.opts:{...args.opts,allowVoice};

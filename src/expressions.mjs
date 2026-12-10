@@ -18,6 +18,13 @@ import {activeCall} from './call-state.mjs';
 
 const textOnlyRequest=text=>/(?:不要|不用|别|只用|仅用).{0,6}语音|文字回复|打字回复|只看文字|仅看文字/.test(text??'');
 
+export function isLikelyNonChineseReply(text){
+  const value=String(text??'').trim();
+  if(!value)return false;
+  if(/\p{Script=Han}/u.test(value))return false;
+  return /\p{Script=Latin}/u.test(value);
+}
+
 const messageOf=e=>e.data.message??e.data;
 const textOf=m=>(m.content??[]).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
 const confirmedVoice=value=>value?.state==='confirmed'&&typeof value.messageId==='string'&&!!value.messageId.trim();
@@ -124,12 +131,14 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
         const effects=mood.effects();
         const projected=settingsStore.project(getConfig(),{paused:policy.status().settings.paused});
         const textOnly=textOnlyRequest(userText);
-        const voiceAllowed=Boolean(allowVoice&&!textOnly&&!activeCall(options)&&options.speech?.enabled&&options.speech?.ttsModel);
-        const guarantee=Boolean(voiceAllowed&&!userText.includes('运维自测')&&projected.voice.autoChance>0&&policy.shouldGuaranteeFirstVoice?.());
+        const nonChineseReply=isLikelyNonChineseReply(text);
+        const explicitVoice=wantsVoice(userText);
+        const voiceAllowed=Boolean(allowVoice&&!textOnly&&(!nonChineseReply||explicitVoice)&&!activeCall(options)&&options.speech?.enabled&&options.speech?.ttsModel);
+        const guarantee=Boolean(voiceAllowed&&!nonChineseReply&&!userText.includes('运维自测')&&projected.voice.autoChance>0&&policy.shouldGuaranteeFirstVoice?.());
         const selectCfg=guarantee?{...projected,voice:{...projected.voice,autoChance:1}}:projected;
         const selectMood=guarantee?()=>({...effects,voice:Math.max(1,effects.voice)}):()=>effects;
         const items=selectReplyItems([{kind:'text',value:text}],{cfg:selectCfg,mood:selectMood,stickers:store,random,
-          opts:{userText,wantVoice:wantsVoice(userText),allowVoice:voiceAllowed}});
+          opts:{userText,wantVoice:explicitVoice,allowVoice:voiceAllowed}});
         const voice=items.some(i=>i.kind==='voice');
         const hasImage=/!\[[^\]]*\]\(/.test(text);
         const pick=scene&&!hasImage&&stickerSelection.pick(route,scene,store);

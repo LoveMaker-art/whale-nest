@@ -249,3 +249,90 @@ test('P2-8: repeated QQ private pokes refresh lastOwnerAt instead of deduplicati
  assert.match(hubSrc,/message_id:\s*group\s*\?\s*0\s*:\s*['"]poke:/);
  assert.match(hubSrc,/send:\s*\(cleaned\s*=\s*text\)\s*=>\s*deliver\(chatId,\s*cleaned/);
 });
+
+test('Stage 2 US-003: echo_pending injects one-time moving-in echo into first regular contact and consumes on confirmed delivery (both ClawChat and QQ)',async t=>{
+ // 1. ClawChat regular contact in echo_pending gets echo with ownerName, consumes on confirmed, second contact has zero echo
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-speakup-echo-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T02:00:00Z'); // 10:00+08
+  const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+  const options={instanceId:'echo-cc',dataDir,owners:[cc],clawchat:{firstBinding:true,route:cc}};
+  const now=()=>at;
+  const policy=createCompanionPolicy(options,cc,{now});
+  policy.configure({awakeFrom:0,awakeTo:24,idleMinutes:0,cooldownMinutes:0,maxProactivePerDay:4});
+  policy.input('第一句',{id:'m1',route:cc});
+  policy.input('第二句',{id:'m2',route:cc});
+  policy.input('第三句',{id:'m3',route:cc});
+  policy.completePrologueTurn({stage:'settling',completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'echo_pending');
+
+  const dispatched=[];
+  const adapter=createSpeakUpAdapter({},options,{
+   policy,now,random:()=>0,
+   getConfig:()=>({enabled:false,ownerQQ:'1',ownerName:'阿白',speakUp:{minIntervalMinutes:1,maxIntervalMinutes:2}}),
+   getNative:()=>({}),
+   dispatch:job=>{dispatched.push(job);policy.accept(job.id,'cc','in-'+dispatched.length);return true;},
+  });
+  t.after(()=>adapter.dispose());
+  const speakup=adapter.wrapModule().setup({config:()=>({}),core:{mutes:{muted:()=>false}},log:{info(){}},use:()=>null,every(){},route(){}});
+  at+=60_000;
+  policy.saveContact({nextAt:now()-1});
+  await speakup.tick();
+  assert.equal(dispatched.length,1);
+  assert.equal(dispatched[0].prologueEcho,true);
+  assert.match(dispatched[0].prompt,/初遇搬家轻回响/);
+  assert.match(dispatched[0].prompt,/阿白/);
+  policy.finish(['in-1'],{text:'阿白在忙吗，刚搬进来来打个招呼',completed:true});
+  assert.equal(policy.delivery(dispatched[0].id,{begin:true}),null);
+  assert.equal(policy.delivery(dispatched[0].id,{confirmed:true}),null);
+  assert.equal(policy.status().onboarding.prologueStage,'done');
+
+  // Second regular contact must NOT carry prologue echo
+  at+=10*60_000;
+  policy.saveContact({nextAt:now()-1});
+  await speakup.tick();
+  assert.equal(dispatched.length,2);
+  assert.equal(dispatched[1].prologueEcho,undefined);
+  assert.doesNotMatch(dispatched[1].prompt,/初遇搬家轻回响/);
+ }
+
+ // 2. QQ regular contact with empty ownerName has zero hardcoded 主人 in echo and consumes on nativeReceipt done+confirmed
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-speakup-echo-qq-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  let at=Date.parse('2026-12-08T02:00:00Z');
+  const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+  const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+  const options={instanceId:'echo-qq',dataDir,owners:[cc,qq],clawchat:{firstBinding:true,route:cc},qq:{enabled:true}};
+  const now=()=>at;
+  const policy=createCompanionPolicy(options,cc,{now,available:()=>true});
+  policy.configure({proactivePlatform:'qq',awakeFrom:0,awakeTo:24,idleMinutes:0,cooldownMinutes:0,maxProactivePerDay:4});
+  policy.input('第一句',{id:'q1',route:qq});
+  policy.input('第二句',{id:'q2',route:qq});
+  policy.input('第三句',{id:'q3',route:qq});
+  policy.completePrologueTurn({stage:'settling',completed:true});
+  assert.equal(policy.status().onboarding.prologueStage,'echo_pending');
+
+  let pushedPrompt='';
+  const adapter=createSpeakUpAdapter({sessions:{flush:async()=>true}},options,{
+   policy,now,random:()=>0,
+   getConfig:()=>({enabled:true,ownerQQ:'10000001',ownerName:'',speakUp:{minIntervalMinutes:1,maxIntervalMinutes:2}}),
+   getNative:()=>({hub:{backgroundBusy:()=>false,pushToSession:async(_chat,content,_q,opts)=>{pushedPrompt=content[0].text;policy.accept(opts.backgroundJob.id,'qq-s',opts.backgroundJob.inputId);}}}),
+  });
+  t.after(()=>adapter.dispose());
+  const speakup=adapter.wrapModule().setup({config:()=>({}),core:{mutes:{muted:()=>false}},log:{info(){}},use:()=>null,every(){},route(){}});
+  at+=60_000;
+  policy.saveContact({nextAt:now()-1});
+  await speakup.tick();
+  assert.match(pushedPrompt,/初遇搬家轻回响/);
+  assert.equal(pushedPrompt.includes('主人'),false,'Echo prompt must not hardcode 主人 when ownerName is empty');
+  const job=policy.pendingContacts()[0];
+  await adapter.background.completeTurn({
+   jobId:job.id,session:{id:'qq-s'},text:'刚安顿好来冒个泡呀',completed:true,
+   send:async()=>{
+    assert.equal(adapter.background.beforeSend(job.id,{chatId:'private:10000001'}),null);
+    adapter.background.sent(job.id,{message_id:'qq-echo-1'});
+   },
+  });
+  assert.equal(policy.status().onboarding.prologueStage,'done');
+ }
+});

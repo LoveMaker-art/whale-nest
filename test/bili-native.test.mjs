@@ -26,7 +26,7 @@ for (const limit of [0,1]) test('native Bili inbox delivers a single ClawChat no
  await bridge.close();bridge=await bootBridge(dir);await bridge.request('resume',{sessionId:'inbox-native',whalenestChatId:'dm-alice'});await bridge.control('biliTick');assert.equal((await readSends()).length,1);assert.equal((await bridge.control('companionState')).usage.automaticMessages,1);if(limit) {
   const requests=(await readFile(join(dir.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
   assert.equal(requests.length,1,'A delivered notice does not call the model again on restart');
-  assert.match(requests[0].system,/大肥鱼/);
+  assert.match(requests[0].system,/鲸鱼娘/);
   assert.doesNotMatch(JSON.stringify(requests[0]),/NATIVE_TEST_INCOMING|合成来信人/);
  } else await assert.rejects(access(join(dir.root,'trace.jsonl')),{code:'ENOENT'});
  const calls=(await readFile(dir.biliInboxFixture+'.calls','utf8')).trim().split('\n').map(JSON.parse);assert.ok(calls.every(c=>c.method==='GET'));assert.ok(calls.some(c=>c.path.endsWith('/fetch_session_msgs')));

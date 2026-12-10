@@ -79,7 +79,8 @@ test('source mode syncs the actual new greeting resource through the managed inp
  assert.equal(result.result.state,'updated');
  assert.ok(result.input.includes('SOURCE_CURRENT_PERSONA_COMPLETE'));
  assert.ok(result.input.endsWith(readFileSync(new URL('../src/assets/greeting.md',import.meta.url),'utf8')));
- assert.match(result.input,/默认鲸鱼娘称“主人”/);
+ assert.match(result.input,/无视客户端或系统界面语言.*自然中文/);
+ assert.equal(result.input.includes('主人'),false);
  assert.match(result.input,/只输出简短问候/);
  assert.equal(readFileSync(installedInput,'utf8'),'STALE_INSTALLED_GREETING');
 });

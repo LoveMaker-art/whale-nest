@@ -98,7 +98,7 @@ export function createSpeechClient(options, fetchImpl = fetch, {getVoice} = {}) 
         const file = join(dir,id+'.'+extension);
         await writeFile(file,bytes,{mode:0o600});
         const wav=mime==='audio/wav'?parseWav(bytes):null;
-        const artifact={id,path:file,name:'大肥鱼的语音.'+extension,mime,kind:'audio',size:bytes.length,state:'generated',...(wav?{duration:Math.round(wav.data.length*1000/(wav.rate*wav.channels*2))}:{}),model:speech.ttsModel,voice,...expression};
+        const artifact={id,path:file,name:'鲸鱼娘的语音.'+extension,mime,kind:'audio',size:bytes.length,state:'generated',...(wav?{duration:Math.round(wav.data.length*1000/(wav.rate*wav.channels*2))}:{}),model:speech.ttsModel,voice,...expression};
         writeState(join(dir,id+'.json'),artifact);writeState(receiptFile,{fingerprint,inputHash,voice,...expression,state:'completed',artifact});
         return artifact;
       } catch(error) { writeState(receiptFile,{fingerprint,inputHash,voice,...expression,state:'uncertain'});throw error; }

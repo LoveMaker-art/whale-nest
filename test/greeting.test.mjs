@@ -4,17 +4,21 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {syncGreeting,currentGreetingPersona,refreshFirstGreeting} from '../src/greeting.mjs';
+import {inspectGreetingTemplate} from '../src/staging-preflight.mjs';
 import {writeState} from '../src/state.mjs';
 
-test('the default first greeting input asks for the persona relationship address and only a greeting',t=>{
+test('the default first greeting input locks pure Chinese, sets the waking-up hook, and has zero hardcoded 主人 or 大肥鱼',t=>{
  const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-only-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const options={instanceId:'greeting-only',dataDir:root,cwd:root};
  const persona=currentGreetingPersona(options);
  assert.equal(syncGreeting(options).state,'updated');
  const input=readFileSync(join(root,'clawchat/greeting.md'),'utf8');
  assert.ok(input.includes(persona.body),'The complete original persona reaches the official input');
+ assert.equal(input.includes('主人'),false,'Fresh default greeting must not contain hardcoded 主人');
+ assert.equal(input.includes('大肥鱼'),false,'Fresh default greeting must not contain 大肥鱼');
  const guidance=input.split('\n\n---\n\n').at(-1);
- assert.match(guidance,/默认鲸鱼娘称“主人”/);
+ assert.match(guidance,/无视客户端或系统界面语言.*自然中文/);
+ assert.match(guidance,/顺着信号游进/);
  assert.match(guidance,/不以平台昵称替换/);
  assert.match(guidance,/只输出简短问候/);
  assert.match(guidance,/不介绍ClawChat或ClawNest/);
@@ -22,6 +26,7 @@ test('the default first greeting input asks for the persona relationship address
  assert.match(guidance,/不作能力邀约/);
  assert.match(guidance,/轻松好接话的日常轻互动/);
  assert.doesNotMatch(guidance,/也不追问/);
+ assert.equal(inspectGreetingTemplate(guidance,'src/assets/greeting.md').ok,true);
  assert.equal(readFileSync(new URL('../src/assets/greeting.md',import.meta.url),'utf8'),
   readFileSync(new URL('../deploy/clawchat/greeting.md',import.meta.url),'utf8'));
 });
@@ -46,7 +51,7 @@ test('first greeting follows the current persona and the existing owner address 
 });
 
 test('an exact previous managed input upgrades after its ownership record is lost',async t=>{
- for(const version of ['v1','v2','v3'])for(const form of ['complete','instruction-only'])for(const record of ['missing','reset'])
+ for(const version of ['v1','v2','v3','v4'])for(const form of ['complete','instruction-only'])for(const record of ['missing','reset'])
  await t.test(`${version}/${form}/${record}`,t=>{
  const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-upgrade-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const options={instanceId:'upgrade',dataDir:root,cwd:root};
@@ -66,7 +71,7 @@ test('an exact previous managed input upgrades after its ownership record is los
 });
 
 test('a previous managed input held for the avatar releases the new greeting guidance',async t=>{
- for(const version of ['v1','v2','v3'])for(const form of ['complete','instruction-only'])await t.test(`${version}/${form}`,t=>{
+ for(const version of ['v1','v2','v3','v4'])for(const form of ['complete','instruction-only'])await t.test(`${version}/${form}`,t=>{
  const root=mkdtempSync(join(tmpdir(),'whalenest-greeting-held-upgrade-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const options={instanceId:'held-upgrade',dataDir:root,cwd:root};
  const persona={body:'我是鲸鱼娘。主人与我的关系保持原样。\nPERSONA_LAST_PARAGRAPH'};

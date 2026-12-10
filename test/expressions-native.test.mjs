@@ -193,7 +193,8 @@ test('Stage 2 US-003 native: 4-act prologue injects naming once, stops asking af
  const t1Ctx=latestContext(traces.find(r=>JSON.stringify(r.messages).includes('以后叫我阿白吧')));
  assert.match(t1Ctx,/初遇序章 · 自然认人/);
  assert.equal(t1Ctx.includes('前72小时轻提示'),false,'Turn 1 must not stack settling hint with naming hint');
- assert.match(t1Ctx,/跟随对方实际输入的语言自然回复/);
+ assert.match(t1Ctx,/无视客户端或系统界面语言，日常交流一律使用自然简体中文回复/);
+ assert.match(t1Ctx,/仅当对方明确要求翻译或指定用外语写作时/);
  assert.equal((await bridge.control('policyState')).onboarding.prologueStage,'settling');
 
  // Turn 2: already named -> ZERO naming hint and ZERO settling hint

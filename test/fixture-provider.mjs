@@ -57,7 +57,7 @@ export function apply(ctx) {
         const text='运维自测：这条公开动态很有意思。';
         yield {type:'block-start',index:0,blockType:'text'};yield {type:'text-delta',index:0,text};yield {type:'block-end',index:0,block:{type:'text',text}};yield {type:'finish',reason:{kind:'stop'}};return;
       }
-      assert.ok(all.includes('大肥鱼') || all.includes('PERSONA_FIXTURE_'), 'Selected persona reaches actual model request');
+      assert.ok(all.includes('鲸鱼娘') || all.includes('大肥鱼') || all.includes('PERSONA_FIXTURE_'), 'Selected persona reaches actual model request');
       const tools = JSON.stringify(options.tools);
       assert.ok(tools.includes('remember'), 'Aurabot memory tools reach actual model request');
       assert.ok(!tools.includes('mnemon'), 'Old memory plugin is absent');

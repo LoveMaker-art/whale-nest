@@ -1,0 +1,370 @@
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { queryPlatformPlugins } from './platform-query.mjs';
+import { livewareCommands } from './liveware-command.mjs';
+import { startupStatus } from './startup-state.mjs';
+import { isLegacyDefaultPersonaBody } from './persona-management.mjs';
+import { parsePersona } from '../vendor/aurabot/src/persona/personas.js';
+
+const execFileAsync = promisify(execFile);
+const sha = value => createHash('sha256').update(value).digest('hex');
+
+export const RUNTIME_DSH_PLUGIN = 'clawling.runtime.deepseek-harness';
+export const EXPOSURE_LIVEWARE_PLUGIN = 'clawling.exposure.liveware';
+export const WHALENEST_PLUGIN = 'whalenest.runtime.deepseek-harness';
+export const REQUIRED_PLUGINS = [RUNTIME_DSH_PLUGIN, EXPOSURE_LIVEWARE_PLUGIN, WHALENEST_PLUGIN];
+export const REQUIRED_LIVEWARE_APPS = ['鲸栖通话', '鲸栖歌曲'];
+export const REQUIRED_STARTUP_FLAGS = [
+  'baseReady',
+  'avatarSettled',
+  'callSettled',
+  'songSettled',
+  'qqAllowed',
+  'backgroundAllowed',
+];
+
+export function findExposurePluginBundle(dirs = []) {
+  for (const rawDir of dirs) {
+    if (!rawDir || !existsSync(rawDir)) continue;
+    let entries;
+    try { entries = readdirSync(rawDir, { withFileTypes: true }); } catch { continue; }
+    const matches = entries
+      .filter(e => e.isFile() && /^clawling\.exposure\.liveware.*\.connect-plugin$/.test(e.name))
+      .map(e => join(rawDir, e.name))
+      .sort();
+    if (matches.length) return matches.at(-1);
+  }
+  return null;
+}
+
+export function buildExposureInstallCommand({ connectBin, connectConfigPath, bundlePath } = {}) {
+  const bin = connectBin || '/usr/local/bin/clawchat-connect';
+  const cfgFlag = connectConfigPath ? ` --config ${connectConfigPath}` : '';
+  if (bundlePath) {
+    return `${bin} plugin install ${bundlePath}${cfgFlag} && ${bin} plugin enable ${EXPOSURE_LIVEWARE_PLUGIN}${cfgFlag}`;
+  }
+  return `${bin} plugin install /path/to/clawling.exposure.liveware*.connect-plugin${cfgFlag} && ${bin} plugin enable ${EXPOSURE_LIVEWARE_PLUGIN}${cfgFlag}`;
+}
+
+export function parsePluginListOutput(stdout) {
+  const text = String(stdout ?? '').trim();
+  if (!text) return [];
+  try {
+    const parsed = JSON.parse(text);
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.plugins) ? parsed.plugins : null;
+    if (list) {
+      return list
+        .filter(item => item && typeof item.pluginId === 'string')
+        .map(item => ({
+          pluginId: item.pluginId,
+          version: typeof item.version === 'string' ? item.version : null,
+          status: typeof item.status === 'string' ? item.status.toLowerCase() : 'unknown',
+        }));
+    }
+  } catch { /* fall through to human-readable line parser */ }
+
+  const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idMatch = trimmed.match(/\b([a-z0-9_-]+\.[a-z0-9._-]+)\b/i);
+    if (!idMatch) continue;
+    const pluginId = idMatch[1];
+    const verMatch = trimmed.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
+    const statusMatch = trimmed.match(/\b(active|inactive|disabled|installed|error|enabled)\b/i);
+    const rawStatus = statusMatch ? statusMatch[1].toLowerCase() : 'unknown';
+    rows.push({
+      pluginId,
+      version: verMatch ? verMatch[1] : null,
+      status: rawStatus === 'enabled' ? 'active' : rawStatus,
+    });
+  }
+  return rows;
+}
+
+export function inspectPersonaText(rawText, source = 'unknown') {
+  const text = typeof rawText === 'string' ? rawText.trim() : '';
+  const issues = [];
+  if (!text) {
+    issues.push('默认人格正文为空');
+  } else {
+    const body = parsePersona('dafeiyu-original', text).body;
+    if (body.includes('大肥鱼')) issues.push('默认人格仍包含旧昵称“大肥鱼”');
+    if (body.includes('主人')) issues.push('默认人格仍包含硬编码“主人”');
+    if (isLegacyDefaultPersonaBody(body)) issues.push('默认人格命中旧版出厂默认哈希，尚未升级为新版温柔鲸鱼娘');
+    if (!body.includes('鲸鱼娘')) issues.push('默认人格未声明“鲸鱼娘”身份');
+  }
+  return {
+    ok: issues.length === 0,
+    source,
+    sha256: text ? sha(text) : null,
+    issues,
+  };
+}
+
+export function inspectGreetingTemplate(rawText, source = 'unknown') {
+  const text = typeof rawText === 'string' ? rawText.trim() : '';
+  const issues = [];
+  if (!text) {
+    issues.push('greeting.md 正文为空');
+  } else {
+    if (!/(?:无视[^。\n]*语言|一律[^。\n]*中文|强制[^。\n]*中文|纯中文|自然中文)/.test(text)) {
+      issues.push('greeting.md 缺少中文开场约束');
+    }
+    if (/默认[^。\n]*称[“"「]?主人|预设[^。\n]*主人/.test(text)) {
+      issues.push('greeting.md 仍包含默认“主人”预设称呼');
+    }
+    if (/(?:我是|叫我|昵称)[^。\n]{0,4}大肥鱼/.test(text)) {
+      issues.push('greeting.md 仍包含旧昵称“大肥鱼”自我介绍');
+    }
+  }
+  return {
+    ok: issues.length === 0,
+    source,
+    sha256: text ? sha(text) : null,
+    issues,
+  };
+}
+
+function defaultOfficialPluginsDirs({ connectConfigPath, cwd, repoRoot }) {
+  const dirs = [];
+  const home = homedir();
+  if (home) dirs.push(join(home, 'official-plugins'));
+  dirs.push('/home/node/official-plugins');
+  if (connectConfigPath) dirs.push(join(dirname(connectConfigPath), 'official-plugins'));
+  if (cwd) dirs.push(join(cwd, 'official-plugins'));
+  if (repoRoot) dirs.push(join(repoRoot, 'official-plugins'));
+  return [...new Set(dirs)];
+}
+
+function resolveInstanceOptions({ instancePath, instanceOptions }) {
+  if (instanceOptions) return { options: instanceOptions, path: instancePath ?? null };
+  const candidates = [
+    instancePath,
+    process.env.DSH_HOME ? join(process.env.DSH_HOME, 'companion/aurabot-v1/instance.json') : null,
+    join(homedir(), '.dsh/companion/aurabot-v1/instance.json'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    if (existsSync(file)) {
+      return { options: JSON.parse(readFileSync(file, 'utf8')), path: file };
+    }
+  }
+  return { options: null, path: instancePath ?? null };
+}
+
+async function defaultListPlugins({ connectBin, connectConfigPath, skipHttp = false }) {
+  if (!skipHttp && connectConfigPath) {
+    try {
+      const rows = await queryPlatformPlugins(connectConfigPath);
+      if (Array.isArray(rows)) return rows;
+    } catch { /* fall back to CLI plugin list */ }
+  }
+  const bin = connectBin || '/usr/local/bin/clawchat-connect';
+  const args = ['plugin', 'list', ...(connectConfigPath ? ['--config', connectConfigPath] : [])];
+  const { stdout } = await execFileAsync(bin, args, {
+    encoding: 'utf8',
+    timeout: 15000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: {
+      ...process.env,
+      WHALENEST_SOURCE_INSTANCE: '',
+      ...(connectConfigPath ? { CLAWCHAT_CONNECT_CONFIG: connectConfigPath } : {}),
+    },
+  });
+  return parsePluginListOutput(stdout);
+}
+
+async function defaultListLivewareApps(options) {
+  const raw = await livewareCommands(options).listApps();
+  return Array.isArray(raw) ? raw : Array.isArray(raw?.apps) ? raw.apps : [];
+}
+
+export async function runStagingPreflight(params = {}, deps = {}) {
+  const repoRoot = resolve(params.repoRoot ?? fileURLToPath(new URL('../', import.meta.url)));
+  const cloned = Boolean(params.cloned);
+  const expectVersion = params.expectVersion ? String(params.expectVersion).trim() : null;
+  const resolved = resolveInstanceOptions(params);
+  const options = resolved.options;
+  const connectBin = params.connectBin ?? options?.clawchat?.delivery?.connectBin ?? '/usr/local/bin/clawchat-connect';
+  const connectConfigPath = params.connectConfigPath ?? options?.clawchat?.delivery?.configPath ?? null;
+  const officialDirs = params.officialPluginsDirs ?? defaultOfficialPluginsDirs({
+    connectConfigPath,
+    cwd: options?.cwd,
+    repoRoot,
+  });
+
+  const failures = [];
+
+  // 1. Plugins check
+  let pluginRows = [];
+  let pluginQueryError = null;
+  try {
+    pluginRows = deps.listPlugins
+      ? await deps.listPlugins()
+      : await defaultListPlugins({ connectBin, connectConfigPath, skipHttp: Boolean(params.skipHttp) });
+  } catch (error) {
+    pluginQueryError = error?.message ?? String(error);
+  }
+
+  const byId = new Map((Array.isArray(pluginRows) ? pluginRows : []).map(r => [r.pluginId, r]));
+  const missing = [];
+  const inactive = [];
+  for (const id of REQUIRED_PLUGINS) {
+    const row = byId.get(id);
+    if (!row) missing.push(id);
+    else if (String(row.status).toLowerCase() !== 'active') inactive.push({ pluginId: id, status: row.status });
+  }
+
+  let remediation = null;
+  if (missing.includes(EXPOSURE_LIVEWARE_PLUGIN) || inactive.some(item => item.pluginId === EXPOSURE_LIVEWARE_PLUGIN)) {
+    const bundlePath = deps.findExposureBundle
+      ? deps.findExposureBundle(officialDirs)
+      : findExposurePluginBundle(officialDirs);
+    remediation = {
+      pluginId: EXPOSURE_LIVEWARE_PLUGIN,
+      bundlePath,
+      installCommand: buildExposureInstallCommand({ connectBin, connectConfigPath, bundlePath }),
+    };
+  }
+
+  const pluginsCheck = {
+    ok: !pluginQueryError && missing.length === 0 && inactive.length === 0,
+    required: REQUIRED_PLUGINS,
+    found: REQUIRED_PLUGINS.map(id => byId.get(id) ?? null).filter(Boolean),
+    missing,
+    inactive,
+    ...(pluginQueryError ? { error: pluginQueryError } : {}),
+    ...(remediation ? { remediation } : {}),
+  };
+  if (!pluginsCheck.ok) {
+    failures.push({
+      check: 'plugins',
+      message: pluginQueryError
+        ? `插件状态查询失败：${pluginQueryError}`
+        : `必需插件未就绪（缺失: ${missing.join(', ') || '无'}；未激活: ${inactive.map(x => `${x.pluginId}=${x.status}`).join(', ') || '无'}）`,
+      ...(remediation ? { remediation } : {}),
+    });
+  }
+
+  // 2. Version check (optional)
+  const wnRow = byId.get(WHALENEST_PLUGIN) ?? null;
+  const versionCheck = expectVersion
+    ? {
+      ok: Boolean(wnRow && wnRow.version === expectVersion),
+      expected: expectVersion,
+      actual: wnRow?.version ?? null,
+    }
+    : { ok: true, skipped: true, actual: wnRow?.version ?? null };
+  if (!versionCheck.ok) {
+    failures.push({
+      check: 'version',
+      message: `鲸栖版本不匹配：期望 ${expectVersion}，实际 ${wnRow?.version ?? '未安装'}`,
+    });
+  }
+
+  // 3. Default persona check
+  const personaInput = deps.readPersona
+    ? deps.readPersona()
+    : (() => {
+      const instancePersona = options?.dataDir ? join(options.dataDir, 'aurabot/personas/dafeiyu-original.md') : null;
+      const file = params.personaPath
+        ?? (instancePersona && existsSync(instancePersona) ? instancePersona : join(repoRoot, 'src/assets/whale-girl-persona.md'));
+      return { source: file, text: existsSync(file) ? readFileSync(file, 'utf8') : '' };
+    })();
+  const personaCheck = inspectPersonaText(personaInput.text, personaInput.source);
+  if (!personaCheck.ok) {
+    failures.push({ check: 'persona', message: personaCheck.issues.join('；') });
+  }
+
+  // 4. Greeting template check
+  const greetingInput = deps.readGreeting
+    ? deps.readGreeting()
+    : (() => {
+      const instanceGreeting = options?.cwd ? join(options.cwd, 'clawchat/greeting.md') : null;
+      const file = params.greetingPath
+        ?? (instanceGreeting && existsSync(instanceGreeting) ? instanceGreeting : join(repoRoot, 'src/assets/greeting.md'));
+      return { source: file, text: existsSync(file) ? readFileSync(file, 'utf8') : '' };
+    })();
+  const greetingCheck = inspectGreetingTemplate(greetingInput.text, greetingInput.source);
+  if (!greetingCheck.ok) {
+    failures.push({ check: 'greeting', message: greetingCheck.issues.join('；') });
+  }
+
+  const checks = {
+    plugins: pluginsCheck,
+    version: versionCheck,
+    persona: personaCheck,
+    greeting: greetingCheck,
+  };
+
+  // 5 & 6. Cloned mode checks
+  if (cloned) {
+    let startupCheck;
+    if (!options) {
+      startupCheck = { ok: false, error: '未找到 instance.json，无法校验克隆机启动就绪态' };
+    } else {
+      const status = deps.getStartupStatus ? deps.getStartupStatus(options) : startupStatus(options);
+      const unready = REQUIRED_STARTUP_FLAGS.filter(flag => status?.[flag] !== true);
+      startupCheck = {
+        ok: unready.length === 0,
+        requiredFlags: REQUIRED_STARTUP_FLAGS,
+        unready,
+        status,
+      };
+    }
+    checks.startup = startupCheck;
+    if (!startupCheck.ok) {
+      failures.push({
+        check: 'startup',
+        message: startupCheck.error ?? `克隆机就绪态未全绿：${startupCheck.unready.join(', ')}`,
+      });
+    }
+
+    let appsCheck;
+    try {
+      const rawApps = deps.listLivewareApps
+        ? await deps.listLivewareApps(options)
+        : await defaultListLivewareApps(options);
+      const apps = Array.isArray(rawApps) ? rawApps : Array.isArray(rawApps?.apps) ? rawApps.apps : [];
+      const names = apps.map(app => app?.name).filter(Boolean);
+      const missingApps = REQUIRED_LIVEWARE_APPS.filter(name => !names.includes(name));
+      appsCheck = {
+        ok: missingApps.length === 0,
+        required: REQUIRED_LIVEWARE_APPS,
+        found: names,
+        missing: missingApps,
+      };
+    } catch (error) {
+      appsCheck = {
+        ok: false,
+        required: REQUIRED_LIVEWARE_APPS,
+        found: [],
+        missing: [...REQUIRED_LIVEWARE_APPS],
+        error: error?.message ?? String(error),
+      };
+    }
+    checks.livewareApps = appsCheck;
+    if (!appsCheck.ok) {
+      failures.push({
+        check: 'livewareApps',
+        message: appsCheck.error
+          ? `Liveware 应用列表查询失败：${appsCheck.error}`
+          : `缺少必需 Liveware 应用：${appsCheck.missing.join(', ')}`,
+      });
+    }
+  }
+
+  return {
+    ok: failures.length === 0,
+    mode: cloned ? 'cloned' : 'staging',
+    checkedAt: new Date().toISOString(),
+    instancePath: resolved.path,
+    checks,
+    failures,
+  };
+}

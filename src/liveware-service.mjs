@@ -63,29 +63,53 @@ export async function serveLiveware(kind, configPath, signal, interval = 2000, i
   } finally { await server.close(); }
 }
 
+export function createLivewareSelectionCheck(configPath, entry, candidate, {
+  readConfig = () => JSON.parse(readFileSync(configPath, 'utf8')),
+  selectedRuntime = selectedSourceRuntime,
+  inspectCandidate = inspectSourceCandidate,
+  getStartupStatus = startupStatus,
+  getInstalledPlugin = (latest, fresh) => installedPluginAsync(latest, undefined, { background: !fresh }),
+} = {}) {
+  return async ({ fresh = false } = {}) => {
+    let latest;
+    try { latest = readConfig(); } catch { return null; }
+    let local, localCandidate;
+    try {
+      local = selectedRuntime(latest);
+      localCandidate = inspectCandidate(latest, local, { verify: false });
+    } catch { return null; }
+    if (local?.activeArtifact !== entry.activeArtifact
+      || local?.activationGeneration !== entry.activationGeneration
+      || localCandidate?.manifestSha256 !== candidate?.manifestSha256) return false;
+    let ready;
+    try { ready = getStartupStatus(latest).baseReady; } catch { return null; }
+    if (!ready) return null;
+    let current, currentCandidate;
+    try {
+      current = await getInstalledPlugin(latest, fresh);
+      currentCandidate = inspectCandidate(latest, current, { verify: false });
+    } catch { return null; }
+    return current?.status === 'active'
+      && current.activeArtifact === entry.activeArtifact
+      && currentCandidate?.manifestSha256 === candidate?.manifestSha256;
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const controller = new AbortController();
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => controller.abort());
   try {
     const [, , kind, configPath] = process.argv;
     const options = JSON.parse(readFileSync(configPath, 'utf8'));
-    const installed=fresh=>installedPluginAsync(options,undefined,{background:!fresh});
     // Core acquires this page before opening its management endpoint. Locate
     // our own code locally; verify the live selection before publication.
     const entry = selectedSourceRuntime(options);
     assert.ok(entry?.status === 'active' && isAbsolute(entry.activeArtifact));
     const candidate=inspectSourceCandidate(options,entry);
     const source = candidate?join(candidate.root,'src/liveware-service.mjs'):join(ownRoot(options,entry),'src/liveware-service.mjs');
-    const {serveLiveware:run} = await import(pathToFileURL(source));
-    await run(kind, configPath, controller.signal, 2000, async ({fresh=false}={}) => {
-      const local=selectedSourceRuntime(options);
-      if(local?.activeArtifact!==entry.activeArtifact||local?.activationGeneration!==entry.activationGeneration
-        ||inspectSourceCandidate(options,local,{verify:false})?.manifestSha256!==candidate?.manifestSha256)return false;
-      if(!startupStatus(options).baseReady)return null;
-      let current;try{current=await installed(fresh);}catch{return null;}
-      return current?.status === 'active' && current.activeArtifact === entry.activeArtifact
-        && inspectSourceCandidate(options,current,{verify:false})?.manifestSha256===candidate?.manifestSha256;
-    });
+    const {serveLiveware:run, createLivewareSelectionCheck:makeSelectionCheck} = await import(pathToFileURL(source));
+    const check = (makeSelectionCheck ?? createLivewareSelectionCheck)(configPath, entry, candidate);
+    await run(kind, configPath, controller.signal, 2000, check);
   }
   catch (error) {
     if (!controller.signal.aborted) {

@@ -41,7 +41,8 @@ import {createBiliAdapter,isBiliTool} from './bili-adapter.mjs';
 import {createBiliDiscovery} from './bili-discovery.mjs';
 import {readBiliReferenceImage} from './bili-media.mjs';
 import {createDiaryAdapter} from './diary-adapter.mjs';
-import { createPersonaManagement } from './persona-management.mjs';
+import { createPersonaManagement, defaultWhaleGirlPersona } from './persona-management.mjs';
+import { createAddressingTool, readOwnerName, addressingContextPrompt } from './addressing.mjs';
 import {planWorkspaceInstructions,applyWorkspaceInstructions} from './workspace-instructions.mjs';
 import { createMemoryAdapter, memoryCallContext, humanMessageText } from './memory-adapter.mjs';
 import {captureSystemPrompt} from '../vendor/aurabot/src/security/leak-guard.js';
@@ -180,9 +181,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         ports.notificationQueued?.();
       },
     });
-    const lock = JSON.parse(readFileSync(new URL('../upstream.lock.json', import.meta.url)));
-    const persona = readFileSync(new URL('../' + lock.personaReference.localFile, import.meta.url), 'utf8');
-    assert.equal(createHash('sha256').update(persona).digest('hex'), lock.personaReference.sha256, 'Persona source changed');
+    const persona = defaultWhaleGirlPersona().body;
     const policyRoute = options.clawchat?.route ?? { ...options.owners[0], kind: 'private', conversation: options.owners[0].sender };
     const qqReady = route => isQQRouteLinked(options, route) && native?.getConfig?.()?.enabled === true && !native?.getConfig?.()?.dryRun && native?.onebot?.state === 'connected';
     const policy = createCompanionPolicy(options, policyRoute,{now:ports.now,
@@ -211,7 +210,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     });
     // Optional original memory maintenance uses the instance's shared budget.
     // Other original background/account modules remain disabled.
-    const seed = normalize({ enabled: false, dryRun: true, safeMode: true, ownerQQ: '1', ownerLevel: 'full',
+    const seed = normalize({ enabled: false, dryRun: true, safeMode: true, ownerQQ: '1', ownerName: '', ownerLevel: 'full',
       workspaceDir: resolve(options.cwd ?? directory),
       persona: {current: readState(join(directory,'persona-state.json'),{currentId:'dafeiyu-original'}).currentId},
       approvalViaQQ: false, security: { dangerConfirm: false }, model: options.model,
@@ -269,6 +268,11 @@ export async function createCompanion(ctx, options, ports = {}) {
     const personas = createPersonaManagement(options, persona, {
       get: () => getConfig().persona.current,
       set: id => native.setConfig({...getConfig(),persona:{...getConfig().persona,current:id}}),
+    });
+    const addressing = createAddressingTool(options, {
+      getConfig,
+      setConfig: value => native.setConfig(value),
+      getPersona: personas.current,
     });
     const narrateReply=createReplyNarrator(ctx,{policy,getConfig,getPersona:personas.current});
     const narrateFirstGreeting=createReplyNarrator(ctx,{policy,getConfig,getPersona:personas.current,firstBinding:true});
@@ -367,7 +371,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       api.tool(({chat,level})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?pluginUpdates.tool({channel:'qq',account:api.config().botQQ,kind:'private',conversation:chat.userId,sender:chat.userId}):[]);
       api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
-        ?[personas.tool(),memoryAdapter.tool(),companionSettingsTool(policy),voice.tool(),...(expressions?expressions.toolsForQQ():[]),stickers.tool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)),...(options.image?.enabled?[image.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId))]:[]),...(options.qq?.nativeModules?[qqNative.socialTool()]:[])]:[]);
+        ?[personas.tool(),addressing.tool(),memoryAdapter.tool(),companionSettingsTool(policy),voice.tool(),...(expressions?expressions.toolsForQQ():[]),stickers.tool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)),...(options.image?.enabled?[image.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId))]:[]),...(options.qq?.nativeModules?[qqNative.socialTool()]:[])]:[]);
       if(options.singing?.enabled)api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?singing.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)):[]);
       return {persona:personas};
@@ -403,7 +407,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           if (globals.length) scope.tools.restrict({ deny: globals });
         }
         scope.systemPrompt.context({name:'whalenest-reply-facts',order:909,text:()=>replyFactsGuide});
-        if (owner) { scope.tools.register(personas.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy)); scope.tools.register(pluginUpdates.tool(input.route)); }
+        if (owner) { scope.tools.register(personas.tool()); scope.tools.register(addressing.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy)); scope.tools.register(pluginUpdates.tool(input.route)); }
         if (owner && input.route.channel === 'clawchat' && qqConnection) {
           scope.tools.register(qqConnection.tool(input.route,sessionId));
           scope.systemPrompt.context({name:'whalenest-qq-management',order:914,text:()=>qqManagementPrompt(personas.current().name)});
@@ -470,6 +474,21 @@ export async function createCompanion(ctx, options, ports = {}) {
     }
     const nativePersonaMounted=new WeakSet();
     const callHintArmed=new Map();
+    const offAddressing=ctx.systemPrompt.context({name:'whalenest-addressing',order:902,interpolate:false,
+      text:({agent})=>{
+        if(!agent)return '';
+        const sessionId=String(agent.session.id);
+        if(mounted.has(agent)){
+          const info=turns.get(sessionId);
+          if(!info)return '';
+          return addressingContextPrompt({ownerName:readOwnerName(getConfig),kind:info.chat.kind,owner:info.owner});
+        }
+        const currentChatId=native.hub.chatOfSession(sessionId);
+        if(!currentChatId)return '';
+        const [chatKind,chatTarget]=String(currentChatId).split(':');
+        const isOwnerPrivate=chatKind==='private'&&chatTarget===String(getConfig().ownerQQ);
+        return addressingContextPrompt({ownerName:readOwnerName(getConfig),kind:chatKind||'private',owner:isOwnerPrivate});
+      }});
     const offStickerGuide=ctx.systemPrompt.context({name:'whalenest-sticker-scene',order:915,interpolate:false,
       text:({agent})=>agent?stickerSelection.guide(String(agent.session.id)):''});
     const offOnboardingHint=ctx.systemPrompt.context({name:'whalenest-onboarding-hint',order:916,interpolate:false,
@@ -847,7 +866,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         await native.dispose();
         await memoryAdapter.close();
         offPermissions();
-        offBudget(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
+        offBudget(); offAddressing(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
         await biliFeatures?.inbox.dispose();
         for (const handle of handles.values()) await handle.dispose();
         handles.clear(); unlinkSync(lease); active = false;

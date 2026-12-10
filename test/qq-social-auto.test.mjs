@@ -159,3 +159,63 @@ test('Stage 1 US-005: active realtime call blocks qq_qzone_social cleanly withou
  assert.equal(resumed.state,'completed');
  assert.equal(resumed.replies,1);
 });
+
+test('US-005 rework: in-flight qq_qzone_social completes current item without held/failed when activeCall starts mid-run, stops remaining items via canContinue, and resumes after hangup',async t=>{
+ // 1. Reply-own with 3 comments: activeCall starts right after first draft -> item 1 completes (NOT held), items 2..3 stop via canContinue, resumes cleanly after hangup
+ {
+  let clock=Date.parse('2030-01-01T04:00:00Z');
+  let callActivated=false;
+  let f;
+  f=await fixture(t,{
+   limit:10,
+   comments:3,
+   clock:()=>clock,
+   afterDraft:()=>{
+    if(!callActivated){
+     callActivated=true;
+     writeState(callStateFile(f.options),{active:true,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:clock});
+    }
+   },
+  });
+  const first=await f.qq.tick();
+  assert.equal(first.state,'completed','In-flight qq_qzone_social item must finish cleanly without falling into held/blocked');
+  assert.equal(first.replies,1,'Only the in-flight item finishes; remaining items must be stopped by canContinue()');
+  assert.equal(f.calls.filter(c=>c.action==='comment_qzone').length,1);
+  assert.equal(f.qq.status().lastAutomaticRun?.state,'completed');
+  assert.equal(f.qq.status().automaticBlockedReason,'active-call','Subsequent run must still be blocked while call is active');
+  assert.deepEqual(await f.qq.tick(),{state:'blocked',reason:'active-call'});
+
+  // After hangup & interval -> resumes remaining comments cleanly (not stuck in previous-run-unconfirmed)
+  clock+=120_000;
+  writeState(callStateFile(f.options),{active:false,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:clock});
+  assert.equal(f.qq.status().automaticBlockedReason,null);
+  const resumed=await f.qq.tick();
+  assert.equal(resumed.state,'completed');
+  assert.equal(resumed.replies,2,'Resumed run processes both remaining pending comments');
+  assert.equal(f.calls.filter(c=>c.action==='comment_qzone').length,3);
+ }
+
+ // 2. In-flight friend browse: activeCall starts after like_qzone / before draft (reserveSocial) -> finishes current item without held, stops feed1 via canContinue
+ {
+  let clock=Date.parse('2030-01-02T04:00:00Z');
+  const f=await fixture(t,{limit:10,friends:true,clock:()=>clock});
+  const origCall=f.native.onebot.call.bind(f.native.onebot);
+  let triggered=false;
+  f.native.onebot.call=async(action,params,settings)=>{
+   const res=await origCall(action,params,settings);
+   if(action==='like_qzone'&&!triggered){
+    triggered=true;
+    writeState(callStateFile(f.options),{active:true,pid:process.pid,owner:f.route.sender,chat:f.route.conversation,at:clock});
+   }
+   return res;
+  };
+  const first=await f.qq.tick();
+  assert.equal(first.state,'completed','Active call starting between like_qzone and draft must not kill in-flight reserveSocial into held');
+  assert.equal(first.comments,1);
+  assert.equal(f.calls.filter(c=>c.action==='like_qzone').length,1);
+  assert.equal(f.calls.filter(c=>c.action==='comment_qzone').length,1);
+  assert.deepEqual((await f.state()).seen,['feed0'],'Second feed must be deferred by canContinue() during active call');
+  assert.equal(f.qq.status().lastAutomaticRun?.state,'completed');
+  assert.equal(f.qq.status().automaticBlockedReason,'active-call');
+ }
+});

@@ -855,7 +855,32 @@ test('Stage 1 US-005: active realtime call defers browse, diary, bili-inbox, mem
  assert.deepEqual(await policy.tick({dispatch:()=>{dispatches++;return true;},hasDiarySources:()=>true}),{state:'blocked',reason:'active-call'});
  assert.equal(policy.getJob(diaryRun.jobId).state,'running','Active call must not kill an already in-flight running job');
  assert.notEqual(policy.getJob(diaryRun.jobId).cancelRequested,true);
+
+ // In-flight diary reserve() and budgetedStream MUST NOT throw 'active-call' or fail the job
+ const diaryStreamReq={sessionId:'s-diary',messages:[{role:'user',source:{kind:'schedule',taskId:diaryRun.jobId}}]};
+ let diaryStreamCalls=0;
+ await assert.doesNotReject(Array.fromAsync(budgetedStream(policy,diaryStreamReq,async function*(){
+  diaryStreamCalls++;
+  yield {type:'usage',usage:{inputTokens:12,outputTokens:6}};
+  yield {type:'finish'};
+ })));
+ assert.equal(diaryStreamCalls,1,'In-flight diary budgetedStream must complete during active call');
+ assert.equal(policy.getJob(diaryRun.jobId).state,'running');
+
+ // In-flight memory reserveMaintenance() MUST NOT throw 'active-call', while new admission checks still block
+ const memContext={kind:'memory',runId:'mem-inflight-1',allowed:()=>true};
+ let memStreamCalls=0;
+ await assert.doesNotReject(Array.fromAsync(budgetedStream(policy,{messages:[]},async function*(){
+  memStreamCalls++;
+  yield {type:'finish'};
+ },memContext)));
+ assert.equal(memStreamCalls,1,'In-flight memory consolidation stream must not be killed by active call');
+ assert.equal(policy.maintenanceReason('memory'),'active-call','New memory admission still returns active-call');
+ assert.equal(policy.contactReason(),'active-call','New contact admission still returns active-call');
+ assert.throws(()=>policy.accept(diaryRun.jobId,'s-diary','in-diary-1'),/already accepted/);
+
  policy.finish(['in-diary-1'],{text:'2026-12-10 伙伴日记',completed:true});
+ assert.equal(policy.getJob(diaryRun.jobId).state,'awaiting-delivery','In-flight diary must settle to awaiting-delivery, never failed');
 
  // Delivery while call is still active -> deferred ('active-call', NOT suppressed/failed), then succeeds after hangup
  assert.equal(policy.delivery(diaryRun.jobId,{begin:true}),'active-call');
@@ -866,4 +891,39 @@ test('Stage 1 US-005: active realtime call defers browse, diary, bili-inbox, mem
  assert.equal(policy.getJob(diaryRun.jobId).state,'confirmed');
  assert.equal(policy.noticeDelivery(noticeId,{begin:true}),null);
  assert.equal(policy.noticeDelivery(noticeId,{confirmed:true}),null);
+
+ // 4. Same guarantee for an in-flight browse job: new accept() blocks during active call, but already-running browse reserve() succeeds and delivery waits for hangup
+ at=Date.parse('2026-12-11T05:00:00Z'); // Next day 13:00+08
+ const browseRun=await policy.tick({
+  dispatch:job=>{dispatches++;policy.accept(job.id,'s-browse','in-browse-1');return true;},
+  hasDiarySources:()=>false,
+ });
+ assert.equal(browseRun.state,'running');
+ assert.equal(policy.getJob(browseRun.jobId).kind,'browse');
+ setCall(true);
+ const browseStreamReq={sessionId:'s-browse',messages:[{role:'user',source:{kind:'schedule',taskId:browseRun.jobId}}]};
+ let browseStreamCalls=0;
+ await assert.doesNotReject(Array.fromAsync(budgetedStream(policy,browseStreamReq,async function*(){
+  browseStreamCalls++;
+  yield {type:'finish'};
+ })));
+ assert.equal(browseStreamCalls,1,'In-flight browse budgetedStream must complete during active call');
+ policy.finish(['in-browse-1'],{text:'2026-12-11 B站探索分享',completed:true});
+ assert.equal(policy.getJob(browseRun.jobId).state,'awaiting-delivery');
+ assert.equal(policy.delivery(browseRun.jobId,{begin:true}),'active-call');
+ setCall(false);
+ assert.equal(policy.delivery(browseRun.jobId,{begin:true}),null);
+ assert.equal(policy.delivery(browseRun.jobId,{confirmed:true}),null);
+ assert.equal(policy.getJob(browseRun.jobId).state,'confirmed');
+
+ // 5. Queued job (NOT yet accepted) MUST still be blocked by accept() when activeCall=true
+ at=Date.parse('2026-12-12T05:00:00Z');
+ let queuedJobId=null;
+ const deferredTick=await policy.tick({
+  dispatch:job=>{queuedJobId=job.id;return false;},
+  hasDiarySources:()=>false,
+ });
+ assert.equal(deferredTick.state,'deferred');
+ setCall(true);
+ assert.throws(()=>policy.accept(queuedJobId,'s-q','in-q-1'),/active-call/,'New job admission via accept() must remain blocked during active call');
 });

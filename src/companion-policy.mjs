@@ -199,12 +199,12 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return null;
  }
  const target=()=>resolveDeliveryTarget(options,{automatic:true,preferred:state.settings.proactivePlatform,available});
- function reason({message=false,externalNotice=false,kind,continuing=false,silentIcebreak=false}={}) {
+ function reason({message=false,externalNotice=false,kind,continuing=false,silentIcebreak=false,ignoreActiveCall=false}={}) {
   const s=state.settings,c=clock();
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(s.paused)return 'paused';
   if(kind==='contact'?!s.contactEnabled:!s.automatic&&!externalNotice)return kind==='contact'?'contact-disabled':'automatic-disabled';
-  if(activeCall(options))return 'active-call';
+  if(!ignoreActiveCall&&activeCall(options))return 'active-call';
   if(c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60)return 'quiet-hours';
   if(message){
    if(!silentIcebreak&&now()-state.lastOwnerAt<s.idleMinutes*60000)return 'owner-recently-active';
@@ -286,16 +286,16 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }return null;
  }
  function reserve(jobId){const job=state.jobs[jobId];assert.ok(job&&job.state==='running'&&!job.cancelRequested,'Background job is not active');
-  const blocked=reason({kind:job.kind});assert.equal(blocked,null,'Background request blocked: '+blocked);const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;
+  const blocked=reason({kind:job.kind,ignoreActiveCall:true});assert.equal(blocked,null,'Background request blocked: '+blocked);const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;
   if(Object.hasOwn(bucket.byKind,job.kind))bucket.byKind[job.kind]++;
   state.reservations[id]={jobId,kind:job.kind,date,state:'uncertain',createdAt:now()};save();return id;
  }
- function maintenanceReason(kind=null,{ignoreQuietHours=false}={}){
+ function maintenanceReason(kind=null,{ignoreQuietHours=false,ignoreActiveCall=false}={}){
   const s=state.settings;
   if(!startupStatus(options).backgroundAllowed)return 'startup-initializing';
   if(backgroundPressure())return 'memory-pressure';
   if(s.paused)return 'paused';
-  if(activeCall(options))return 'active-call';
+  if(!ignoreActiveCall&&activeCall(options))return 'active-call';
   if(!ignoreQuietHours&&isQuietHours())return 'quiet-hours';
   const blocked=budgetBlocked(kind);
   if(blocked)return blocked;
@@ -311,14 +311,14 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  }
  function reserveMaintenance(context){
   assert.ok(context?.kind==='memory'&&typeof context.runId==='string'&&context.allowed(),'Invalid memory maintenance context');
-  const blocked=maintenanceReason('memory');
+  const blocked=maintenanceReason('memory',{ignoreActiveCall:true});
   assert.equal(blocked,null,'Memory request blocked: '+blocked);
   const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.memory++;
   state.reservations[id]={kind:'memory',runId:context.runId,date,state:'uncertain',createdAt:now()};save();return id;
  }
  function reserveSocial(context){
   assert.ok(context?.kind==='qq-social'&&typeof context.runId==='string'&&context.allowed(),'Invalid QQ social context');
-  const blocked=maintenanceReason('qq_social');
+  const blocked=maintenanceReason('qq_social',{ignoreActiveCall:true});
   assert.equal(blocked,null,'QQ social request blocked: '+blocked);
   const date=clock().date,id=randomUUID(),bucket=day(date);bucket.modelRequests++;bucket.byKind.qq_social++;
   state.reservations[id]={kind:'qq-social',runId:context.runId,date,state:'uncertain',createdAt:now()};save();return id;

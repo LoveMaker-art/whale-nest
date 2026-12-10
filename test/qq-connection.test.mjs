@@ -7,8 +7,8 @@ import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {createQQGateway} from '../src/qq-gateway.mjs';
 import {createQQConnection} from '../src/qq-connection.mjs';
-import {qqManagementMessage} from '../src/qq-management-message.mjs';
-import {qqManagementPrompt} from '../src/companion.mjs';
+import {qqManagementMessage,qqManagementFallback} from '../src/qq-management-message.mjs';
+import {qqManagementPrompt,qqChannelGuidancePrompt} from '../src/companion.mjs';
 import {applyQQTransition,finishQQTransition,recoverQQTransition,qqManagementFile} from '../src/qq-transition.mjs';
 import {reloadQQConnection} from '../src/qq-reload.mjs';
 import {writeState,readState} from '../src/state.mjs';
@@ -707,4 +707,32 @@ test('reconcileStaleTransition settles legacy queued records missing queuedAt vi
   assert.equal(settled.change.reload,'reload-expired');
   const retried=await manager.execute({action:'disconnect',confirm:true},f.actor('重试','leg-5'));
   assert.equal(retried.change.state,'queued','Legacy stuck record must no longer permanently lock companion_qq');
+});
+
+test('Stage 2 US-003 & US-006: pre-binding prompt/tool/fallback include bot QQ alt account & risk fallback, and QQ channel guidance signposts ClawChat without private links',async t=>{
+  const prompt=qqManagementPrompt('鲸鱼娘');
+  assert.match(prompt,/小号/);
+  assert.match(prompt,/风控/);
+  assert.match(prompt,/ClawChat.*兜底/);
+
+  const f=fixture(t);
+  const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native});
+  t.after(()=>manager.close());
+  const tool=manager.tool(f.actor().route,'cc-session');
+  assert.match(tool.description,/小号/);
+  assert.match(tool.description,/风控/);
+  assert.match(tool.description,/ClawChat/);
+
+  const initialMsg=qqManagementMessage({configured:true});
+  assert.match(initialMsg,/小号/);
+  assert.match(initialMsg,/风控.*ClawChat|ClawChat.*兜底/);
+  const qrFallback=qqManagementFallback({qrDelivery:'delivered'});
+  assert.match(qrFallback,/小号/);
+  assert.match(qrFallback,/风控.*ClawChat|ClawChat.*兜底/);
+
+  const qqGuide=qqChannelGuidancePrompt();
+  assert.match(qqGuide,/实时语音电话|实时语音通话/);
+  assert.match(qqGuide,/精修|哼唱/);
+  assert.match(qqGuide,/ClawChat/);
+  assert.match(qqGuide,/8897.*8898|私有.*链接/);
 });

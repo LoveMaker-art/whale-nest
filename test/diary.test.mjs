@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {createActivities} from '../src/activities.mjs';
 import {createDiary} from '../src/diary.mjs';
 import {createDiaryPublisher} from '../src/diary-publisher.mjs';
+import {createCompanionService} from '../src/companion-service.mjs';
 import {parseSubtitle} from '../src/bili-subtitles.mjs';
 import {hash,ownerScope,routeKey,senderKey} from '../src/routing.mjs';
 async function fixture(t){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-diary-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));let at=Date.parse('2026-11-13T10:00:00Z');
@@ -155,4 +156,84 @@ test('diary material bounds visits and returned subtitle pages while keeping old
  material=activities.diarySources({date:'2026-11-13'})[0].material;assert.deepEqual(material.subtitle.pages,[]);assert.equal(material.subtitle.completeRead,false);assert.match(material.summary,/第0段/);
  for(let i=0;i<21;i++)activities.recordRead({info,subtitle:'',digest:'已读摘要',comments:[],coverage:{}},{sessionId:'s',requestId:'visit-'+i});
  assert.equal(activities.diarySources({date:'2026-11-13'}).length,20);
+});
+
+test('Stage 2 US-004: companion_diary read-only queries default platform by current private channel while publish/unpublish still require explicit platform',async t=>{
+ const f=await fixture(t);
+ const qq={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ const options={...f.options,owners:[f.route,qq],clawchat:{...f.options.clawchat,delivery:{connectBin:'/bin/false',configPath:join(f.options.dataDir,'connect.json')}},qq:{enabled:true}};
+ await f.activities.run({query:'今日海洋',requestId:'today',sessionId:'s'});
+ const service=createCompanionService(options,f.route,{
+  activities:f.activities,
+  now:f.now,
+  composeDiary:async()=>({text:'私人日记正文 PRIVATE_BODY_NEVER_LEAK'}),
+  getQzone:()=>({config:()=>({enabled:true,dryRun:false,diary:{visibility:'friends'}}),connected:()=>true}),
+  publisherRun:async()=>({stdout:JSON.stringify({status:'succeeded',result:{'moment.visibility':['owner'],'moment.publish':'allow','moment.delete':'allow',permission_windows:{}}})}),
+  getRoute:sessionId=>sessionId==='qq-dm'?qq:f.route,
+ });
+ const diaryTool=service.tools().find(tool=>tool.name==='companion_diary');
+ const makeSession=(id,kind='user')=>({
+  id,
+  seq:1,
+  eventAt:i=>i===0
+   ?{type:'user/message',data:{message:{id:'u-'+id,source:kind==='aurabot'?{kind:'aurabot',speaker:{role:'owner',chat:'private'}}:{kind:'user'}}}}
+   :{type:'assistant/message',data:{message:{id:'a-'+id,content:[{type:'tool-call',id:'call-'+id}]}}},
+ });
+ const qqCtx={callId:'call-qq-dm',agent:{session:makeSession('qq-dm','aurabot')}};
+ const ccCtx={callId:'call-cc-dm',agent:{session:makeSession('cc-dm','user')}};
+
+ // Write diary first
+ const written=await diaryTool.execute({action:'write',date:'2026-11-13'},ccCtx);
+ assert.equal(written.ok,true);
+
+ // QQ private chat omitting platform -> defaults to qq (QZone)
+ const qqPreview=await diaryTool.execute({action:'publication_preview',date:'2026-11-13'},qqCtx);
+ assert.equal(qqPreview.ok,true);
+ assert.equal(qqPreview.platform,'qq');
+ assert.equal(qqPreview.visibility,'friends');
+ assert.doesNotMatch(qqPreview.text,/PRIVATE_BODY_NEVER_LEAK/);
+
+ const qqPerms=await diaryTool.execute({action:'publication_permissions'},qqCtx);
+ assert.equal(qqPerms.ok,true);
+ assert.equal(qqPerms.platform,'qq');
+
+ const qqStatus=await diaryTool.execute({action:'publication_status',date:'2026-11-13'},qqCtx);
+ assert.equal(qqStatus.platform,'qq');
+ assert.equal(qqStatus.state,'not-published');
+
+ // ClawChat private chat omitting platform -> defaults to clawchat
+ const ccPreview=await diaryTool.execute({action:'publication_preview',date:'2026-11-13'},ccCtx);
+ assert.equal(ccPreview.ok,true);
+ assert.equal(ccPreview.platform,undefined);
+ assert.equal(ccPreview.audience,'owner');
+
+ const ccPerms=await diaryTool.execute({action:'publication_permissions'},ccCtx);
+ assert.equal(ccPerms.ok,true);
+ assert.equal(ccPerms.platform,undefined);
+
+ const ccStatus=await diaryTool.execute({action:'publication_status',date:'2026-11-13'},ccCtx);
+ assert.equal(ccStatus.platform,undefined);
+ assert.equal(ccStatus.state,'not-published');
+
+ // Explicit platform still overrides channel default
+ const explicitCCOnQQ=await diaryTool.execute({action:'publication_preview',platform:'clawchat',date:'2026-11-13'},qqCtx);
+ assert.equal(explicitCCOnQQ.ok,true);
+ assert.equal(explicitCCOnQQ.audience,'owner');
+ const explicitQQOnCC=await diaryTool.execute({action:'publication_preview',platform:'qq',date:'2026-11-13'},ccCtx);
+ assert.equal(explicitQQOnCC.ok,true);
+ assert.equal(explicitQQOnCC.platform,'qq');
+
+ // publish / unpublish omitting platform MUST still reject on BOTH channels
+ const qqPub=await diaryTool.execute({action:'publish',date:'2026-11-13',approvedText:qqPreview.text,visibility:'friends'},qqCtx);
+ assert.equal(qqPub.ok,false);
+ assert.match(qqPub.message,/明确指定平台/);
+ const qqUnpub=await diaryTool.execute({action:'unpublish',date:'2026-11-13'},qqCtx);
+ assert.equal(qqUnpub.ok,false);
+ assert.match(qqUnpub.message,/明确指定平台/);
+ const ccPub=await diaryTool.execute({action:'publish',date:'2026-11-13',approvedText:ccPreview.text},ccCtx);
+ assert.equal(ccPub.ok,false);
+ assert.match(ccPub.message,/明确指定平台/);
+ const ccUnpub=await diaryTool.execute({action:'unpublish',date:'2026-11-13'},ccCtx);
+ assert.equal(ccUnpub.ok,false);
+ assert.match(ccUnpub.message,/明确指定平台/);
 });

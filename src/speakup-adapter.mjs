@@ -8,6 +8,8 @@ import {readOwnerName} from './addressing.mjs';
 import originalSpeakUp from './aurabot-speakup.generated.mjs';
 
 const privateCallPortUrlPattern=/https?:\/\/[^\s]*:8897(?:\/[^\s]*)?/gi;
+const QQ_ONBOARDING_MARKER='【一次性的接入提示，不是主人发言】';
+const QQ_ONBOARDING_GUIDE=`${QQ_ONBOARDING_MARKER}这是连上 QQ 后主人首次在 QQ 私聊找你。本轮正常回复后，按你当前的人格和自然口语顺口交代双端分工并给出建议（大意：QQ 这边连好啦，以后日常我就在 QQ 陪你唠嗑水群，想打实时语音电话或去网页精修歌曲再回 ClawChat 找我，平时主动消息我也默认改发这边行不？）。未回答保持当前设置，以后绝不反复追问；选择平台不自动开启任何功能，严禁输出任何私有链接。主人回答后可用 companion_settings 更新 proactivePlatform。`;
 
 /** Original topic/timing strategy with shared state and two dispatch adapters. */
 export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,prepareContactPrompt=null,contactText=t=>t,onContactConfirmed=null,lifeEvents=null,now=Date.now,random=Math.random}) {
@@ -154,11 +156,51 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
       }
     },
     ownerGuide({text}){
-      if(text.includes('运维自测'))return '';
-      const guide=policy.qqOnboarding();
-      return guide?'【一次性的接入提示，不是主人发言】本轮正常回复后顺口问：QQ这边也能聊啦，以后主动消息发QQ还是ClawChat？未回答保持当前设置，不反复问；选择平台不自动开启任何功能。主人回答后可用companion_settings更新proactivePlatform。':'';
+      if(String(text??'').includes('运维自测'))return '';
+      const pending=policy.qqOnboardingPending?.();
+      if(!pending){
+        if(!policy.status().qqOnboarding&&policy.qqPlatformChosen?.()){
+          policy.skipQQOnboarding?.('proactive-platform-qq');
+        }
+        return '';
+      }
+      return QQ_ONBOARDING_GUIDE;
+    },
+    completeOwnerGuide(session,event){
+      if(event?.type!=='turn/end'||event.data?.reason?.kind!=='completed')return false;
+      if(!policy.qqOnboardingPending?.())return false;
+      const native=getNative?.();
+      const chatId=native?.hub?.chatOfSession?.(String(session?.id??''));
+      if(chatId!==ownerChat())return false;
+      if(!session||typeof session.eventAt!=='function'||!Number.isInteger(session.seq))return false;
+      const events=[];
+      for(let n=session.seq;n>=0;n--){
+        const e=session.eventAt(n);
+        if(!e)continue;
+        events.unshift(e);
+        if(e.type==='turn/start')break;
+      }
+      const hasGuide=events.some(e=>{
+        if(e.type!=='user/message')return false;
+        const msg=e.data?.message??e.data;
+        const src=msg?.source;
+        if(src?.kind!=='aurabot'||src.taskId||src.speaker?.role!=='owner')return false;
+        const content=Array.isArray(msg?.content)?msg.content:[];
+        return content.some(b=>b?.type==='text'&&typeof b.text==='string'&&b.text.includes(QQ_ONBOARDING_MARKER));
+      });
+      if(!hasGuide)return false;
+      const finalReply=events.findLast(e=>{
+        if(e.type!=='assistant/message'||e.data?.interrupted)return false;
+        const msg=e.data?.message??e.data;
+        const content=Array.isArray(msg?.content)?msg.content:[];
+        if(content.some(b=>b&&(b.type==='tool-call'||b.type==='tool_use')))return false;
+        return content.some(b=>b?.type==='text'&&typeof b.text==='string'&&b.text.trim().length>0);
+      });
+      if(!finalReply)return false;
+      return Boolean(policy.completeQQOnboarding?.());
     },
   };
+  const offSessionEvent=ctx?.on?.('session/event',(session,event)=>{background.completeOwnerGuide(session,event);});
   async function resume(){
     if(stopped)return;
     for(const job of policy.pendingContacts()){
@@ -167,5 +209,5 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
         return track(sendPrepared(job,()=>getNative().hub.deliver(ownerChat(),sanitizeQQContactText(job.reply),{own:true,backgroundJob:job.id})));
     }
   }
-  return {wrapModule,background,resume,async dispose(){stopped=true;await Promise.allSettled([...flights]);}};
+  return {wrapModule,background,resume,async dispose(){stopped=true;offSessionEvent?.();await Promise.allSettled([...flights]);}};
 }

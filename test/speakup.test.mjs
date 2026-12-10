@@ -487,3 +487,96 @@ test('Stage 1 US-002: verified QQ owner private text supersedes pending call inv
  adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'qq-real-1',text:'在开会呢，晚点打给你'});
  assert.equal(activePendingInvite(f.options,{now:f.now()})?.id,inv2.id,'Replayed QQ message ID must not cancel a newer invite');
 });
+
+test('Stage 2 US-003: QQ onboarding guide is read-only before inference, consumes only after completed reply, and skips when QQ already chosen or legacy QQ session exists',async t=>{
+ // 1. Read-only ownerGuide before inference; failed/empty turn does NOT consume; completed turn consumes once
+ {
+  const f=await fixture(t);
+  let sessionListener;
+  const fakeCtx={on(ev,fn){if(ev==='session/event')sessionListener=fn;return()=>{};}};
+  const adapter=createSpeakUpAdapter(fakeCtx,f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({hub:{chatOfSession:id=>id==='qq-owner-sess'?'private:10000001':null}}),
+  });
+  t.after(()=>adapter.dispose());
+
+  // Self-test returns empty without touching qqOnboarding
+  assert.equal(adapter.background.ownerGuide({text:'运维自测：ping'}),'');
+  assert.equal(f.policy.status().qqOnboarding,null);
+
+  // First call returns upgraded dual-channel division guide WITHOUT prematurely writing 'offered'
+  const g1=adapter.background.ownerGuide({text:'你好呀'});
+  assert.match(g1,/一次性的接入提示/);
+  assert.match(g1,/实时语音电话|网页精修/);
+  assert.match(g1,/ClawChat/);
+  assert.equal(f.policy.status().qqOnboarding,null,'ownerGuide must be read-only before model completion');
+
+  // Calling ownerGuide again (e.g. after a failed inference) STILL returns the guide
+  const makeTurnSession=(events)=>({id:'qq-owner-sess',seq:events.length-1,eventAt:i=>events[i]});
+  const failedEvents=[
+   {type:'turn/start',data:{turn:1}},
+   {type:'user/message',data:{message:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'你好呀'},{type:'text',text:g1}]}}},
+   {type:'turn/end',data:{turn:1,reason:{kind:'error'}}},
+  ];
+  sessionListener(makeTurnSession(failedEvents),failedEvents.at(-1));
+  assert.equal(f.policy.status().qqOnboarding,null,'Failed turn must not consume QQ onboarding');
+  assert.ok(adapter.background.ownerGuide({text:'重来一次'}).includes('一次性的接入提示'));
+
+  // Completed turn with empty reply text must NOT consume
+  const emptyEvents=[
+   {type:'turn/start',data:{turn:2}},
+   {type:'user/message',data:{message:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'重来一次'},{type:'text',text:g1}]}}},
+   {type:'assistant/message',data:{turn:2,message:{content:[{type:'text',text:'   '}]}}},
+   {type:'turn/end',data:{turn:2,reason:{kind:'completed'}}},
+  ];
+  sessionListener(makeTurnSession(emptyEvents),emptyEvents.at(-1));
+  assert.equal(f.policy.status().qqOnboarding,null,'Empty reply must not consume QQ onboarding');
+
+  // Completed turn with real reply text consumes QQ onboarding and subsequent turns get empty string
+  const okEvents=[
+   {type:'turn/start',data:{turn:3}},
+   {type:'user/message',data:{message:{source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'你好呀'},{type:'text',text:g1}]}}},
+   {type:'assistant/message',data:{turn:3,message:{content:[{type:'text',text:'QQ这边连好啦，以后日常在这边聊，想打电话再回ClawChat呀！'}]}}},
+   {type:'turn/end',data:{turn:3,reason:{kind:'completed'}}},
+  ];
+  sessionListener(makeTurnSession(okEvents),okEvents.at(-1));
+  assert.equal(f.policy.status().qqOnboarding?.state,'offered');
+  assert.equal(adapter.background.ownerGuide({text:'下一句'}),'');
+ }
+
+ // 2. Owner already chose proactivePlatform='qq' in ClawChat -> skips onboarding
+ {
+  const f=await fixture(t);
+  f.policy.configure({proactivePlatform:'qq'});
+  const adapter=createSpeakUpAdapter({},f.options,{
+   policy:f.policy,now:f.now,
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  assert.equal(adapter.background.ownerGuide({text:'第一次在QQ发消息'}),'');
+  assert.equal(f.policy.status().qqOnboarding?.state,'skipped');
+ }
+
+ // 3. Legacy instance with existing aurabot/sessions.json private QQ history -> skips on boot
+ {
+  const dataDir=await mkdtemp(join(tmpdir(),'whalenest-legacy-qq-onboard-'));
+  t.after(()=>rm(dataDir,{recursive:true,force:true}));
+  await mkdir(join(dataDir,'aurabot'),{recursive:true});
+  await writeFile(join(dataDir,'aurabot','sessions.json'),JSON.stringify({chats:{'private:10000001':{sessionId:'legacy-qq-sess'}}}));
+  const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+  const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+  const options={instanceId:'legacy-qq',dataDir,owners:[cc,qq],clawchat:{route:cc},qq:{enabled:true}};
+  const policy=createCompanionPolicy(options,cc,{now:()=>Date.parse('2026-12-08T04:00:00Z'),available:()=>true});
+  assert.equal(policy.status().qqOnboarding?.state,'skipped');
+  assert.equal(policy.status().qqOnboarding?.reason,'legacy-qq-history');
+  const adapter=createSpeakUpAdapter({},options,{
+   policy,now:()=>Date.parse('2026-12-08T04:00:00Z'),
+   getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+   getNative:()=>({}),
+  });
+  t.after(()=>adapter.dispose());
+  assert.equal(adapter.background.ownerGuide({text:'老用户回来聊天'}),'');
+ }
+});

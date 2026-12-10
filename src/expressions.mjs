@@ -103,7 +103,10 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
     const text=final?textOf(messageOf(final)):'';
     const manualMedia=events.some(e=>e.type==='assistant/message'&&messageOf(e).content.some(b=>{
       if(b.type!=='tool-call')return false;
-      if(['send_voice','send_media','draw_image','companion_qq','companion_update'].includes(b.name))return true;
+      if(['send_voice','send_media','draw_image','qq_send_shot','companion_qq','companion_update'].includes(b.name))return true;
+      if(b.name==='companion_songs'){
+        try{return ['send','file'].includes((typeof b.arguments==='string'?JSON.parse(b.arguments):b.arguments)?.action);}catch{return true;}
+      }
       if(!['companion_stickers','companion_paintings'].includes(b.name))return false;
       try{return (typeof b.arguments==='string'?JSON.parse(b.arguments):b.arguments)?.action==='send';}catch{return true;}
     }));

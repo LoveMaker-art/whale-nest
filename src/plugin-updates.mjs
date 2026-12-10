@@ -312,8 +312,11 @@ export function createPluginUpdates(options, configPath, {
     if(['confirm','confirm_joint'].includes(action)&&latest?.release.version===args.version&&!['failed','rolled-back','cancelled'].includes(progress(latest).phase)){
       const {parent,value}=activeProgress(latest);
       if(parent.phase==='scheduled'){
+        const canSwitchRoute=!latest.authorization;
+        const nextRoute=canSwitchRoute?structuredClone(route):latest.route;
+        const routeChanged=canSwitchRoute&&hash(latest.route)!==hash(nextRoute);
         if(schedule==='now'){
-          const updated={...latest,schedule:'now'};
+          const updated={...latest,route:nextRoute,schedule:'now'};
           delete updated.deferIdleMs;delete updated.expiresAt;
           writeState(files.request,updated);
           writeState(updateProgress(options,latest.id),{...parent,phase:'queued',schedule:'now',effectiveSchedule:undefined,expiresAt:undefined,reason:undefined,updatedAt:now()});
@@ -321,9 +324,14 @@ export function createPluginUpdates(options, configPath, {
         }
         if(schedule!==(latest.schedule??'idle')){
           const expiresAt=now()+OFFPEAK_TTL_MS,effectiveSchedule=effectiveScheduleFor(schedule);
-          const updated={...latest,schedule,deferIdleMs:OFFPEAK_IDLE_MS,expiresAt};
+          const updated={...latest,route:nextRoute,schedule,deferIdleMs:OFFPEAK_IDLE_MS,expiresAt};
           writeState(files.request,updated);
           writeState(updateProgress(options,latest.id),{...parent,phase:'scheduled',schedule,effectiveSchedule,expiresAt,updatedAt:now()});
+          return view(updated);
+        }
+        if(routeChanged){
+          const updated={...latest,route:nextRoute};
+          writeState(files.request,updated);
           return view(updated);
         }
         return view(latest);

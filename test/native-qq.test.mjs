@@ -171,3 +171,67 @@ test('QQ-only tools, profile and request modules run in the original Hub and sta
  const before=mock.calls.filter(c=>['get_qzone_feeds','comment_qzone','like_qzone'].includes(c.action)).length;assert.equal(before,0,'Loading the social module never starts an automatic run');
  await bridge.close();bridge=await bootBridge(directory);t.after(()=>bridge.close());const after=await bridge.control('nativeState');assert.equal(after.modules.filter(n=>n==='contacts').length,1);cfg=JSON.parse(await readFile(join(data,'config.json'),'utf8'));assert.equal(cfg.qzoneSocial.enabled,false);assert.ok(cfg.allow.private.includes('10000003'));assert.deepEqual(JSON.parse(await readFile(join(data,'modules-data/contacts/group-requests.json'),'utf8')),[]);
 });
+
+test('Stage 2 US-003 & US-006 native: failed QQ first turn preserves onboarding guide until completion, already-selected QQ skips guide, and QQ owner prompt signposts ClawChat without private links',{timeout:90000},async t=>{
+ // 1. Failed first QQ DM keeps qqOnboarding unconsumed; next completed turn consumes it; QQ owner prompt has colloquial ClawChat signposting while group chat does not
+ {
+  const f=await linkedFixture(t,{loginDelayMs:0});
+  await f.bridge.control('nativeConfigure',{allow:{private:[],groups:['30000001']}});
+  const sent=()=>f.mock.calls.filter(row=>row.action==='send_private_msg');
+  const readTrace=async()=>(await readFile(join(f.directory.root,'trace.jsonl'),'utf8').catch(()=>'')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  const push=(id,text)=>f.mock.push({post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:id,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text}}],sender:{user_id:10000001,nickname:'主人'}});
+  await until(()=>f.mock.calls.some(row=>row.action==='get_login_info'));
+
+  // Turn 1 fails mid-inference -> onboarding guide MUST NOT be consumed
+  push(5101,'初次见面 FAIL_TURN');
+  await until(async()=>(await readTrace()).some(r=>JSON.stringify(r.messages).includes('FAIL_TURN')));
+  await delay(300);
+  assert.equal(sent().length,0);
+  assert.equal((await f.bridge.control('policyState')).qqOnboarding,null,'Failed first QQ turn must not consume onboarding');
+
+  // Turn 2 completes -> onboarding guide injected and consumed on completion; QQ owner system prompt has ClawChat signposting
+  push(5102,'这次正常聊一句');
+  await until(()=>sent().length===1);
+  assert.equal((await f.bridge.control('policyState')).qqOnboarding?.state,'offered');
+  const tracesAfter2=await readTrace();
+  const t2=tracesAfter2.findLast(r=>r.messages.some(m=>m.role==='user'&&JSON.stringify(m.content).includes('这次正常聊一句')));
+  assert.ok(t2);
+  const t2User=t2.messages.findLast(m=>m.role==='user'&&JSON.stringify(m.content).includes('这次正常聊一句'));
+  assert.ok(JSON.stringify(t2User.content).includes('一次性的接入提示'),'Second turn after failure must still inject onboarding guide');
+  const t2System=JSON.stringify(t2.messages.filter(m=>m.role==='system'||m.source?.kind==='runtime-context'));
+  assert.match(t2System,/QQ 私聊双端指路/);
+  assert.match(t2System,/8897.*8898|私有网页/);
+
+  // Turn 3 -> onboarding guide is NOT injected again
+  push(5103,'第三句正常聊天');
+  await until(()=>sent().length===2);
+  const tracesAfter3=await readTrace();
+  const t3User=tracesAfter3.at(-1).messages.findLast(m=>m.role==='user'&&JSON.stringify(m.content).includes('第三句正常聊天'));
+  assert.equal(JSON.stringify(t3User.content).includes('一次性的接入提示'),false,'Completed onboarding must not repeat on subsequent turns');
+
+  // Group chat must NOT leak owner ClawChat signposting prompt
+  const gSent=()=>f.mock.calls.filter(row=>row.action==='send_group_msg');
+  f.mock.push({post_type:'message',message_type:'group',self_id:20000002,user_id:10000003,group_id:30000001,message_id:5104,time:Math.floor(Date.now()/1000),message:[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:'群里打个招呼'}}],sender:{user_id:10000003,nickname:'群友',role:'member'}});
+  await until(()=>gSent().length===1);
+  const gTrace=(await readTrace()).at(-1);
+  const gSystem=JSON.stringify(gTrace.messages.filter(m=>m.role==='system'||m.source?.kind==='runtime-context'));
+  assert.equal(gSystem.includes('QQ 私聊双端指路'),false,'Group chat must not receive owner ClawChat signposting');
+ }
+
+ // 2. Owner already switched proactivePlatform='qq' in ClawChat before first QQ chat -> skips onboarding guide
+ {
+  const f=await linkedFixture(t,{loginDelayMs:0});
+  const sent=()=>f.mock.calls.filter(row=>row.action==='send_private_msg');
+  const readTrace=async()=>(await readFile(join(f.directory.root,'trace.jsonl'),'utf8').catch(()=>'')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  await until(()=>f.mock.calls.some(row=>row.action==='get_login_info'));
+  const cc='preselect-qq-cc';
+  await f.bridge.request('create',{sessionId:cc,whalenestChatId:'dm-alice',cwd:f.directory.root,model:f.directory.options.model});
+  await f.bridge.turn(cc,'cc-set-qq',call('companion_settings',{action:'update',proactivePlatform:'qq'}));
+  assert.equal((await f.bridge.control('policyState')).settings.proactivePlatform,'qq');
+  f.mock.push({post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:5201,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text:'我已经在ClawChat选好QQ啦'}}],sender:{user_id:10000001,nickname:'主人'}});
+  await until(()=>sent().length===1);
+  const traces=await readTrace();
+  assert.equal(traces.some(r=>JSON.stringify(r.messages).includes('一次性的接入提示')),false,'Pre-selected QQ must skip onboarding guide');
+  assert.equal((await f.bridge.control('policyState')).qqOnboarding?.state,'skipped');
+ }
+});

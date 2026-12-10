@@ -26,12 +26,12 @@ export function qqManagementMessage(value) {
   if(value.login?.state==='waiting'&&value.login?.delivery?.state==='confirmed')return 'QQ正在等待扫码登录，手机确认后会自动核验并通知你。';
   if(value.binding)return 'QQ账号已关联，聊天通道尚未核实可用。正在检查连接结果。';
   if(value.login?.state==='online')return `${value.login.botNickname ? `机器人QQ「${value.login.botNickname}」` : '机器人QQ'}已登录。下一步请告诉我你用来聊天的个人QQ号，完成主人关联。`;
-  return value.configured?'QQ尚未连接，可以在这里发起QQ登录。':'QQ接入尚未配置，请先完成实例的QQ接入配置。';
+  return value.configured?'QQ尚未连接，可以在这里发起QQ登录（需自备一个专门给我的机器人QQ小号；若日后QQ遇到风控掉线，随时可回ClawChat找我兜底）。':'QQ接入尚未配置，请先完成实例的QQ接入配置。';
 }
 
 /** Render known outcomes if the current ClawChat turn has no model answer. */
 export function qqManagementFallback(result) {
-  if (result.qrDelivery === 'delivered') return '二维码发给你了。用准备给我的那个QQ扫码，在手机上确认后我会继续检查。';
+  if (result.qrDelivery === 'delivered') return '二维码发给你了。用准备给我的机器人QQ小号扫码，在手机上确认后我会继续检查；之后若QQ遇到风控掉线，随时回ClawChat找我兜底就行。';
   if (result.qrDelivery === 'send-failed') return '二维码准备好了，但这次没发出去。你可以让我刷新一下。';
   if (result.qrDelivery === 'unconfirmed') return '二维码是否送到还需要确认。你可以先看看聊天里有没有收到。';
   if (result.qrDelivery === 'preparation-failed') return result.login?.state === 'attention-required'

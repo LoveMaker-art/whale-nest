@@ -39,6 +39,17 @@ function derivePrologueStage(o){
  return 'echo_pending';
 }
 const emptyByKind=()=>({contact:0,browse:0,diary:0,memory:0,call_summary:0,reply_notice:0,qq_social:0});
+function hasHistoricalQQPrivateSessions(dataDir,options){
+ const qqSessions=readState(join(dataDir,'aurabot','sessions.json'),null);
+ if(!qqSessions||typeof qqSessions!=='object')return false;
+ const chats=qqSessions.chats&&typeof qqSessions.chats==='object'?qqSessions.chats:qqSessions;
+ const qqOwners=new Set((options.owners??[]).filter(o=>o.channel==='qq').map(o=>`private:${o.sender}`));
+ for(const [key,value] of Object.entries(chats)){
+  if(!key.startsWith('private:')||!value)continue;
+  if(qqOwners.size===0||qqOwners.has(key))return true;
+ }
+ return false;
+}
 function hasHistoricalSessions(dataDir){
  const rt=readState(join(dataDir,'runtime.json'),null);
  if(rt&&['sessions','externalRoutes','inputs','externalInputs','outbox'].some(k=>rt[k]&&Object.keys(rt[k]).length>0))return true;
@@ -112,6 +123,12 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   job.cancelRequested=true;job.state='cancelled';job.retiredReason='original-speakup-replaces-share';
  }
  const qqConfigured=options.qq?.enabled===true&&options.owners?.some(o=>o.channel==='qq');
+ if(!state.qqOnboarding&&qqConfigured&&!state.qqOnboardingLegacyChecked){
+  if(hasHistoricalQQPrivateSessions(dataDir,options)){
+   state.qqOnboarding={id:'whalenest-qq-guide-'+hash(scope),at:now(),state:'skipped',reason:'legacy-qq-history'};
+  }
+  state.qqOnboardingLegacyChecked=true;
+ }
  if(state.settings.proactivePlatform==='qq'&&!qqConfigured&&options.clawchat?.route){
   state.settings.proactivePlatform='clawchat';
   state.proactiveGeneration=(state.proactiveGeneration??0)+1;
@@ -216,6 +233,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   assert.ok(Array.isArray(next.interests)&&next.interests.length<=10&&next.interests.every(x=>typeof x==='string'&&x.trim()&&x.length<=100),'Provide up to 10 short interests');
   next.interests=next.interests.map(x=>x.trim());const previous=state.settings;state.settings=next;
   if(previous.proactivePlatform!==next.proactivePlatform)state.proactiveGeneration=(state.proactiveGeneration??0)+1;
+  if(next.proactivePlatform==='qq')state.qqPlatformChosen=true;
   if(next.cooldownMinutes<previous.cooldownMinutes&&state.contact?.nextAt){
    const base=Math.max(state.contact.last||0,state.lastAutomaticAt||0);
    state.contact.nextAt=Math.min(state.contact.nextAt,(base||now())+next.cooldownMinutes*60000);
@@ -590,6 +608,10 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   catch(error){job.state=job.inputId?'uncertain':'failed';if(job.state==='uncertain')job.uncertainAt??=now();if(isIcebreak&&job.state==='uncertain'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='uncertain';save();throw error;}
  }
  function qqOnboarding(){if(state.qqOnboarding)return null;state.qqOnboarding={id:'whalenest-qq-guide-'+hash(scope),at:now(),state:'offered'};save();return {...state.qqOnboarding};}
+ function qqOnboardingPending(){if(state.qqOnboarding)return null;if(state.settings.proactivePlatform==='qq'||state.qqPlatformChosen)return null;return {id:'whalenest-qq-guide-'+hash(scope),state:'pending'};}
+ function skipQQOnboarding(reason='skipped'){if(state.qqOnboarding)return null;state.qqOnboarding={id:'whalenest-qq-guide-'+hash(scope),at:now(),state:'skipped',reason};save();return {...state.qqOnboarding};}
+ function completeQQOnboarding(){if(state.qqOnboarding)return null;state.qqOnboarding={id:'whalenest-qq-guide-'+hash(scope),at:now(),state:'offered',completedAt:now()};save();return {...state.qqOnboarding};}
+ function qqPlatformChosen(){return state.settings.proactivePlatform==='qq'||Boolean(state.qqPlatformChosen);}
  function nativeReceipt(id,{messageId,error,attempt=false,done=false,incomplete=false}={}){
   const job=state.jobs[id];assert.ok(job,'Unknown native delivery');job.nativeReceipts??=[];
   if(attempt)job.nativeAttempts=(job.nativeAttempts??0)+1;
@@ -605,7 +627,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }
   save();return structuredClone(job);
  }
- return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,prologueHintStage,markOwnerNamed,completePrologueTurn,shouldInjectCallHint,markCallHintDone,shouldInjectPrologueEcho,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&isBlockingJob(j))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&isBlockingJob(j))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&isBlockingJob(j))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
+ return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,prologueHintStage,markOwnerNamed,completePrologueTurn,shouldInjectCallHint,markCallHintDone,shouldInjectPrologueEcho,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,qqOnboardingPending,skipQQOnboarding,completeQQOnboarding,qqPlatformChosen,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&isBlockingJob(j))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&isBlockingJob(j))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&isBlockingJob(j))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
 }
 
 export async function* budgetedStream(policy,request,next,maintenance,background){

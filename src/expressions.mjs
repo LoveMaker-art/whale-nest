@@ -18,11 +18,22 @@ import {activeCall} from './call-state.mjs';
 
 const textOnlyRequest=text=>/(?:不要|不用|别|只用|仅用).{0,6}语音|文字回复|打字回复|只看文字|仅看文字/.test(text??'');
 
+const commonAcronyms=/\b(?:API|SDK|HTTP|HTTPS|JSON|YAML|HTML|CSS|URL|URI|CLI|GUI|CPU|GPU|RAM|SSD|SQL|DNS|TCP|UDP|SSH|TLS|SSL|JWT|QQ|PPT|PDF|PNG|JPG|GIF|MP3|MP4|WAV|PCM|TTS|ASR|AI|LLM|DSH|PR|CI|CD|UI|UX|OS|ID|IP|OK|KFC|LOL|VIP|APP|PC|TV|BGM|MV)\b/g;
+
 export function isLikelyNonChineseReply(text){
   const value=String(text??'').trim();
   if(!value)return false;
-  if(/\p{Script=Han}/u.test(value))return false;
-  return /\p{Script=Latin}/u.test(value);
+  if(!/\p{Script=Han}/u.test(value))return /\p{Script=Latin}/u.test(value);
+  const cleaned=value
+    .replace(/```[\s\S]*?```/g,' ')
+    .replace(/`[^`]*`/g,' ')
+    .replace(/!?\[[^\]]*\]\([^)]*\)/g,' ')
+    .replace(/https?:\/\/\S+/gi,' ')
+    .replace(/\bwww\.\S+/gi,' ')
+    .replace(commonAcronyms,' ');
+  const latin=(cleaned.match(/\p{Script=Latin}/gu)??[]).length;
+  const han=(cleaned.match(/\p{Script=Han}/gu)??[]).length;
+  return latin>=24&&han<latin*0.15;
 }
 
 const messageOf=e=>e.data.message??e.data;

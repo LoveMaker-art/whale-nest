@@ -156,14 +156,27 @@ export function applyQQTransition(options, configPath) {
   const policyFile = join(root, 'companion-policy.json');
   if (existsSync(policyFile)) {
     const policyState = readState(policyFile, null);
-    if (policyState?.jobs && typeof policyState.jobs === 'object') {
+    if (policyState && typeof policyState === 'object') {
       let policyChanged = false;
-      for (const policyJob of Object.values(policyState.jobs)) {
-        if (!policyJob || typeof policyJob !== 'object' || policyJob.state !== 'awaiting-delivery' || policyJob.deliveryHeld) continue;
-        if (suppressedJobIds.has(policyJob.id) || policyJob.route?.channel === 'qq') {
-          policyJob.state = 'suppressed';
-          policyJob.reason = 'qq-association-changed';
-          policyChanged = true;
+      const revertingFromQQ = !linking && policyState.settings?.proactivePlatform === 'qq';
+      if (revertingFromQQ) {
+        policyState.settings = {...policyState.settings, proactivePlatform: 'clawchat'};
+        policyState.proactiveGeneration = (policyState.proactiveGeneration ?? 0) + 1;
+        policyChanged = true;
+      }
+      if (policyState.jobs && typeof policyState.jobs === 'object') {
+        for (const policyJob of Object.values(policyState.jobs)) {
+          if (!policyJob || typeof policyJob !== 'object' || policyJob.deliveryHeld) continue;
+          const matchesSuppressed = policyJob.state === 'awaiting-delivery'
+            && (suppressedJobIds.has(policyJob.id) || policyJob.route?.channel === 'qq');
+          const matchesQQPreference = revertingFromQQ
+            && ['queued', 'deferred', 'awaiting-delivery'].includes(policyJob.state)
+            && (policyJob.route?.channel === 'qq' || policyJob.targetBasis === 'preference' || !policyJob.route);
+          if (matchesSuppressed || matchesQQPreference) {
+            policyJob.state = 'suppressed';
+            policyJob.reason = 'qq-association-changed';
+            policyChanged = true;
+          }
         }
       }
       if (policyChanged) writeState(policyFile, policyState);

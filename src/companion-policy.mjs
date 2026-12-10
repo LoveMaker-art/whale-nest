@@ -17,6 +17,7 @@ export function localClock(at,zone='Asia/Shanghai') {
 const terminal=new Set(['confirmed','failed','cancelled','suppressed']);
 const CONTACT_STALE_MS=15*60*1000;
 const BROWSE_STALE_MS=3*60*60*1000;
+const UNCERTAIN_BLOCK_MS=30*60*1000;
 const DIARY_MAX_COOLDOWN_MIN=120;
 const DEFAULT_SAFETY_CEILING=20;
 const LEGACY_SHARED_CEILING=5;
@@ -86,11 +87,25 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return c.minutes<s.awakeFrom*60||c.minutes>=s.awakeTo*60;
  }
  for(const job of Object.values(state.jobs)){
-  if(job.state==='running')job.state='uncertain';
+  if(job.state==='running'){
+   job.state='uncertain';
+   job.uncertainAt??=(Number.isFinite(job.startedAt)&&now()-job.startedAt>=UNCERTAIN_BLOCK_MS)?job.startedAt:now();
+  }
   if(job.onboarding==='silent-icebreak'&&job.state==='uncertain'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='uncertain';
  }
  for(const job of Object.values(state.jobs))if(job.kind==='share'&&!terminal.has(job.state)&&!job.deliveryHeld&&job.state!=='uncertain'){
   job.cancelRequested=true;job.state='cancelled';job.retiredReason='original-speakup-replaces-share';
+ }
+ const qqConfigured=options.qq?.enabled===true&&options.owners?.some(o=>o.channel==='qq');
+ if(state.settings.proactivePlatform==='qq'&&!qqConfigured&&options.clawchat?.route){
+  state.settings.proactivePlatform='clawchat';
+  state.proactiveGeneration=(state.proactiveGeneration??0)+1;
+  for(const job of Object.values(state.jobs)){
+   if(!terminal.has(job.state)&&!job.deliveryHeld&&job.state!=='running'&&job.state!=='uncertain'
+     &&(job.route?.channel==='qq'||job.targetBasis==='preference'||!job.route)){
+    job.cancelRequested=true;job.state='suppressed';job.reason='qq-association-changed';
+   }
+  }
  }
  function refreshOnboarding(at=now()){
   const o=state.onboarding;
@@ -112,6 +127,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   return Boolean(state.onboarding?.eligible&&state.onboarding.ownerTurns===0);
  }
  refreshOnboarding();
+ sweepStaleJobs();
  save();let ticking=false;
  const gateway=options.qq?.gateway;
  const gatewayStatus=gateway?.type==='snowluma'&&gateway.loginQrFile
@@ -183,9 +199,13 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   assert.ok(Array.isArray(next.interests)&&next.interests.length<=10&&next.interests.every(x=>typeof x==='string'&&x.trim()&&x.length<=100),'Provide up to 10 short interests');
   next.interests=next.interests.map(x=>x.trim());const previous=state.settings;state.settings=next;
   if(previous.proactivePlatform!==next.proactivePlatform)state.proactiveGeneration=(state.proactiveGeneration??0)+1;
+  if(next.cooldownMinutes<previous.cooldownMinutes&&state.contact?.nextAt){
+   const base=Math.max(state.contact.last||0,state.lastAutomaticAt||0);
+   state.contact.nextAt=Math.min(state.contact.nextAt,(base||now())+next.cooldownMinutes*60000);
+  }
   for(const job of Object.values(state.jobs))if(!terminal.has(job.state)){
    const disabled=next.paused||(job.kind==='contact'?!next.contactEnabled:!next.automatic);
-   const rerouted=previous.proactivePlatform!==next.proactivePlatform&&job.targetBasis==='preference'&&!job.deliveryHeld;
+   const rerouted=previous.proactivePlatform!==next.proactivePlatform&&!job.deliveryHeld&&(job.targetBasis==='preference'||(!job.targetBasis&&['queued','deferred'].includes(job.state)));
    if(disabled||rerouted){job.cancelRequested=true;if(job.state!=='running'&&job.state!=='uncertain')job.state='cancelled';}
   }
   save();return status();
@@ -300,42 +320,110 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   }
   return false;
  }
- function delivery(id,{begin=false,confirmed=false,continuing=false}={}){const job=state.jobs[id];assert.ok(job,'Unknown background delivery');
-  if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak='sent';save();return null;}
+ function isUncertainBlocking(job){
+  if(job.state!=='uncertain')return false;
+  const c=clock();
+  const ref=job.uncertainAt??job.finishedAt??job.startedAt;
+  const jobDate=job.date??(Number.isFinite(ref)?clock(ref).date:null);
+  if(jobDate&&jobDate!==c.date)return false;
+  if(!Number.isFinite(ref))return false;
+  return now()-ref<UNCERTAIN_BLOCK_MS;
+ }
+ function isBlockingJob(job){
+  if(terminal.has(job.state))return false;
+  if(job.state==='uncertain')return isUncertainBlocking(job);
+  return true;
+ }
+ function sweepStaleJobs(){
+  const c=clock();
+  let swept=false;
+  for(const j of Object.values(state.jobs)){
+   if(j.state==='awaiting-delivery'&&isStaleDelivery(j)){
+    j.state='suppressed';
+    if(j.onboarding==='silent-icebreak'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';
+    swept=true;
+   }else if(['queued','deferred'].includes(j.state)){
+    if(j.cancelRequested){j.state='cancelled';swept=true;}
+    else if(j.date&&j.date!==c.date){
+     j.state='suppressed';j.reason??='expired-day';
+     if(j.onboarding==='silent-icebreak'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';
+     swept=true;
+    }else if(j.kind==='contact'&&isStaleDelivery(j)){
+     j.state='suppressed';
+     if(j.onboarding==='silent-icebreak'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';
+     swept=true;
+    }else if(j.kind==='browse'&&j.state==='deferred'&&Number.isFinite(j.startedAt)&&now()-j.startedAt>BROWSE_STALE_MS){
+     j.state='suppressed';j.reason??='stale-deferred';swept=true;
+    }
+   }
+  }
+  if(swept)save();
+  return swept;
+ }
+ function delivery(id,{begin=false,confirmed=false,continuing=false,revert=false}={}){const job=state.jobs[id];assert.ok(job,'Unknown background delivery');
+  if(revert){
+   if(job.deliveryHeld&&job.state!=='confirmed'&&job.state!=='uncertain'){
+    job.deliveryHeld=false;
+    const bucket=day(job.deliveryDate??clock().date);
+    bucket.automaticMessages=Math.max(0,bucket.automaticMessages-1);
+    if(Number.isFinite(job.prevLastAutomaticAt))state.lastAutomaticAt=job.prevLastAutomaticAt;
+    delete job.deliveryDate;delete job.prevLastAutomaticAt;save();
+   }
+   return null;
+  }
+  if(confirmed){job.state='confirmed';job.messageConfirmedAt=now();delete job.prevLastAutomaticAt;if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak='sent';save();return null;}
   if(job.cancelRequested||['cancelled','suppressed','failed'].includes(job.state))return 'suppressed';
-  if(job.state==='confirmed'||job.deliveryHeld&&!continuing)return 'held';
+  if(job.state==='confirmed'||job.state==='uncertain'||job.deliveryHeld&&!continuing)return 'held';
   if(isStaleDelivery(job)){job.state='suppressed';if(job.onboarding==='silent-icebreak'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak=state.onboarding.ownerTurns>0?'skipped-replied':'uncertain';save();return 'suppressed';}
   const blocked=reason({message:true,kind:job.kind,continuing:continuing&&job.deliveryHeld,silentIcebreak:job.onboarding==='silent-icebreak'});if(blocked)return blocked;
   if(job.route&&!available(job.route))return 'channel-unavailable';
-  if(begin){job.deliveryHeld=true;job.deliveryDate=clock().date;day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
+  if(begin){job.deliveryHeld=true;job.deliveryDate=clock().date;job.prevLastAutomaticAt=state.lastAutomaticAt;day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
  }
- function noticeDelivery(id,{begin=false,confirmed=false}={}){
+ function noticeDelivery(id,{begin=false,confirmed=false,revert=false}={}){
   assert.match(id,/^whalenest-bili-notice-[a-f0-9]{64}$/,'Invalid Bili notice identity');state.notices??={};const record=state.notices[id];
-  if(confirmed){assert.ok(record,'Notice was not reserved');record.state='confirmed';record.confirmedAt=now();save();return null;}
+  if(revert){
+   if(record?.state==='held'){
+    const bucket=day(record.date??clock().date);
+    bucket.automaticMessages=Math.max(0,bucket.automaticMessages-1);
+    if(Number.isFinite(record.prevLastAutomaticAt))state.lastAutomaticAt=record.prevLastAutomaticAt;
+    delete state.notices[id];save();
+   }
+   return null;
+  }
+  if(confirmed){assert.ok(record,'Notice was not reserved');record.state='confirmed';record.confirmedAt=now();delete record.prevLastAutomaticAt;save();return null;}
   if(record)return 'held';const blocked=reason({message:true,externalNotice:true});if(blocked)return blocked;
-  if(begin){state.notices[id]={state:'held',date:clock().date,at:now()};day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
+  if(begin){state.notices[id]={state:'held',date:clock().date,at:now(),prevLastAutomaticAt:state.lastAutomaticAt};day().automaticMessages++;state.lastAutomaticAt=now();save();}return null;
  }
  async function tick({dispatch,hasDiarySources=()=>false,diaryExists=()=>false}={}){
   if(ticking)return {state:'busy'};ticking=true;
   try{
    const blocked=reason();if(blocked)return {state:'blocked',reason:blocked};
    if(backgroundPressure())return {state:'blocked',reason:'memory-pressure'};
-   let swept=false;for(const j of Object.values(state.jobs))if(j.state==='awaiting-delivery'&&isStaleDelivery(j)){j.state='suppressed';swept=true;}if(swept)save();
-   const active=Object.values(state.jobs).find(j=>!terminal.has(j.state)&&!['queued','deferred'].includes(j.state));if(active)return {state:'waiting',jobId:active.id};
+   sweepStaleJobs();
+   const active=Object.values(state.jobs).find(j=>isBlockingJob(j)&&!['queued','deferred'].includes(j.state));if(active)return {state:'waiting',jobId:active.id};
    if(isSilentOwnerLocked())return {state:'blocked',reason:'onboarding-silent-wait'};
    const c=clock(),s=state.settings;
-   let job=Object.values(state.jobs).find(j=>['queued','deferred'].includes(j.state)&&j.date===c.date&&!j.cancelRequested);
-   if(!job){
-    const today=Object.values(state.jobs).filter(j=>j.date===c.date),offsets=dailyOffsets(c.date);
-    let kind;if(c.minutes>=s.diaryHour*60+offsets.diary&&!diaryExists(c.date)&&hasDiarySources(c.date)&&!today.some(j=>j.kind==='diary'))kind='diary';
-    else if(c.minutes>=s.awakeFrom*60+offsets.browse&&!reason({message:true})&&s.interests.length&&today.filter(j=>j.kind==='browse'&&(j.inputId||!['queued','deferred','cancelled'].includes(j.state))).length<s.maxBrowsePerDay)kind='browse';
-    if(!kind)return {state:'idle'};
-    const index=today.filter(j=>j.kind===kind).length,id='whalenest-job-'+hash([scope,c.date,kind,index]);
-    job=state.jobs[id]={id,date:c.date,kind,state:'queued',startedAt:now(),interest:s.interests[index%s.interests.length]??''};save();
+   const today=Object.values(state.jobs).filter(j=>j.date===c.date),offsets=dailyOffsets(c.date);
+   const diaryDue=c.minutes>=s.diaryHour*60+offsets.diary&&!diaryExists(c.date)&&hasDiarySources(c.date);
+   let job=today.find(j=>j.kind==='diary'&&['queued','deferred'].includes(j.state)&&!j.cancelRequested);
+   if(!job&&diaryDue&&!today.some(j=>j.kind==='diary')){
+    const index=today.filter(j=>j.kind==='diary').length,id='whalenest-job-'+hash([scope,c.date,'diary',index]);
+    job=state.jobs[id]={id,date:c.date,kind:'diary',state:'queued',startedAt:now(),interest:s.interests[index%s.interests.length]??''};save();
    }
+   if(!job){
+    const pendingBrowse=today.find(j=>j.kind==='browse'&&['queued','deferred'].includes(j.state)&&!j.cancelRequested);
+    if(pendingBrowse){
+     const targetReady=pendingBrowse.route?available(pendingBrowse.route):target().ok;
+     if(targetReady)job=pendingBrowse;
+    }else if(c.minutes>=s.awakeFrom*60+offsets.browse&&!reason({message:true})&&target().ok&&s.interests.length&&today.filter(j=>j.kind==='browse'&&(j.inputId||!['queued','deferred','cancelled'].includes(j.state))).length<s.maxBrowsePerDay){
+     const index=today.filter(j=>j.kind==='browse').length,id='whalenest-job-'+hash([scope,c.date,'browse',index]);
+     job=state.jobs[id]={id,date:c.date,kind:'browse',state:'queued',startedAt:now(),interest:s.interests[index%s.interests.length]??''};save();
+    }
+   }
+   if(!job)return {state:'idle'};
    assert.equal(typeof dispatch,'function','Native background dispatcher unavailable');
    try{const accepted=await dispatch({...job});if(!accepted&&job.state==='queued')job.state='deferred';save();return {state:job.state,jobId:job.id};}
-   catch{job.state=job.inputId?'uncertain':'failed';save();return {state:job.state,jobId:job.id};}
+   catch{job.state=job.inputId?'uncertain':'failed';if(job.state==='uncertain')job.uncertainAt??=now();save();return {state:job.state,jobId:job.id};}
   }finally{ticking=false;}
  }
  function cancelJob(id){const job=state.jobs[id];assert.ok(job,'Unknown background job');assert.ok(job.state!=='confirmed','Confirmed delivery cannot be cancelled');job.cancelRequested=true;job.state='cancelled';save();return status();}
@@ -351,11 +439,12 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   job.inputIds??=[job.inputId];if(!job.inputIds.includes(String(inputId)))job.inputIds.push(String(inputId));save();
  }
  function contactReason(){
+  sweepStaleJobs();
   if(isSilentOwnerLocked())return 'onboarding-silent-wait';
   if(activeCall(options))return 'active-call';
   if(backgroundPressure())return 'memory-pressure';
   const blocked=reason({kind:'contact',message:true})??reason({kind:'contact'});if(blocked)return blocked;
-  if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
+  if(Object.values(state.jobs).some(isBlockingJob))return 'background-job-active';
   const resolved=target();return resolved.ok?null:resolved.reason;
  }
  function silentIcebreakTarget(){
@@ -369,6 +458,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
  }
  function silentIcebreakReason(){
   refreshOnboarding();
+  sweepStaleJobs();
   const o=state.onboarding;
   if(!o?.eligible)return 'onboarding-ineligible';
   if(o.ownerTurns>0)return 'owner-already-replied';
@@ -380,7 +470,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(backgroundPressure())return 'memory-pressure';
   const blocked=reason({kind:'contact',message:true,silentIcebreak:true})??reason({kind:'contact',silentIcebreak:true});
   if(blocked)return blocked;
-  if(Object.values(state.jobs).some(j=>!terminal.has(j.state)))return 'background-job-active';
+  if(Object.values(state.jobs).some(isBlockingJob))return 'background-job-active';
   const resolved=silentIcebreakTarget();
   return resolved.ok?null:resolved.reason;
  }
@@ -429,7 +519,7 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   const blocked=reason({kind:job.kind,silentIcebreak:isIcebreak})??(job.kind==='contact'?reason({kind:'contact',message:true,silentIcebreak:isIcebreak}):null);if(blocked||job.cancelRequested)return {state:'blocked',reason:blocked??'cancelled'};
   if(job.route&&!available(job.route))return {state:'blocked',reason:'channel-unavailable'};
   try{const accepted=await dispatch(structuredClone(job));if(!accepted&&job.state==='queued')job.state='deferred';save();return {state:job.state,jobId:id};}
-  catch(error){job.state=job.inputId?'uncertain':'failed';if(isIcebreak&&job.state==='uncertain'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='uncertain';save();throw error;}
+  catch(error){job.state=job.inputId?'uncertain':'failed';if(job.state==='uncertain')job.uncertainAt??=now();if(isIcebreak&&job.state==='uncertain'&&state.onboarding.silentIcebreak==='pending')state.onboarding.silentIcebreak='uncertain';save();throw error;}
  }
  function qqOnboarding(){if(state.qqOnboarding)return null;state.qqOnboarding={id:'whalenest-qq-guide-'+hash(scope),at:now(),state:'offered'};save();return {...state.qqOnboarding};}
  function nativeReceipt(id,{messageId,error,attempt=false,done=false,incomplete=false}={}){
@@ -440,12 +530,13 @@ export function createCompanionPolicy(options,route,{now=Date.now,available=()=>
   if(incomplete)job.nativeIncomplete=true;
   if(done&&job.deliveryHeld){
    job.state=job.nativeUncertain?'uncertain':job.nativeIncomplete?'suppressed':job.nativeReceipts.length===(job.nativeAttempts??0)&&job.nativeReceipts.length?'confirmed':'uncertain';
+   if(job.state==='uncertain')job.uncertainAt??=now();
    if(job.nativeIncomplete)job.deliveryOutcome='partial';
    if(job.onboarding==='silent-icebreak')state.onboarding.silentIcebreak=job.state==='confirmed'?'sent':'uncertain';
   }
   save();return structuredClone(job);
  }
- return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,shouldInjectCallHint,markCallHintDone,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&!terminal.has(j.state))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&!terminal.has(j.state))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&!terminal.has(j.state))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
+ return {startupPending:()=>!startupStatus(options).backgroundAllowed,proactiveGeneration:()=>state.proactiveGeneration??0,isQuietHours,status,configure,input,backgroundPressure,requestJob,nativeJob,reserve,maintenanceReason,callSummaryReason,reserveMaintenance,reserveSocial,reserveNotice,reserveCallSummary,settle,accept,finish,delivery,noticeDelivery,tick,jobForInput,cancelJob,target,assignTarget,bindSystemInput,contactReason,silentIcebreakReason,queueSilentIcebreak,shouldGuaranteeFirstVoice,markFirstVoiceDone,shouldInjectCallHint,markCallHintDone,contactState,saveContact,queueContact,dispatchJob,qqOnboarding,nativeReceipt,pendingDiaries:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='diary'&&isBlockingJob(j))),pendingBrowses:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='browse'&&isBlockingJob(j))),pendingContacts:()=>structuredClone(Object.values(state.jobs).filter(j=>j.kind==='contact'&&isBlockingJob(j))),getJob:id=>state.jobs[id]?structuredClone(state.jobs[id]):null};
 }
 
 export async function* budgetedStream(policy,request,next,maintenance,background){

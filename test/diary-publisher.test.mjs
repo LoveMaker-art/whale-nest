@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {readState,writeState} from '../src/state.mjs';
 import {createDiaryPublisher} from '../src/diary-publisher.mjs';
+import {createCompanionService} from '../src/companion-service.mjs';
+import {resolvePublicationNoticeRoute} from '../src/companion.mjs';
 import {OneBotError} from '../vendor/aurabot/src/onebot/client.js';
 async function fixture(t){const dataDir=await mkdtemp(join(tmpdir(),'whalenest-diary-publisher-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));const route={channel:'clawchat',account:'test',sender:'owner',conversation:'dm',kind:'private'},options={instanceId:'test',dataDir,owners:[route],activities:{momentPublicationEnabled:false},clawchat:{route,delivery:{connectBin:'/fixture/core',configPath:'/fixture/config'}}};let revision=1,hideFeed=false,writeStatus='succeeded',visibility=['owner'],publish='allow',del='ask',lost=false;const calls=[];
  const diary={read:date=>({ok:true,date:date??'2026-11-14',revision,sources:[{title:'真实公开资料',url:'https://www.bilibili.com/video/BV1xx411c7mD'}],reflection:'TEST_PRIVATE_REFLECTION',message:'TEST_PRIVATE_DIARY'})};let saved,qzone;
@@ -145,4 +147,44 @@ test('P2-11: qqRemove preserves deletion.error and returns clear failure message
  // Repeat call preserves error and does not double-delete
  const repeat=await p.qq.remove(date);
  assert.equal(deletes,1);assert.equal(repeat.ok,false);assert.match(repeat.error,/delete permission denied/);
+});
+
+test('P1-5: ClawChat publication initiated from QQ carries originRoute on reconcile and falls back to ClawChat when QQ is unavailable or unbound',async t=>{
+ const f=await fixture(t);
+ const qq={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ f.options.owners=[f.route,qq];
+ f.options.qq={enabled:true};
+ f.options.activities.momentPublicationEnabled=true;
+ f.setLost(true);
+ f.setHideFeed(true);
+ let clock=Date.parse('2026-11-14T10:00:00Z');
+ const notices=[];
+ const service=createCompanionService(f.options,f.route,{
+  activities:{list:()=>[],diarySources:()=>[{activityId:'act-1',startedAt:clock,url:'https://www.bilibili.com/video/BV1xx411c7mD',video:{title:'真实公开资料'},coverage:{subtitle:false},material:{version:1,subtitle:{completeRead:false}}}]},
+  now:()=>clock,
+  publisherRun:f.run,
+  composeDiary:async()=>({text:'日记正文'}),
+  publicationNotice:n=>notices.push(n),
+  getRoute:sessionId=>sessionId==='qq-session'?qq:f.route,
+ });
+ // Write diary first so preview succeeds
+ const qqSession={id:'qq-session',seq:1,eventAt:i=>i===0?{type:'user/message',data:{message:{id:'u1',source:{kind:'aurabot',speaker:{role:'owner',chat:'private'}}}}}:{type:'assistant/message',data:{message:{id:'a1',content:[{type:'tool-call',id:'call-1'}]}}}};
+ const diaryTool=service.tools().find(tool=>tool.name==='companion_diary');
+ const writeRes=await diaryTool.execute({action:'write',date:'2026-11-14'},{callId:'call-1',agent:{session:qqSession}});
+ assert.equal(writeRes.ok,true);
+ const preview=await diaryTool.execute({action:'publication_preview',platform:'clawchat',date:'2026-11-14'},{callId:'call-1',agent:{session:qqSession}});
+ assert.equal(preview.ok,true);
+ const pubRes=await diaryTool.execute({action:'publish',platform:'clawchat',date:'2026-11-14',approvedText:preview.text},{callId:'call-1',agent:{session:qqSession}});
+ assert.equal(pubRes.state,'uncertain');
+ // Reconcile finds moment confirmed and emits notice carrying original QQ route
+ f.setHideFeed(false);
+ for(let i=0;i<10;i++){clock+=120000;await service.publisher.reconcile();}
+ assert.equal(notices.length,1);
+ assert.deepEqual(notices[0].route,qq,'Reconcile notification must carry original QQ route');
+
+ // resolvePublicationNoticeRoute prefers QQ when available, falls back to policyRoute when QQ unavailable or unbound
+ assert.deepEqual(resolvePublicationNoticeRoute(f.options,f.route,notices[0].route,{qqReady:()=>true}),qq);
+ assert.deepEqual(resolvePublicationNoticeRoute(f.options,f.route,notices[0].route,{qqReady:()=>false}),f.route,'Unavailable QQ must fall back to ClawChat policyRoute');
+ const unboundOptions={...f.options,owners:[f.route],qq:{enabled:false}};
+ assert.deepEqual(resolvePublicationNoticeRoute(unboundOptions,f.route,notices[0].route,{qqReady:()=>true}),f.route,'Unbound QQ must fall back to ClawChat policyRoute');
 });

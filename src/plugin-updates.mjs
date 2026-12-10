@@ -31,7 +31,7 @@ function ownerMessage(session) {
 }
 
 export function createPluginUpdates(options, configPath, {
-  now=Date.now, discover=discoverPluginRelease, host, connector, platform, target, notify=()=>{}, launch, busy=()=>false, offpeak,
+  now=Date.now, discover=discoverPluginRelease, host, connector, platform, target, proactiveGeneration, notify=()=>{}, launch, busy=()=>false, offpeak,
 }={}) {
   const config=options.pluginUpdates, files=updateFiles(options);
   const enabled=Boolean(config?.repository&&configPath&&options.clawchat?.delivery);
@@ -98,9 +98,9 @@ export function createPluginUpdates(options, configPath, {
       platform:plans.map(platformScope)};
   }
 
-  function queue(route, id, text, source, facts=text) {
+  function queue(route, id, text, source, facts=text, extra={}) {
     if (route&&resolveDeliveryTarget(options,{origin:route}).ok) {
-      notify({id,route,text,source,replyNotice:{kind:source,facts,fallback:text}});
+      notify({id,route,text,source,...extra,replyNotice:{kind:source,facts,fallback:text}});
     }
   }
 
@@ -244,9 +244,15 @@ export function createPluginUpdates(options, configPath, {
     const preferred=target?.();
     const candidate=cached.release;
     if (!candidate||cached.dismissed===candidate.version||cached.seenRelease===candidate.sha256) return;
-    if (preferred?.ok) queue(preferred.route,'whalenest-update-available-'+hash([options.instanceId,candidate.version,candidate.sha256]),
-      '我这边有新版本 '+candidate.version+' 可以更新啦，要看看改了什么，还是直接安排升级？','plugin-update-available',
-      '你有新版本 '+candidate.version+' 可以更新了，可以问问主人要不要先看看更新内容，同意后可以立刻升，也可以约空闲或半夜悄悄升。');
+    if (preferred?.ok) {
+      const gen=proactiveGeneration?.()??0;
+      const updateReleaseKey=hash([options.instanceId,candidate.version,candidate.sha256]);
+      const idParts=gen>0?[options.instanceId,candidate.version,candidate.sha256,preferred.route.channel,gen]:[options.instanceId,candidate.version,candidate.sha256];
+      queue(preferred.route,'whalenest-update-available-'+hash(idParts),
+        '我这边有新版本 '+candidate.version+' 可以更新啦，要看看改了什么，还是直接安排升级？','plugin-update-available',
+        '你有新版本 '+candidate.version+' 可以更新了，可以问问主人要不要先看看更新内容，同意后可以立刻升，也可以约空闲或半夜悄悄升。',
+        {updateReleaseKey,targetGeneration:gen});
+    }
   }
 
   async function perform(route, args, text) {

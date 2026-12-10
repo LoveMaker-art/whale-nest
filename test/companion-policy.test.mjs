@@ -534,3 +534,115 @@ test('US-004: 72h turn>=3 capability light hint gates cleanly, forbids private U
  assert.equal(policy2.shouldInjectCallHint(),false);
  assert.equal(policy2.status().onboarding.graduatedAt,at2);
 });
+
+test('P0-1: companion-policy startup auto-falls back proactivePlatform from qq to clawchat when QQ is disabled or unlinked',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-p01-boot-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ const at=Date.parse('2026-12-08T04:00:00Z');
+ const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+ const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+ const optionsLinked={instanceId:'p01-boot',dataDir,owners:[cc,qq],clawchat:{route:cc},qq:{enabled:true},activities:{automatic:true,contactEnabled:true}};
+ const p1=createCompanionPolicy(optionsLinked,cc,{now:()=>at,available:()=>true});
+ p1.configure({proactivePlatform:'qq',idleMinutes:0,awakeFrom:0,awakeTo:24});
+ const queued=p1.queueContact('待发QQ搭话');
+ assert.equal(p1.proactiveGeneration(),1);
+
+ // Boot with QQ disabled (disconnected) -> auto fallback to clawchat, generation bumped, queued QQ job suppressed
+ const optionsDisconnected={...optionsLinked,qq:{enabled:false}};
+ const p2=createCompanionPolicy(optionsDisconnected,cc,{now:()=>at,available:r=>r.channel==='clawchat'});
+ assert.equal(p2.status().settings.proactivePlatform,'clawchat');
+ assert.equal(p2.proactiveGeneration(),2);
+ assert.equal(p2.getJob(queued.id).state,'suppressed');
+ assert.equal(p2.target().ok,true);
+ assert.equal(p2.target().route.channel,'clawchat');
+ assert.equal(p2.contactReason(),null);
+});
+
+test('P0-2: browse skips unavailable target, deferred browse never starves diary, platform switch cleans deferred, and cross-day deferred suppresses cleanly',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-p02-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let at=Date.parse('2026-12-08T04:00:00Z'); // 12:00+08
+ let qqOnline=true;
+ const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+ const qq={channel:'qq',account:'20000002',sender:'10000001',kind:'private',conversation:'10000001'};
+ const options={instanceId:'p02',dataDir,owners:[cc,qq],clawchat:{route:cc},qq:{enabled:true},activities:{automatic:true,contactEnabled:true,maxDailyBackgroundModelCalls:10}};
+ const policy=createCompanionPolicy(options,cc,{now:()=>at,available:r=>r.channel!=='qq'||qqOnline});
+ policy.configure({proactivePlatform:'qq',awakeFrom:0,awakeTo:24,idleMinutes:0,cooldownMinutes:0,diaryHour:21,interests:['音乐']});
+
+ // 1. QQ temporarily offline -> tick() must NOT create a target-less deferred browse job
+ qqOnline=false;
+ let dispatched=[];
+ const idleRes=await policy.tick({dispatch:job=>{dispatched.push(job);return false;},hasDiarySources:()=>false});
+ assert.equal(idleRes.state,'idle');
+ assert.equal(dispatched.length,0);
+ assert.equal(policy.pendingBrowses().length,0);
+
+ // 2. Suppose a browse job becomes deferred while QQ is online (e.g. busy), then evening comes (within 3h so browse is still deferred) with QQ offline: diary MUST NOT be starved
+ at=Date.parse('2026-12-08T12:30:00Z'); // 20:30+08
+ qqOnline=true;
+ const defRes=await policy.tick({dispatch:job=>{dispatched.push(job);return false;},hasDiarySources:()=>false});
+ assert.equal(defRes.state,'deferred');
+ assert.equal(policy.getJob(defRes.jobId).kind,'browse');
+ assert.equal(policy.getJob(defRes.jobId).state,'deferred');
+ qqOnline=false;
+ at=Date.parse('2026-12-08T13:50:00Z'); // 21:50+08 (only 1h20m later -> browse is still deferred)
+ const diaryTick=await policy.tick({dispatch:job=>{dispatched.push(job);policy.accept(job.id,'s','diary-in');return true;},hasDiarySources:()=>true});
+ assert.equal(diaryTick.state,'running','Offline-capable diary must run even when a deferred browse exists today');
+ assert.equal(policy.getJob(diaryTick.jobId).kind,'diary');
+ assert.equal(policy.getJob(defRes.jobId).state,'deferred','Browse is still deferred before platform switch');
+ policy.finish(['diary-in'],{text:'日记已保存',completed:true});
+ policy.delivery(diaryTick.jobId,{confirmed:true});
+
+ // 3. configure() switching proactivePlatform cancels live deferred browse even when it had no targetBasis
+ qqOnline=true;
+ policy.configure({proactivePlatform:'clawchat'});
+ assert.equal(policy.getJob(defRes.jobId).state,'cancelled');
+ assert.equal(policy.contactReason(),null);
+
+ // 4. Cross-day deferred job auto-suppresses and never permanently deadlocks contactReason() with background-job-active
+ const defDay1=await policy.tick({dispatch:()=>false,hasDiarySources:()=>false});
+ assert.equal(defDay1.state,'deferred');
+ at=Date.parse('2026-12-09T00:05:00Z'); // next calendar day 08:05+08 -> let's test at 12:00+08 (and cross-day check even <3h across midnight)
+ at=Date.parse('2026-12-08T16:05:00Z'); // 2026-12-09 00:05+08 (2h15m later, <3h but new calendar day)
+ assert.equal(policy.contactReason(),null,'Cross-day deferred job must not deadlock contactReason');
+ assert.equal(policy.getJob(defDay1.jobId).state,'suppressed');
+});
+
+test('P0-3: uncertain jobs preserve audit state and anti-resend hold, but stop blocking new scheduling after 30m or next day',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-p03-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let at=Date.parse('2026-12-08T04:00:00Z'); // 12:00+08
+ const cc={channel:'clawchat',account:'agent',sender:'alice',kind:'private',conversation:'dm'};
+ const options={instanceId:'p03',dataDir,owners:[cc],clawchat:{route:cc},activities:{automatic:true,contactEnabled:true,maxDailyBackgroundModelCalls:10}};
+ let policy=createCompanionPolicy(options,cc,{now:()=>at});
+ policy.configure({awakeFrom:0,awakeTo:24,idleMinutes:0,cooldownMinutes:0,maxProactivePerDay:4,maxBrowsePerDay:2,diaryHour:21,interests:['海洋']});
+
+ // Start a contact job and crash while running -> restart marks it uncertain
+ const c1=policy.queueContact('第一条搭话');
+ policy.accept(c1.id,'s1','in-1');
+ policy=createCompanionPolicy(options,cc,{now:()=>at});
+ assert.equal(policy.getJob(c1.id).state,'uncertain');
+ // Within 30 minutes: still blocks new contact and tick, and cannot be delivered or reserved
+ assert.equal(policy.contactReason(),'background-job-active');
+ assert.equal((await policy.tick({dispatch:()=>true})).state,'waiting');
+ assert.equal(policy.delivery(c1.id),'held');
+ assert.throws(()=>policy.reserve(c1.id),/not active/);
+
+ // After 30 minutes: audit state stays 'uncertain' and delivery stays 'held', but new contact/browse/diary are unblocked!
+ at+=31*60*1000;
+ assert.equal(policy.getJob(c1.id).state,'uncertain','Audit state must remain uncertain');
+ assert.equal(policy.delivery(c1.id),'held','Uncertain job must never resend');
+ assert.equal(policy.contactReason(),null,'Stale uncertain job >30m must stop blocking contact');
+ const browse=await policy.tick({dispatch:job=>{policy.accept(job.id,'s2','b-1');return true;}});
+ assert.equal(browse.state,'running');
+ assert.equal(policy.getJob(browse.jobId).kind,'browse');
+
+ // Crash browse too -> next calendar day (<30m elapsed across midnight) immediately unblocks next day's contact, browse, and diary
+ at=Date.parse('2026-12-08T15:55:00Z'); // 23:55+08
+ policy=createCompanionPolicy(options,cc,{now:()=>at});
+ assert.equal(policy.getJob(browse.jobId).state,'uncertain');
+ at=Date.parse('2026-12-08T16:05:00Z'); // 2026-12-09 00:05+08 (only 10m later, but new calendar day)
+ assert.equal(policy.getJob(browse.jobId).state,'uncertain');
+ assert.equal(policy.delivery(browse.jobId),'held');
+ assert.equal(policy.contactReason(),null,'Cross-day uncertain job must not block next day contact');
+ const nextDayBrowse=await policy.tick({dispatch:job=>{policy.accept(job.id,'s3','b-2');return true;}});
+ assert.equal(nextDayBrowse.state,'running');
+ assert.equal(policy.getJob(nextDayBrowse.jobId).date,'2026-12-09');
+});

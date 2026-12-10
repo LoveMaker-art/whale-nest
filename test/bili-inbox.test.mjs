@@ -29,3 +29,43 @@ test('whitelists, pause, disabled sources, account switches and local dismissal 
 });
 test('manual viewing does not create new proactive notices, and missing credentials never cause a network read',async t=>{const f=await fixture(t),queue=()=>{throw Error('unexpected notice');};await f.inbox.tick(queue,{force:true});f.advance(2000);f.setItems([f.make('2')]);await f.inbox.scan({manual:true});await f.inbox.tick(queue,{force:true});f.setUid(null);const count=f.calls;assert.equal((await f.inbox.scan({manual:true})).state,'login-required');assert.equal(f.calls,count);
 });
+test('P1-6: suppressing a pending bili-inbox notice on platform switch allows rebuilding a fresh deterministic ID on the new platform while keeping same-platform dedup',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-bili-p16-'));t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ const cc={channel:'clawchat',account:'a',sender:'owner',conversation:'dm',kind:'private'};
+ const qq={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ const options={instanceId:'p16',dataDir,owners:[cc,qq],clawchat:{route:cc},qq:{enabled:true},activities:{automatic:false,maxDailyBackgroundModelCalls:0}};
+ let at=Date.parse('2026-11-15T01:00:00Z'),items=[];
+ const now=()=>at,rules=createBiliRules(options,cc,{now}),policy=createCompanionPolicy(options,cc,{now,available:()=>true});
+ rules.configure({watchOn:true});policy.configure({awakeFrom:0,awakeTo:24,idleMinutes:0,cooldownMinutes:0});
+ const account={status:()=>({uid:'123'}),getCookie:()=>'TEST_COOKIE',generation:()=>1};
+ const http={inbox:async()=>({streams:{dm:{items,error:null,partial:false,fetched:true,cursor:{}}}})};
+ const inbox=createBiliInbox(options,cc,{account,http,rules,policy,now});
+ const queued=[];
+ // Baseline
+ items=[{kind:'dm',id:'1',mid:'456',text:'旧消息',createdAt:at,unread:true}];
+ await inbox.tick(n=>queued.push(n),{force:true});
+ assert.equal(queued.length,0);
+ // New item on clawchat
+ at+=2000;
+ items=[{kind:'dm',id:'2',mid:'456',text:'新私信',createdAt:at,unread:true},...items];
+ await inbox.tick(n=>queued.push(n),{force:true});
+ assert.equal(queued.length,1);
+ const firstId=queued[0].id;
+ assert.match(firstId,/^whalenest-bili-notice-[a-f0-9]{64}$/);
+ // Owner switches proactivePlatform to qq; old clawchat notice is suppressed due to preference change
+ policy.configure({proactivePlatform:'qq'});
+ inbox.suppress(firstId,{reason:'preference-changed'});
+ assert.equal(inbox.status().pending,0);
+ // Next tick on qq must rebuild a fresh notice ID instead of permanently losing the unread message
+ await inbox.tick(n=>queued.push(n),{force:true});
+ assert.equal(queued.length,2,'New platform must receive a rebuilt notice for the unsent item');
+ const secondId=queued[1].id;
+ assert.notEqual(secondId,firstId);
+ assert.match(secondId,/^whalenest-bili-notice-[a-f0-9]{64}$/);
+ assert.equal(inbox.delivery(secondId,{begin:true}),null);
+ assert.equal(inbox.delivery(secondId,{confirmed:true}),null);
+ // Same-platform repeat tick must NOT spam duplicates
+ const before=queued.length;
+ await inbox.tick(n=>queued.push(n),{force:true});
+ assert.equal(queued.length,before,'Confirmed item must remain deduplicated on same platform');
+});

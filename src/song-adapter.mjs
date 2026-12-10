@@ -88,7 +88,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
    if(routeKey(r.route)!==routeKey(options.clawchat?.route))throw Object.assign(new Error('原ClawChat会话不符'),{code:'ROUTE_UNBOUND'});
   }else{
    if(!options.qq?.enabled)throw Object.assign(new Error('原QQ渠道已停用或解绑'),{code:'ROUTE_UNBOUND'});
-   if(!getConfig().enabled||getConfig().dryRun||getNative().onebot.state!=='connected')throw Object.assign(new Error('QQ未连接，保留歌曲等待原会话'),{code:'CHANNEL_UNAVAILABLE',recoverable:true});
+   if(!getConfig().enabled||getConfig().dryRun||getNative()?.onebot?.state!=='connected')throw Object.assign(new Error('QQ未连接，保留歌曲等待原会话'),{code:'CHANNEL_UNAVAILABLE',recoverable:true});
   }
  }
  function announcePlayback(r,route,requestId){

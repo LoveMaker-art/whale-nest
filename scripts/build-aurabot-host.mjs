@@ -248,7 +248,7 @@ async function buildBackgroundSources(provenance) {
   hub = replace(hub, '      const wantVoice = Boolean(st.wantVoice)',
     '      const backgroundJob = st.backgroundJob || background?.jobForSession?.(session)?.id\n      st.backgroundJob = st.pendingBackgroundJob ?? null\n      st.pendingBackgroundJob = null\n      const manualMedia = Boolean(st.manualMedia)\n      st.manualMedia = false\n      const stickerScene = stickerDelivery?.takeAutoScene(session, d.turn)\n      const wantVoice = Boolean(st.wantVoice)');
   hub = replace(hub, '      if (sys) {\n        if (completed)',
-    '      if (backgroundJob) {\n        Promise.resolve(background.completeTurn({ jobId: backgroundJob, session, text, completed, send: () => deliver(chatId, text, { own: true, backgroundJob }) })).catch(error => log.warn("主动消息未完成：", error.message)).finally(() => release(chatId))\n        return\n      }\n      if (sys) {\n        if (completed)');
+    '      if (backgroundJob) {\n        Promise.resolve(background.completeTurn({ jobId: backgroundJob, session, text, completed, send: (cleaned = text) => deliver(chatId, cleaned, { own: true, backgroundJob }) })).catch(error => log.warn("主动消息未完成：", error.message)).finally(() => release(chatId))\n        return\n      }\n      if (sys) {\n        if (completed)');
   hub = replace(hub, 'outputScope.run({ chatId, sources, sent: 0, blocked: false, allowPromptEcho: false }',
     'outputScope.run({ chatId, sources, backgroundJob: opts.backgroundJob, sent: 0, blocked: false, allowPromptEcho: false }');
   hub = replace(hub, '    // 钩子改写后仍走同一个清洗，保留每条的语音/引用元数据。',
@@ -274,6 +274,10 @@ async function buildBackgroundSources(provenance) {
   hub = replace(hub, "      running.delete(chatId)\n      stopTyping(key)", "      running.delete(chatId)\n      syncActiveTurns()\n      stopTyping(key)");
   hub = replace(hub, "    busy.clear()\n    running.clear()", "    busy.clear()\n    running.clear()\n    syncActiveTurns()");
   hub = replace(hub, '    pushToSession,\n', '    pushToSession,\n    hasActiveTurn: () => busy.size > 0 || running.size > 0,\n    backgroundBusy: chatId => running.has(chatId) || busy.has(chatId),\n');
+  hub = replace(hub, "  const pokeAt = new Map() // chatId → 上次处理戳一戳的时间",
+    "  const pokeAt = new Map() // chatId → 上次处理戳一戳的时间\n  let pokeSeq = 0");
+  hub = replace(hub, "      self_id: Number(self), user_id: Number(poker), ...(group ? { group_id: Number(group) } : {}), message_id: 0,",
+    "      self_id: Number(self), user_id: Number(poker), ...(group ? { group_id: Number(group) } : {}), message_id: group ? 0 : 'poke:' + (ev.time ?? '') + ':' + Date.now() + ':' + (++pokeSeq),");
   hub = replace(hub, "    onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })",
     "    background?.ownerInput?.({ kind: msg.kind, chatId: msg.chatId, userId: msg.userId, id: String(msg.messageId), text })\n    onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })");
   hub = hub.replaceAll('import.meta.url', 'new URL("../vendor/aurabot/src/chat/hub.js", import.meta.url).href');

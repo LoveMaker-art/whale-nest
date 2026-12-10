@@ -7,7 +7,7 @@ import { installModelSelection, createUserMessage } from './native-dsh.mjs';
 import { normalize, loadConfig, saveConfig } from '../vendor/aurabot/src/core/config.js';
 import { createNativeAurabot } from './aurabot-native.mjs';
 import { BUILTINS } from '../vendor/aurabot/src/modules/index.js';
-import { normalizeInput, routeKey, senderKey, hash, chatFor } from './routing.mjs';
+import { normalizeInput, routeKey, senderKey, hash, chatFor, resolveDeliveryTarget } from './routing.mjs';
 import { readState, writeState } from './state.mjs';
 import {callPlaybackContext,isProactiveVoiceInput,isVoiceInput,voiceLabel} from './voice-history.mjs';
 import { importLegacy, rollbackLegacy } from './migration.mjs';
@@ -56,6 +56,22 @@ import {withCompanionDefaults} from './companion-defaults.mjs';
 let active = false;
 const enabledModules = new Set(['memory', 'mood', 'bili', 'stickers', 'speakup', 'diary', 'voice', 'companion-management']);
 
+export function qqManagementPrompt(personaName) {
+  const name = String(personaName ?? '').trim() || '当前伙伴';
+  return [
+    '主人在 ClawChat 要求接入、查询或重试 QQ 绑定时调用 companion_qq。平台已配置网关。只有主人明确要求的操作才能执行。',
+    `用${name}当前的语气回复。先说实际结果，再说明用户需要做的下一步。涉及机器人 QQ 称呼时，如工具返回了真实 botNickname 须优先使用它，未返回则只称机器人 QQ 或${name}的 QQ，切勿硬套或编造其他名字。`,
+    '工具返回的状态、回执、详情和内部指引仅供你理解，必须转述为自然口语，严禁向用户原样吐出内部枚举词、字段名或技术术语（如 confirmed、verified、queued、reloadAfterTurn、qrDelivery 等）。',
+    '当 confirm_link、connect、disconnect 或 unlink 返回 reloadAfterTurn=true 时，必须立即结束本轮回复并告知主人变更已排队正在切换，严禁在同回合 sleep、等待或轮询 status；只有本轮回复结束后才会触发 afterTurn 重载并在完成后自动通知。',
+    `qrDelivery=delivered 才表示二维码已获发送确认，此时说明用准备给${name}的 QQ 在手机上扫码。send-failed 表示发送失败，unconfirmed 表示送达待确认，preparation-failed 表示二维码尚未准备好。把这三种情况分别说清楚。登录提示截图与二维码是两种附件。attentionDelivery 的回执只说明提示图已发送，不能据此说已发二维码，也无需反问用户图片类型。`,
+    '扫码后可能还要手机确认。等工具确认在线才说登录成功，等绑定完成且聊天通道通过核验才说可以在 QQ 聊天。查询状态时按实际结果回答，发起失败或未执行时不要承诺已经操作。',
+    `绑定时区分机器人 QQ（${name}的 QQ）和主人的个人 QQ。随机验证码有效 5 分钟，需主人在个人 QQ 发给机器人 QQ 做跨端验证；程序会在本轮回复附上 verificationText 原文，你只需解释在哪里发送，严禁复制、改写或编造验证码位数与格式，一切以程序透出的 verificationText 原文为准。回到 ClawChat 后，主人自然回复同意（如「发完了，确认吧」）即可传 confirm=true 完成关联，无需强求主人背固定中文口令。`,
+    'verificationReused 表示保留原验证，旧码仍有效时引导使用上一条。verificationReplaced 表示已重新生成，提示旧码失效。只有明确要求重新获取仍有效的验证码才使用 restart=true。',
+    '关于 QQ 原生能力边界：QQ 资料查改（昵称、头像、签名）、群白名单管理、好友与加群审核、QQ 空间互动系统均已支持，且对应入口在 QQ 私聊中（ClawChat 端暂不直接代改 QQ 资料/群白名单/好友/空间）；主人问起时须准确说明并引导去 QQ 私聊操作，严禁误报“不支持”或“只能去手机 QQ 改”。',
+    '向主人介绍双端关系时须准确说明：ClawChat 与 QQ 共享长期记忆、人格、心情、日记和作品，但两端的实时对话上下文各自独立，严禁承诺“两边是同一段聊天”或“在 QQ 能直接接着刚才这句聊”。',
+  ].join('\n');
+}
+
 export function onboardingCallHintText(channel = 'clawchat') {
   if (channel === 'qq') {
     return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句想打实时语音电话、听歌或画画时可以回 ClawChat 找你（仅用口语指路回 ClawChat，严禁输出任何 8897、8898 或私有网页链接，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
@@ -63,10 +79,44 @@ export function onboardingCallHintText(channel = 'clawchat') {
   return '【前72小时轻提示，仅本轮有效，不是主人发言】如果本轮话题自然顺口，可以顺带提一句你平时还能陪主人打实时语音电话、一起唱歌或画画（保持当前人格口语，最多一句，绝不列功能清单、不强行推销；若当下话题不合适就完全不提）。';
 }
 
+export function isQQRouteLinked(options, route) {
+  return Boolean(
+    route?.channel === 'qq'
+    && route.kind === 'private'
+    && route.conversation === route.sender
+    && options.qq?.enabled === true
+    && options.owners?.some(o => senderKey(o) === senderKey(route))
+  );
+}
+
+const QQ_FALLBACK_NOTICE_SOURCES = new Set(['publication-result', 'song-notice', 'plugin-update-result']);
+
+export function checkQQOutboxGate(options, intent, { qqReady = () => false } = {}) {
+  if (intent?.route?.channel !== 'qq') return null;
+  if (!isQQRouteLinked(options, intent.route)) return 'suppressed';
+  if (!qqReady(intent.route)) return 'channel-unavailable';
+  return null;
+}
+
+export function resolvePublicationNoticeRoute(options, policyRoute, preferredRoute, { qqReady = () => false } = {}) {
+  if (preferredRoute?.channel === 'qq') {
+    return isQQRouteLinked(options, preferredRoute) && qqReady(preferredRoute)
+      ? structuredClone(preferredRoute)
+      : structuredClone(policyRoute);
+  }
+  if (preferredRoute && resolveDeliveryTarget(options, { origin: preferredRoute }).ok) {
+    return structuredClone(preferredRoute);
+  }
+  return structuredClone(policyRoute);
+}
+
 export function checkUpdateDeliveryGate(intent, policy, settings = {}, now = Date.now) {
-  if (intent.source === 'plugin-update-available' && !settings.confirmed && intent.route.channel !== policy.status().settings.proactivePlatform) return 'suppressed';
-  if (intent.noticeDeadline && !settings.confirmed && now() >= intent.noticeDeadline) return 'suppressed';
-  if (!settings.confirmed && intent.deferQuietHours && policy.isQuietHours() && !(policy.status().lastOwnerAt > (intent.completedAt ?? 0))) return 'quiet-hours';
+  if (intent.source === 'plugin-update-available' && !settings.confirmed && !settings.revert) {
+    if (intent.route.channel !== policy.status().settings.proactivePlatform) return 'suppressed';
+    if (intent.targetGeneration !== undefined && intent.targetGeneration !== (policy.proactiveGeneration?.() ?? 0)) return 'suppressed';
+  }
+  if (intent.noticeDeadline && !settings.confirmed && !settings.revert && now() >= intent.noticeDeadline) return 'suppressed';
+  if (!settings.confirmed && !settings.revert && intent.deferQuietHours && policy.isQuietHours() && !(policy.status().lastOwnerAt > (intent.completedAt ?? 0))) return 'quiet-hours';
   return null;
 }
 
@@ -134,11 +184,11 @@ export async function createCompanion(ctx, options, ports = {}) {
     const persona = readFileSync(new URL('../' + lock.personaReference.localFile, import.meta.url), 'utf8');
     assert.equal(createHash('sha256').update(persona).digest('hex'), lock.personaReference.sha256, 'Persona source changed');
     const policyRoute = options.clawchat?.route ?? { ...options.owners[0], kind: 'private', conversation: options.owners[0].sender };
+    const qqReady = route => isQQRouteLinked(options, route) && native?.getConfig?.()?.enabled === true && !native?.getConfig?.()?.dryRun && native?.onebot?.state === 'connected';
     const policy = createCompanionPolicy(options, policyRoute,{now:ports.now,
-      available:route=>route.channel==='clawchat'?!!options.clawchat?.route:
-        options.qq?.enabled===true&&native?.getConfig().enabled===true&&!native?.getConfig().dryRun&&native?.onebot.state==='connected'});
+      available:route=>route.channel==='clawchat'?!!options.clawchat?.route:qqReady(route)});
     const pluginUpdates=createPluginUpdates(options,ports.configPath,{
-      now:ports.now,target:policy.target,
+      now:ports.now,target:policy.target,proactiveGeneration:policy.proactiveGeneration,
       busy:()=>policy.startupPending()||policy.backgroundPressure()||ctx.agents.list().some(agent=>agent.status!=='idle'),
       offpeak:{
         lastOwnerAt:()=>policy.status().lastOwnerAt,
@@ -148,6 +198,13 @@ export async function createCompanion(ctx, options, ports = {}) {
       },
       notify(intent){
         if(state.outbox[intent.id])return;
+        if(intent.source==='plugin-update-available'&&intent.updateReleaseKey){
+          for(const existing of Object.values(state.outbox)){
+            if(existing.source!=='plugin-update-available'||existing.updateReleaseKey!==intent.updateReleaseKey)continue;
+            if(['confirmed','uncertain'].includes(existing.state))return;
+            if(existing.state==='pending'&&existing.route?.channel===intent.route?.channel)return;
+          }
+        }
         state.outbox[intent.id]={...intent,state:'pending'};
         save();ports.notificationQueued?.();
       },
@@ -233,7 +290,18 @@ export async function createCompanion(ctx, options, ports = {}) {
     speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,
       contactPrompt:discovery.contactPrompt,prepareContactPrompt:discovery.prepareContactPrompt,contactText:discovery.contactText,
       onContactConfirmed:job=>{if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());}});
-    const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),publicationNotice:notice=>{if(state.outbox[notice.id])return;state.outbox[notice.id]={...notice,route:policyRoute,source:'publication-result',state:'pending'};save();ports.notificationQueued?.();}});
+    const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),
+      getRoute(sessionId,chat){
+        if(state.externalRoutes?.[sessionId])return state.externalRoutes[sessionId];
+        const id=native?.hub.chatOfSession(sessionId)??chat?.chatId;if(!id)return null;const [kind,conversation]=id.split(':');
+        return {channel:'qq',account:getConfig().botQQ,kind,conversation,sender:getConfig().ownerQQ};
+      },
+      publicationNotice:notice=>{
+        if(state.outbox[notice.id])return;
+        const targetRoute=resolvePublicationNoticeRoute(options,policyRoute,notice.route,{qqReady});
+        state.outbox[notice.id]={...notice,route:targetRoute,source:'publication-result',state:'pending'};
+        save();ports.notificationQueued?.();
+      }});
     const queueGenerated=job=>enqueue(()=>{const isDiary=job.kind==='diary',id=(isDiary?'whalenest-diary-notice-':'whalenest-bili-share-')+hash(job.id);
       state.outbox[id]??={id,route:structuredClone(job.route),text:job.reply,source:isDiary?'diary-notice':'bili-browse',companionJobId:job.id,state:'pending'};save();});
     diaryAdapter=createDiaryAdapter(options,{service:companion,policy,getConfig,getNative:()=>native,queueDelivery:queueGenerated});
@@ -337,15 +405,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         if (owner) { scope.tools.register(personas.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy)); scope.tools.register(pluginUpdates.tool(input.route)); }
         if (owner && input.route.channel === 'clawchat' && qqConnection) {
           scope.tools.register(qqConnection.tool(input.route,sessionId));
-          scope.systemPrompt.context({name:'whalenest-qq-management',order:914,text:()=>
-            [
-              '主人在 ClawChat 要求接入、查询或重试 QQ 绑定时调用 companion_qq。平台已配置网关。只有主人明确要求的操作才能执行。',
-              '用大肥鱼当前的语气回复。先说实际结果，再说明用户需要做的下一步。工具返回的状态、回执、详情和内部指引供你理解，避免照抄字段、指令和技术术语。',
-              'qrDelivery=delivered 才表示二维码已获发送确认，此时说明用准备给大肥鱼的 QQ 在手机上扫码。send-failed 表示发送失败，unconfirmed 表示送达待确认，preparation-failed 表示二维码尚未准备好。把这三种情况分别说清楚。登录提示截图与二维码是两种附件。attentionDelivery 的回执只说明提示图已发送，不能据此说已发二维码，也无需反问用户图片类型。',
-              '扫码后可能还要手机确认。等工具确认在线才说登录成功，等绑定完成且聊天通道通过核验才说可以在 QQ 聊天。查询状态时按实际结果回答，发起失败或未执行时不要承诺已经操作。',
-              '绑定时区分大肥鱼的 QQ 和主人的个人 QQ。随机验证码有效 5 分钟，需主人在个人 QQ 发给大肥鱼 QQ 做跨端验证；程序会在本轮回复附上 verificationText 原文，你只需解释在哪里发送，避免复制或改写它。回到 ClawChat 后，主人自然回复同意（如「发完了，确认吧」）即可传 confirm=true 完成关联，无需强求主人背固定中文口令。',
-              'verificationReused 表示保留原验证，旧码仍有效时引导使用上一条。verificationReplaced 表示已重新生成，提示旧码失效。只有明确要求重新获取仍有效的验证码才使用 restart=true。'
-            ].join('\n')});
+          scope.systemPrompt.context({name:'whalenest-qq-management',order:914,text:()=>qqManagementPrompt(personas.current().name)});
         }
         if(owner)scope.tools.guard(exec=>voiceSessions.has(String(exec.agent.session.id))&&exec.name==='send_voice'?'当前为实时通话，直接回复文字，由通话层朗读，不另发语音消息。':undefined);
         scope.systemPrompt.context({name:'whalenest-realtime',order:912,text:()=>voiceSessions.has(sessionId)?'当前正在与主人实时语音通话，文字聊天与电话共用当前 ClawChat 私聊的对话上下文，直接衔接本会话已有的内容和约定。用适合朗读的简短自然句子回答，通常不超过80字。语音由通话层播放，不调用send_voice或用命令行合成。只陈述实际完成的事情。':''});
@@ -600,6 +660,14 @@ export async function createCompanion(ctx, options, ports = {}) {
       },
       completeBackgroundTurn:(ids,text,completed)=>{const job=policy.jobForInput(ids);return job?.kind==='contact'?policy.finish(ids,{text:discovery.contactText(text,{excludeJobId:job.id}),completed}):companion?.finish(ids,{text,completed});},
       backgroundDelivery:(intent,settings={})=>{
+        if(settings.revert){
+          if(intent.biliNoticeId){
+            companion.policy.noticeDelivery(intent.biliNoticeId,{revert:true});
+            biliFeatures?.inbox?.delivery(intent.biliNoticeId,{revert:true});
+            return null;
+          }
+          return intent.companionJobId?policy.delivery(intent.companionJobId,{revert:true}):null;
+        }
         const gate=checkUpdateDeliveryGate(intent,policy,settings,ports.now??Date.now);
         if(gate)return gate;
         const contentJob=intent.companionJobId&&policy.getJob(intent.companionJobId);
@@ -607,14 +675,22 @@ export async function createCompanion(ctx, options, ports = {}) {
           policy.cancelJob(contentJob.id);return 'suppressed';
         }
         if(intent.biliNoticeId){const source=biliFeatures?.inbox;if(!source)return 'suppressed';
-          if(intent.targetBasis==='preference'&&intent.state==='pending'){
-            if(intent.route.channel!==policy.status().settings.proactivePlatform||(intent.targetGeneration??0)!==policy.proactiveGeneration()){source.suppress(intent.biliNoticeId);return 'suppressed';}
+          if(intent.targetBasis==='preference'&&intent.state==='pending'&&!settings.confirmed){
+            if(intent.route.channel!==policy.status().settings.proactivePlatform||(intent.targetGeneration??0)!==policy.proactiveGeneration()){source.suppress(intent.biliNoticeId,{reason:'preference-changed'});return 'suppressed';}
             if(!policy.target().ok)return 'channel-unavailable';
+          }
+          if(!settings.confirmed){
+            const qqGate=checkQQOutboxGate(options,intent,{qqReady});
+            if(qqGate)return qqGate;
           }
           if(settings.confirmed){companion.policy.noticeDelivery(intent.biliNoticeId,settings);return source.delivery(intent.biliNoticeId,settings);}
           const blocked=source.delivery(intent.biliNoticeId);if(blocked)return blocked;
           const gate=companion.policy.noticeDelivery(intent.biliNoticeId,settings);if(gate)return gate;
           return settings.begin?source.delivery(intent.biliNoticeId,settings):null;
+        }
+        if(!settings.confirmed){
+          const qqGate=checkQQOutboxGate(options,intent,{qqReady});
+          if(qqGate)return qqGate;
         }
         const deliveryResult=intent.companionJobId?policy.delivery(intent.companionJobId,settings):null;
         if(intent.companionJobId&&settings.confirmed){
@@ -622,6 +698,16 @@ export async function createCompanion(ctx, options, ports = {}) {
           if(confirmedJob?.kind==='contact'&&confirmedJob.cueEventId)lifeEvents.markProactiveMentioned(confirmedJob.cueEventId,nowFn());
         }
         return deliveryResult;
+      },
+      reconcileOutboxRoute(id){
+        const intent=state.outbox[id];
+        if(!intent||intent.state!=='pending')return intent?structuredClone(intent):null;
+        if(intent.route?.channel==='qq'&&!isQQRouteLinked(options,intent.route)
+          &&QQ_FALLBACK_NOTICE_SOURCES.has(intent.source)&&options.clawchat?.route){
+          intent.route=structuredClone(options.clawchat.route);
+          save();
+        }
+        return structuredClone(intent);
       },
       suppressDelivery(id){const intent=state.outbox[id];assert.ok(intent,'Unknown delivery');if(intent.state==='pending'){intent.state='suppressed';save();}},
       // Management-only APIs; a channel must check authenticated instance-owner

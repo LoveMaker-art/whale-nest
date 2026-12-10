@@ -427,3 +427,19 @@ test('P1-4 & P2-14: large QQ song avoids base64 bloat, HTTP 413 falls back to up
  assert.ok(unconfirmedNotice);
  assert.equal(unconfirmedNotice.id,'whalenest-song-notice-'+hash([created2.operationId,'saved','send-unconfirmed']));
 });
+
+test('A2-review: currentRoute safely handles null/undefined getNative() during startup/shutdown as recoverable CHANNEL_UNAVAILABLE',async t=>{
+ const f=await fixture(t);
+ let nativeAvailable=true;
+ const realNative=f.deps.getNative();
+ const adapter=createSongAdapter(f.options,{...f.deps,getNative:()=>nativeAvailable?realNative:null});
+ t.after(()=>adapter.close());
+ adapter.module().setup(f.api);
+ const created=await adapter.create(args,{sessionId:'qq-session'},actor('null-native-qq','唱一首',{channel:'qq'}));
+ // Simulate shutdown/startup window where getNative() is null while advancing saved QQ song
+ nativeAvailable=false;
+ const res=await adapter.advance(created.operationId);
+ assert.equal(res.state,'saved');
+ assert.equal(res.deliveryHeld,undefined,'Recoverable null-native window must not lock deliveryHeld');
+ assert.match(res.error,/QQ未连接/);
+});

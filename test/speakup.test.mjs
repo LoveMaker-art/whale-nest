@@ -179,3 +179,73 @@ test('US-002: silent icebreak fires once past morning jitter without callInvite 
  at+=24*60*60*1000;
  await speakup.tick();assert.equal(dispatched.length,1);
 });
+
+test('P1-11: projectedConfig maps cooldownMinutes so shorter cooldown takes effect, and QQ proactive contact strips [约电话:...] before sending',async t=>{
+ const f=await fixture(t);
+ f.policy.configure({contactEnabled:true,proactivePlatform:'qq',idleMinutes:5,cooldownMinutes:240,awakeFrom:0,awakeTo:24,maxProactivePerDay:5});
+ let dispatches=0;
+ const deliveredTexts=[];
+ const adapter=createSpeakUpAdapter({sessions:{flush:async()=>true}},f.options,{
+  policy:f.policy,now:f.now,random:()=>0,
+  getConfig:()=>({enabled:true,ownerQQ:'10000001',ownerName:'主人',speakUp:{minIntervalMinutes:90,maxIntervalMinutes:240}}),
+  getNative:()=>({hub:{backgroundBusy:()=>false,pushToSession:async(_chat,_c,_q,opts)=>{dispatches++;f.policy.accept(opts.backgroundJob.id,'qq-s',opts.backgroundJob.inputId);}}}),
+  contactText:text=>text.replace(/\s*\[约电话:[^\]]*\]\s*/g,'').trim(),
+ });
+ t.after(()=>adapter.dispose());
+ const def=adapter.wrapModule();
+ const speakup=def.setup({config:()=>({}),core:{mutes:{muted:()=>false}},log:{info(){}},use:()=>null,every(){},route(){}});
+
+ // First tick after idle schedules nextAt using 240m cooldown (05:15Z); then owner shortens cooldown to 10m!
+ f.setTime('2026-11-16T01:15:00Z');
+ await speakup.tick();
+ assert.equal(dispatches,0);
+ assert.ok(f.policy.contactState().nextAt>=Date.parse('2026-11-16T05:15:00Z'));
+ f.policy.configure({cooldownMinutes:10});
+ f.setTime('2026-11-16T01:26:00Z'); // 11m later (>10m cooldown, far <90m Aurabot default & <240m previous cooldown)
+ await speakup.tick();
+ assert.equal(dispatches,1,'Shortened policy.cooldownMinutes=10 must override default 90m speakUp interval');
+ assert.equal(f.policy.contactState().nextAt,Date.parse('2026-11-16T01:36:00Z'),'Post-fire schedule must use mapped cooldownMinutes=10');
+
+ // Finish the QQ contact turn with an internal [约电话:...] marker -> send() must receive cleaned text WITHOUT the marker!
+ const activeJob=f.policy.pendingContacts()[0];
+ assert.ok(activeJob);
+ await adapter.background.completeTurn({
+  jobId:activeJob.id,session:{id:'qq-s'},text:'在干嘛呢？[约电话:想听听你声音]',completed:true,
+  send:async cleanedText=>{
+   deliveredTexts.push(cleanedText);
+   assert.equal(adapter.background.beforeSend(activeJob.id,{chatId:'private:10000001'}),null);
+   adapter.background.sent(activeJob.id,{message_id:'qq-clean-1'});
+  },
+ });
+ assert.deepEqual(deliveredTexts,['在干嘛呢？']);
+ assert.doesNotMatch(deliveredTexts[0],/\[约电话:/);
+});
+
+test('P2-8: repeated QQ private pokes refresh lastOwnerAt instead of deduplicating on message_id 0, and hub generator emits unique private poke IDs',async t=>{
+ const f=await fixture(t);
+ const adapter=createSpeakUpAdapter({},f.options,{
+  policy:f.policy,now:f.now,
+  getConfig:()=>({enabled:true,botQQ:'20000002',ownerQQ:'10000001'}),
+  getNative:()=>({}),
+ });
+ t.after(()=>adapter.dispose());
+ // First poke at T1
+ f.setTime('2026-11-16T02:00:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'0',text:'[戳了戳你]'});
+ assert.equal(f.policy.status().lastOwnerAt,Date.parse('2026-11-16T02:00:00Z'));
+ // Second poke at T2 (even if synthetic id is '0') MUST refresh lastOwnerAt
+ f.setTime('2026-11-16T03:00:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'0',text:'[戳了戳你]'});
+ assert.equal(f.policy.status().lastOwnerAt,Date.parse('2026-11-16T03:00:00Z'),'Second private poke must refresh lastOwnerAt');
+ // Real non-zero message ID replay still deduplicates
+ f.setTime('2026-11-16T04:00:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'real-msg-1',text:'你好'});
+ const realAt=f.policy.status().lastOwnerAt;
+ f.setTime('2026-11-16T05:00:00Z');
+ adapter.background.ownerInput({kind:'private',chatId:'private:10000001',userId:'10000001',id:'real-msg-1',text:'你好'});
+ assert.equal(f.policy.status().lastOwnerAt,realAt,'Real non-zero QQ message replay must still deduplicate');
+ // Verify generated hub uses non-zero unique poke message_id for private pokes and passes cleaned text into deliver
+ const hubSrc=await readFile(new URL('../src/aurabot-hub.generated.mjs',import.meta.url),'utf8');
+ assert.match(hubSrc,/message_id:\s*group\s*\?\s*0\s*:\s*['"]poke:/);
+ assert.match(hubSrc,/send:\s*\(cleaned\s*=\s*text\)\s*=>\s*deliver\(chatId,\s*cleaned/);
+});

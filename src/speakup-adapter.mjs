@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import {hash} from './routing.mjs';
 import {localClock} from './companion-policy.mjs';
+import {stripCallInviteMarkers} from './proactive-call.mjs';
 import originalSpeakUp from './aurabot-speakup.generated.mjs';
 
 /** Original topic/timing strategy with shared state and two dispatch adapters. */
 export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dispatch,contactPrompt=p=>p,prepareContactPrompt=null,contactText=t=>t,onContactConfirmed=null,now=Date.now,random=Math.random}) {
-  const sending=new Set(),flights=new Set();let stopped=false;
+  const sending=new Set(),flights=new Set();let stopped=false,syntheticInputSeq=0;
   const ownerChat=()=>`private:${getConfig().ownerQQ}`;
   function track(promise){flights.add(promise);promise.finally(()=>flights.delete(promise)).catch(()=>{});return promise;}
   function projectedConfig(){
     const cfg=getConfig(),s=policy.status().settings;
+    const minIntervalMinutes=Math.max(0,s.cooldownMinutes);
+    const maxIntervalMinutes=minIntervalMinutes===0?0:Math.max(minIntervalMinutes,Math.min(minIntervalMinutes*2,minIntervalMinutes+60));
     return {...cfg,enabled:true,speakUp:{...cfg.speakUp,enabled:s.contactEnabled,
-      idleMinutes:s.idleMinutes,awakeFrom:s.awakeFrom,awakeTo:s.awakeTo,maxPerDay:s.maxProactivePerDay,nudge:false,allow:[]}};
+      idleMinutes:s.idleMinutes,minIntervalMinutes,maxIntervalMinutes,awakeFrom:s.awakeFrom,awakeTo:s.awakeTo,maxPerDay:s.maxProactivePerDay,nudge:false,allow:[]}};
   }
   async function dispatchContact(job){
     if(stopped)return false;
@@ -76,8 +79,9 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     completeTurn({jobId,session,text,completed,send}){return track((async()=>{
       const job=policy.getJob(jobId);assert.equal(job?.sessionId,String(session.id),'QQ completion identity mismatch');
       assert.ok(await ctx.sessions.flush(session),'QQ background completion must be durable');
-      const finished=policy.finish([job.inputId],{text:contactText(text),completed});
-      await sendPrepared(finished,send);
+      const cleaned=stripCallInviteMarkers(contactText(text,{excludeJobId:job.id}));
+      const finished=policy.finish([job.inputId],{text:cleaned,completed});
+      await sendPrepared(finished,()=>send(finished.reply));
     })());},
     beforeSend(jobId,{chatId}){
       const job=policy.getJob(jobId);
@@ -93,7 +97,8 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     ownerInput(msg){
       if(msg.kind!=='private'||String(msg.userId)!==getConfig().ownerQQ)return;
       const owner=options.owners.find(o=>o.channel==='qq'&&o.sender===String(msg.userId)&&o.account===getConfig().botQQ);
-      if(owner)policy.input(msg.text,{id:msg.id,route:{...owner,kind:'private',conversation:owner.sender}});
+      const inputId=msg.id&&msg.id!=='0'?msg.id:`qq-synthetic-${now()}-${++syntheticInputSeq}`;
+      if(owner)policy.input(msg.text,{id:inputId,route:{...owner,kind:'private',conversation:owner.sender}});
     },
     ownerGuide({text}){
       if(text.includes('运维自测'))return '';
@@ -106,7 +111,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
     for(const job of policy.pendingContacts()){
       if(['queued','deferred'].includes(job.state))return policy.dispatchJob(job.id,dispatchContact);
       if(job.state==='awaiting-delivery'&&job.route.channel==='qq'&&!job.deliveryHeld)
-        return track(sendPrepared(job,()=>getNative().hub.deliver(ownerChat(),job.reply,{own:true,backgroundJob:job.id})));
+        return track(sendPrepared(job,()=>getNative().hub.deliver(ownerChat(),stripCallInviteMarkers(job.reply),{own:true,backgroundJob:job.id})));
     }
   }
   return {wrapModule,background,resume,async dispose(){stopped=true;await Promise.allSettled([...flights]);}};

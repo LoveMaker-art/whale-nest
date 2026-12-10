@@ -4,7 +4,7 @@ import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';
 import {readBridgeHistory} from '../src/bridge-history.mjs';
-import {songGuide} from '../src/song-guidance.mjs';
+import {songGuideCompact} from '../src/song-guidance.mjs';
 
 test('native ClawChat model requests contain the complete shared song guide and return saved melody facts',{timeout:60000},async t=>{
  const directory=await bridgeDirectory();let bridge;
@@ -21,7 +21,7 @@ test('native ClawChat model requests contain the complete shared song guide and 
  await bridge.request('create',{sessionId,cwd:directory.root,whalenestChatId:'dm-alice',model:directory.options.model});
  await bridge.turn(sessionId,'song-draft-read','运维自测，仅检查保存的旋律，不生成歌曲。\n〔旋律:'+id+':whole〕\nFOUNDATION_TOOL '+JSON.stringify({name:'companion_songs',args:{action:'draft'}}));
  const traces=(await readFile(join(directory.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
- const needles=songGuide.split('\n').filter(Boolean);
+ const needles=songGuideCompact.split('\n').filter(Boolean);
  assert.ok(traces.every(trace=>needles.every(line=>JSON.stringify(trace).includes(line))),
   'The guide must reach the real DSH model request, not just a disconnected module rule: '+JSON.stringify(traces.map(trace=>({systemType:typeof trace.system,matched:needles.map(line=>JSON.stringify(trace).includes(line))}))));
  const history=await readBridgeHistory(bridge,sessionId);

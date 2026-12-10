@@ -21,3 +21,7 @@ export const songGuideForQQ = [
   '系统保存歌曲并发回原会话，按确认回执判断送达；不要重复生成或补发。查询、下载失败或等待较久用 companion_songs status/recover，恢复原平台任务，未知结果不重新付费。已有音频用 send，歌词/乐谱文件用 file，format=lyrics/score，修改标签用 tags；这些操作不生成歌曲。',
   '只有主人能生成、精修及管理作品；网页精修与分享入口仅限 ClawChat 使用，QQ 端直接发送音频文件。沿用当前人格，用主人语言说明实际进度和结果，不照抄内部字段、参数和路径。演唱声音由歌曲平台管理，与普通说话音色分开。',
 ].join('\n');
+
+export const songGuideCompact = '主人要写/唱/改歌调 sing_song（确认已有歌词草稿直调；闲聊/转述/拒绝/只要歌词不调）。歌词随要求语言，style 必用英文。见〔旋律:...〕/〔版本:...〕先调 companion_songs action=draft，跨轮传 references；禁擅改指定词或丢谱，细则见工具说明。受理后说明旋律状态，page 完整 URL 单独放一行，即结束本轮不伪造完成；管理用 companion_songs。';
+
+export const songGuideForQQCompact = '主人要写/唱/改歌调 sing_song（确认已有歌词草稿直调；闲聊/转述/拒绝/只要歌词不调）。歌词随要求语言，style 必用英文。见〔旋律:...〕/〔版本:...〕先调 companion_songs action=draft，跨轮传 references；禁擅改指定词或丢谱，细则见工具说明。受理后说明完成后直发音频，即结束本轮不伪造完成；QQ 严禁输出 8898 或私有网页 URL，网页精修仅限 ClawChat。';

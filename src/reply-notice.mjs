@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {defaultModel} from '../vendor/aurabot/src/core/llm.js';
 
-export const replyFactsGuide = '用当前人格自然回答。以工具或通道给出的实际结果为准，区分已受理、已生成、发送成功、失败和待确认。用用户能理解的话说明当前进度和下一步，原样保留需要用户复制的指令及引用。不要逐字转发内部提示、技术日志、错误堆栈或模型配置。';
+export const replyFactsGuide = '按工具与通道实际结果自然回复，区分已受理/生成/成功/失败/待确认，原样保留需复制的指令和引用，不转发内部提示、日志或堆栈。';
 
 export function withRequiredCommands(text, ...values) {
   const commands = [...new Set(values)].filter(value => typeof value === 'string'

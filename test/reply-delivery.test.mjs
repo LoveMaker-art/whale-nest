@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createReplyDelivery} from '../src/reply-delivery.mjs';
+import {createReplyDelivery,splitCasualBubbles,naturalBubbleDelayMs} from '../src/reply-delivery.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {deliverIntent} from '../src/delivery.mjs';
@@ -254,4 +254,176 @@ test('connect-bridge drainOutbox safely guards non-object thrown errors when che
   assert.equal(state.outbox['qq-null'].state, 'uncertain');
   const bridgeSrc = readFileSync(new URL('../src/connect-bridge.mjs', import.meta.url), 'utf8');
   assert.match(bridgeSrc, /typeof error === 'object' && error !== null/);
+});
+
+test('US-001: splitCasualBubbles and naturalBubbleDelayMs handle casual bubbles, 4-line cap, pure punctuation merge, and hard guardrails', () => {
+  // 1-line & trailing newlines -> no split
+  assert.deepEqual(splitCasualBubbles('那是 压箱底的'), ['那是 压箱底的']);
+  assert.deepEqual(splitCasualBubbles('点呗\n\n'), ['点呗']);
+  assert.deepEqual(splitCasualBubbles('   '), []);
+
+  // 2-3 lines -> split cleanly
+  assert.deepEqual(splitCasualBubbles('在发呆呢\n怎么啦'), ['在发呆呢', '怎么啦']);
+  assert.deepEqual(splitCasualBubbles('诶 抱一下\r\n\r\n一直使劲确实憋屈\n先别硬撑了'), ['诶 抱一下', '一直使劲确实憋屈', '先别硬撑了']);
+
+  // 4 lines -> lines 3 & 4 merged into 3rd bubble (max 3 bubbles/turn)
+  assert.deepEqual(splitCasualBubbles('第一条\n第二条\n第三条\n第四条'), ['第一条', '第二条', '第三条\n第四条']);
+
+  // Pure punctuation orphan line merging
+  assert.deepEqual(splitCasualBubbles('哈哈\n！'), ['哈哈\n！']);
+  assert.deepEqual(splitCasualBubbles('哈哈\n！\n真的假的'), ['哈哈！', '真的假的']);
+  assert.deepEqual(splitCasualBubbles('第一条\n第二条\n第三条\n？'), ['第一条', '第二条', '第三条？']);
+
+  // Hard guardrails: never split
+  const fiveLines = '第一条\n第二条\n第三条\n第四条\n第五条';
+  assert.deepEqual(splitCasualBubbles(fiveLines), [fiveLines]);
+  const over180 = '很'.repeat(100) + '\n' + '长'.repeat(85);
+  assert.deepEqual(splitCasualBubbles(over180), [over180]);
+  const codeBlock = '给你写好了\n```js\nconst x = 1\n```';
+  assert.deepEqual(splitCasualBubbles(codeBlock), [codeBlock]);
+  const heading = '# 今日安排\n先去吃饭';
+  assert.deepEqual(splitCasualBubbles(heading), [heading]);
+  for (const list of ['- 第一项\n- 第二项', '* 第一项\n* 第二项', '• 第一项\n• 第二项', '1. 第一项\n2. 第二项', '1) 第一项\n2) 第二项', '1、第一项\n2、第二项']) {
+    assert.deepEqual(splitCasualBubbles(list), [list]);
+  }
+  const quote = '> 原话在这里\n我觉得挺好';
+  assert.deepEqual(splitCasualBubbles(quote), [quote]);
+  const table = '| 列1 | 列2 |\n| 值1 | 值2 |';
+  assert.deepEqual(splitCasualBubbles(table), [table]);
+  const withUrl = '看下这个链接\nhttps://example.com/abc';
+  assert.deepEqual(splitCasualBubbles(withUrl), [withUrl]);
+  const withImg = '刚画好的\n![pic](/workspace/pic.png)';
+  assert.deepEqual(splitCasualBubbles(withImg), [withImg]);
+
+  // naturalBubbleDelayMs formula: clamp(420 + len * 22, 450, 900)
+  assert.equal(naturalBubbleDelayMs(''), 450);
+  assert.equal(naturalBubbleDelayMs('a'), 450);
+  assert.equal(naturalBubbleDelayMs('怎么啦'), 486);
+  assert.equal(naturalBubbleDelayMs('一二三四五六七八九十'), 640);
+  assert.equal(naturalBubbleDelayMs('很'.repeat(40)), 900);
+});
+
+test('US-001: ClawChat casual multi-line replies split into 2-3 bubbles without sticker, respect guardrails/voice/qqManagement/realtime-call, and stay idempotent', async t => {
+  const f = await fixture(t);
+  const pauses = [];
+  const box = outbox();
+  const coordinator = createReplyDelivery(f.options, route, {
+    outbox: box,
+    pause: async (ms) => { pauses.push(ms); },
+  });
+
+  // 1. 3-line casual reply without sticker -> splits into 3 bubbles with 2 natural pauses, 0 replyToMessageId
+  const s1 = await runtime(f, coordinator, {
+    events: [event('m1', '三个小时？？\n这已经不是开会了\n快摸会儿鱼喘口气')],
+    expression: { state: 'skipped' },
+  });
+  const a1 = await Array.fromAsync(s1.prompt({ ...prompt, turnId: 'split-no-sticker-3' }));
+  assert.equal(a1.findLast(a => a.id === 'm1').data.deliveryDisposition, 'projection-only');
+  assert.deepEqual(box.calls.map(j => j.input.text), ['三个小时？？', '这已经不是开会了', '快摸会儿鱼喘口气']);
+  assert.ok(box.calls.every(j => j.tool === 'clawchat_send_message' && j.input.chatType === 'direct' && !('replyToMessageId' in j.input)));
+  assert.deepEqual(pauses, [naturalBubbleDelayMs('这已经不是开会了'), naturalBubbleDelayMs('快摸会儿鱼喘口气')]);
+
+  // Restart / replay of the same turnId must NOT resend confirmed bubbles
+  await Array.fromAsync(s1.prompt({ ...prompt, turnId: 'split-no-sticker-3' }));
+  assert.equal(box.calls.length, 3, 'Resumed split group must never resend confirmed bubbles');
+
+  // 2. 4-line casual reply -> capped at 3 bubbles
+  box.calls.length = 0;
+  pauses.length = 0;
+  const s2 = await runtime(f, coordinator, {
+    events: [event('m2', '第一句\n第二句\n第三句\n第四句')],
+    expression: { state: 'skipped' },
+  });
+  await Array.fromAsync(s2.prompt({ ...prompt, turnId: 'split-4-lines' }));
+  assert.deepEqual(box.calls.map(j => j.input.text), ['第一句', '第二句', '第三句\n第四句']);
+  assert.equal(pauses.length, 2);
+
+  // 3. Hard guardrails without sticker -> Core single bubble untouched (no interception)
+  box.calls.length = 0;
+  const guardedCases = [
+    ['list', event('g-list', '- 第一项\n- 第二项')],
+    ['code', event('g-code', '代码如下\n```js\n1+1\n```')],
+    ['url', event('g-url', '戳这个\nhttps://example.com')],
+    ['long', event('g-long', '很'.repeat(100) + '\n' + '长'.repeat(85))],
+    ['qqmgmt', event('g-qq', '已连接 QQ\n状态正常', 'final', { qqManagement: true })],
+  ];
+  for (const [label, ev] of guardedCases) {
+    const s = await runtime(f, coordinator, { events: [ev], expression: { state: 'skipped' } });
+    const acts = await Array.fromAsync(s.prompt({ ...prompt, turnId: 'guard-' + label }));
+    assert.equal(box.calls.length, 0, `${label} must not be intercepted into multi-bubble send`);
+    assert.equal(acts.findLast(a => a.id === ev.id).data.deliveryDisposition, undefined);
+  }
+
+  // 4. Auto voice turn -> never triggers multi-bubble split
+  const sVoice = await runtime(f, coordinator, {
+    events: [event('g-voice', '第一句\n第二句')],
+    expression: { voice: { messageId: 'voice-ack-1' }, replacementText: '' },
+  });
+  const voiceActs = await Array.fromAsync(sVoice.prompt({ ...prompt, turnId: 'guard-voice' }));
+  assert.equal(box.calls.length, 0, 'Auto voice turn must not split');
+  assert.equal(voiceActs.findLast(a => a.id === 'g-voice').data.deliveryDisposition, undefined);
+
+  // 5. Realtime call turn -> never triggers multi-bubble split
+  const sCall = await runtime(f, coordinator, {
+    events: [event('g-call', '第一句\n第二句')],
+    expression: { state: 'skipped' },
+  });
+  const callActs = await Array.fromAsync(sCall.prompt({ ...prompt, turnId: 'guard-call', metadata: { whalenestSource: 'realtime-call' } }));
+  assert.equal(box.calls.length, 0, 'Realtime call turn must not split');
+  assert.equal(callActs.findLast(a => a.id === 'g-call').data.deliveryDisposition, undefined);
+});
+
+test('US-001: multi-bubble reply with pendingSticker sends sticker only after the last bubble is confirmed', async t => {
+  const f = await fixture(t);
+  const timeline = [];
+  const box = outbox(async job => {
+    timeline.push('text:' + job.input.text);
+    return { state: 'confirmed', messageId: job.id };
+  });
+  const coordinator = createReplyDelivery(f.options, route, {
+    outbox: box,
+    pause: async ms => { timeline.push('pause:' + ms); },
+  });
+  const session = await runtime(f, coordinator, {
+    events: [event('st1', '胡说！！那是尾巴蓬松\n再说还不是陪你聊得起劲')],
+    expression: { stickerPending: true },
+    after: () => timeline.push('sticker'),
+  });
+  await Array.fromAsync(session.prompt({ ...prompt, turnId: 'split-with-sticker' }));
+  assert.deepEqual(timeline, [
+    'text:胡说！！那是尾巴蓬松',
+    'pause:' + naturalBubbleDelayMs('再说还不是陪你聊得起劲'),
+    'text:再说还不是陪你聊得起劲',
+    'sticker',
+  ]);
+});
+
+test('US-001: cancellation during inter-bubble pause stops remaining bubbles and dependent sticker immediately', async t => {
+  const f = await fixture(t);
+  let pauseStarted;
+  const inPause = new Promise(resolve => { pauseStarted = resolve; });
+  let stickers = 0;
+  const box = outbox();
+  const coordinator = createReplyDelivery(f.options, route, {
+    outbox: box,
+    pause: async (_ms, signal) => {
+      pauseStarted();
+      await new Promise(resolve => {
+        if (signal?.aborted) return resolve();
+        signal?.addEventListener('abort', resolve, { once: true });
+      });
+    },
+  });
+  const session = await runtime(f, coordinator, {
+    events: [event('c1', '第一句\n第二句\n第三句')],
+    expression: { stickerPending: true },
+    after: () => { stickers++; },
+  });
+  const pending = Array.fromAsync(session.prompt({ ...prompt, turnId: 'cancel-mid-pause' }));
+  await inPause;
+  assert.equal(box.calls.length, 1);
+  assert.equal(await session.cancel(), true);
+  await pending;
+  assert.equal(box.calls.length, 1, 'Cancelled pause must stop remaining bubbles');
+  assert.equal(stickers, 0, 'Cancelled multi-bubble send must not send dependent sticker');
 });

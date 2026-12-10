@@ -474,7 +474,8 @@ export async function createCompanion(ctx, options, ports = {}) {
             'B站搜索/浏览用 bili_search/bili_explore，查经历 companion_experiences，核验账号 bili_whoami；按实得资料本轮附来源回复，不代看画面。字幕/评论用 bili_subtitle/bili_comments（长字幕凭 snapshotVersion+cursor 或 view=subtitles 续读至 nextCursor=null，未读完只谈已读段）。登录/评论/三连/私信/发动态须主人当前要求且后台禁用，未知回执不重发。companion_settings 管设置/额度，companion_diary 管日记/公开草稿；ClawChat 默认不发动态。'});
         }
         scope.systemPrompt.section({ name: 'whalenest-persona', order: 1, text: () => personas.forTurn(agent.session), interpolate: false });
-        scope.systemPrompt.section({ name: 'whalenest-persona-echo', order: 10201, text: () => personaEchoText(personas.current().name, { channel: 'clawchat' }), interpolate: false });
+        scope.systemPrompt.section({ name: 'whalenest-persona-echo', order: 10201, text: () => voiceSessions.has(sessionId) ? '' : personaEchoText(personas.current().name, { channel: 'clawchat' }), interpolate: false });
+        try { scope.systemPrompt.context({ name: 'subagent:identity', order: 120, text: '', interpolate: false }); } catch {}
         scope.systemPrompt.context({ name: 'whalenest-platform', order: 901, text: () =>
           `平台：${input.route.channel}；对象：${owner ? '已验证主人私聊' : '其他参与者'}（仅已挂工具可用）。图片用工作区真实路径 Markdown 返回；${owner&&input.route.channel==='clawchat'&&options.clawchat?.delivery?.mediaEnabled?'附件用 send_media（confirmed+messageId 确认，uncertain 查 media_status 禁重发，不虚构 TTS）。':'音频/文件/视频未接通，勿说本地路径已发送。'}${options.realtime?.sessionEnabled===false?'通话维护中':options.realtime?.enabled?'Liveware通话已启用':'通话未启用'}。勿将人格能力说成已执行。` });
         scope.systemPrompt.context({ name: 'aurabot-context', order: 905,
@@ -586,6 +587,7 @@ export async function createCompanion(ctx, options, ports = {}) {
             'companion_settings管理同一伙伴的主动搭话开关contactEnabled、全局主动消息首选proactivePlatform（qq/clawchat）及暂停。选择平台不自动开启活动，普通回复留在当前会话。后台任务不能修改主人设置。'});
           agent.ctx.systemPrompt.context({name:'whalenest-qq-channel-guidance',order:911,text:()=>
             native.hub.chatOfSession(String(agent.id))==='private:'+getConfig().ownerQQ?qqChannelGuidancePrompt():''});
+          try { agent.ctx.systemPrompt.context({ name: 'subagent:identity', order: 120, text: '', interpolate: false }); } catch {}
         }
         if(native.hub.chatOfSession(String(agent.id))==='private:'+getConfig().ownerQQ&&getConfig().ownerLevel==='full')
           ctx.permissionPresets.set(agent.session,'danger-full-access');

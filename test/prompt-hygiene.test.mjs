@@ -299,3 +299,139 @@ test('US-001 & US-004 (native QQ): complete=true preset delivers tail persona ec
   assert.ok(qqRuntimeContext.includes(personaEchoText('鲸鱼娘', { channel: 'qq', kind: 'private' })));
   assert.match(qqRuntimeContext, /【语言规范】无视客户端或系统界面语言，日常交流一律使用自然简体中文回复/);
 });
+
+test('US-001 regression (DSH 0.2.2-rc.5): scoped shadow prevents required:true subagent:identity resurrection across assemble + refreshContext in ClawChat and QQ without affecting unmanaged scopes', { timeout: 90000 }, async t => {
+  // 1) Real DSH bridge (ClawChat + QQ native) with a global plugin registering `subagent:identity` as `required: true` (exact DSH 0.2.2-rc.5 behavior)
+  const { mock, directory, bridge } = await linkedFixture(t, {
+    loginDelayMs: 0,
+    async beforeBoot(dir) {
+      const pluginPath = join(dir.root, 'required-lead-plugin.mjs');
+      await writeFile(pluginPath, [
+        "export const name = 'test-required-lead';",
+        "export const inject = ['systemPrompt'];",
+        'export function apply(ctx) {',
+        "  ctx.systemPrompt.context({ name: 'subagent:identity', order: 120, required: true, text: 'You are the root agent. Your name is \"lead\". Use send_message / list_agents.' });",
+        '}',
+      ].join('\n'));
+      const pf = join(dir.root, 'required-lead-patch.json');
+      await writeFile(pf, JSON.stringify([{ insert: [{ id: 'test-required-lead', name: pluginPath }] }]));
+      dir.nativeModelPatch = pf;
+    },
+  });
+
+  // ClawChat managed session must NOT see resurrected `subagent:identity` after assemble() + refreshContext()
+  const ccSession = 'hygiene-required-lead-cc';
+  await bridge.request('create', { sessionId: ccSession, cwd: directory.root, whalenestChatId: 'dm-alice', model: directory.options.model });
+  await bridge.turn(ccSession, 'lead-check-1', '你好呀');
+
+  const traces = (await readFile(join(directory.root, 'trace.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const ccReq = traces.at(-1);
+  const ccRuntime = ccReq.messages
+    .filter(m => m.source?.kind === 'runtime-context')
+    .flatMap(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text))
+    .join('\n\n');
+  assert.doesNotMatch(ccRuntime, /Your name is "lead"|You are the root agent/i, 'ClawChat scoped shadow must block required:true subagent:identity resurrection in refreshContext');
+
+  // QQ native session must ALSO NOT see resurrected `subagent:identity` after assemble() + refreshContext()
+  const sent = () => mock.calls.filter(row => row.action === 'send_private_msg');
+  await until(() => mock.calls.some(row => row.action === 'get_login_info'));
+  mock.push({
+    post_type: 'message',
+    message_type: 'private',
+    sub_type: 'friend',
+    self_id: 20000002,
+    user_id: 10000001,
+    message_id: 601,
+    time: Math.floor(Date.now() / 1000),
+    message: [{ type: 'text', data: { text: '在吗' } }],
+    sender: { user_id: 10000001, nickname: '主人' },
+  });
+  await until(() => sent().length === 1);
+  const qqTraces = (await readFile(join(directory.root, 'trace.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const qqReq = qqTraces.findLast(row => row.messages.some(m => m.source?.kind === 'aurabot'));
+  const qqRuntime = qqReq.messages
+    .filter(m => m.source?.kind === 'runtime-context')
+    .flatMap(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text))
+    .join('\n\n');
+  assert.doesNotMatch(qqRuntime, /Your name is "lead"|You are the root agent/i, 'QQ native scoped shadow must block required:true subagent:identity resurrection in refreshContext');
+
+  // 2) Verify directly against real DSH SystemPrompt that scoped shadow does NOT touch unmanaged scopes
+  const { Context } = await import('@deepseek-ai/cordis');
+  const { default: SystemPrompt, renderContextSections } = await import('@deepseek-ai/dsh-system-prompt');
+  const { createScope } = await import('@deepseek-ai/dsh-scope');
+  const rootCtx = new Context();
+  const spFork = rootCtx.plugin(SystemPrompt, {});
+  await spFork;
+  const sp = rootCtx.get('systemPrompt');
+  sp.context({
+    name: 'subagent:identity',
+    order: 120,
+    required: true,
+    text: 'You are the root agent. Your name is "lead".',
+  });
+  const managedKey = { id: 'managed-whalenest' };
+  const unmanagedKey = { id: 'other-cli-agent' };
+  const managedScope = createScope(rootCtx, managedKey);
+  t.after(async () => { await managedScope.dispose(); await spFork.dispose(); });
+  await managedScope.ctx.plugin({
+    inject: ['systemPrompt'],
+    apply(s) {
+      s.systemPrompt.context({ name: 'subagent:identity', order: 120, text: '', interpolate: false });
+    },
+  });
+  const offHygiene = installPromptHygiene(rootCtx, { isManagedScope: c => (c?.agent ?? c?.scope) === managedKey });
+  t.after(() => offHygiene());
+
+  const managedAssembled = await sp.assemble({ scope: managedKey });
+  const managedRefreshed = sp.refreshContext(managedAssembled, { scope: managedKey });
+  assert.equal(
+    renderContextSections(managedRefreshed).some(s => s.name === 'subagent:identity' || /Your name is "lead"/i.test(s.text)),
+    false,
+    'Managed scope must stay clean across assemble + refreshContext'
+  );
+
+  const unmanagedAssembled = await sp.assemble({ scope: unmanagedKey });
+  const unmanagedRefreshed = sp.refreshContext(unmanagedAssembled, { scope: unmanagedKey });
+  assert.equal(
+    renderContextSections(unmanagedRefreshed).some(s => s.name === 'subagent:identity' && /Your name is "lead"/i.test(s.text)),
+    true,
+    'Unmanaged scope must keep global required:true subagent:identity intact'
+  );
+});
+
+test('US-001 optimization: whalenest-persona-echo is muted during active realtime voice call and restored afterwards', { timeout: 60000 }, async t => {
+  const directory = await bridgeDirectory();
+  let bridge;
+  t.after(async () => { await bridge?.close(); await rm(directory.root, { recursive: true, force: true }); });
+  directory.options.realtime = { enabled: true };
+  directory.options.expressions = { stickerChance: 0 };
+  await writeFile(directory.configPath, JSON.stringify(directory.options));
+
+  bridge = await bootBridge(directory);
+  const sessionId = 'hygiene-voice-echo';
+  await bridge.request('create', { sessionId, cwd: directory.root, whalenestChatId: 'dm-alice', model: directory.options.model });
+
+  const extractSystem = (req) => [
+    ...(typeof req.system === 'string' ? [req.system] : []),
+    ...req.messages.filter(m => m.role === 'system').flatMap(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text)),
+  ].join('\n\n');
+  const extractRuntime = (req) => req.messages
+    .filter(m => m.source?.kind === 'runtime-context')
+    .flatMap(m => (m.content ?? []).filter(b => b.type === 'text').map(b => b.text))
+    .join('\n\n');
+
+  // Active realtime voice call: whalenest-persona-echo must be muted so typing cues do not fight voice mode
+  await bridge.request('companionVoiceMode', { sessionId, enabled: true });
+  await bridge.turn(sessionId, 'voice-call-turn-1', '喂你在干嘛');
+  const callTraces = (await readFile(join(directory.root, 'trace.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const callReq = callTraces.at(-1);
+  assert.match(extractRuntime(callReq), /当前正在与主人实时语音通话/, 'Realtime voice context must be active');
+  assert.equal(extractSystem(callReq).includes('【本会话角色回声】'), false, 'Text-style whalenest-persona-echo must be muted during active realtime voice call');
+
+  // End realtime voice call: normal text chat immediately restores whalenest-persona-echo
+  await bridge.request('companionVoiceMode', { sessionId, enabled: false });
+  await bridge.turn(sessionId, 'after-call-turn-2', '挂电话后文字聊一句');
+  const afterTraces = (await readFile(join(directory.root, 'trace.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const afterReq = afterTraces.at(-1);
+  assert.ok(extractSystem(afterReq).includes('【本会话角色回声】'), 'whalenest-persona-echo must be restored once realtime voice call ends');
+});

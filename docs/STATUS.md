@@ -2,15 +2,15 @@
 
 ## 当前交付与待验
 
-截至 2026-12-09 17:50（北京时间），鲸栖 GitHub 正式发行最新版本为 **1.4.5**（GitHub 标签 `v1.4.5` / 固定提交 `924028f`，`immutable = true`，落地 Issue #2：歌曲默认下载真实 MP3 并强校验 `audio/mpeg`、单曲保存与发送上限统一提升至 50 MiB 并自动兼容老实例 32 MiB 配置、支持 `mp3_status` 与 `503 Retry-After` 有界等待及旧 WAV 缓存无损恢复，同时修复 MusicHub 对象 `truncated` 误判与陈旧 `pending` 恢复刷新；三份公开资产匿名回下载与更新路径解析全部通过）。ClawNest 平台最新已送审镜像为 `v1.4.4`（模板 `tpl_97f1e2787b6c`、镜像 `img-3ce0-009b0634-e3469712`，商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新审核中 `shop_review_status = submitted`，通过前线上商店仍展示 `v1.4.1`）。测试源机 SSH `44982` 底层安装 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3`，当前激活 `song-mp3-50mib-20261209-v2` 源码候选，全服务健康。
+截至 2026-12-10 10:56（北京时间），鲸栖 GitHub 正式发行最新版本仍为 **1.4.5**（GitHub 标签 `v1.4.5` / 固定提交 `924028f`，`immutable = true`，落地 Issue #2）。本机 `main`（`88544c5`，尚未 `git push` 或打包）已在 `1.4.5` 基础上合入「前 72 小时自然破冰体验」（`0d9069e`）以及 **QQ 关联纯 Bug 止血四批**（`A1` `78bb334` + `A2` `70618a6` + `B` `028d559` + `tail` `88544c5`，共 36 项纯缺陷，全部单测、独立审查与测试机实测通过）。ClawNest 平台最新已送审镜像为 `v1.4.4`（模板 `tpl_97f1e2787b6c`、镜像 `img-3ce0-009b0634-e3469712`，商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新审核中 `shop_review_status = submitted`，通过前线上商店仍展示 `v1.4.1`）。测试源机 `cas-370049818e3ce92cc8e072b6f614ca81`（当前 SSH 端口 `30961`，原 `44982`）底层安装 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3`，当前激活 `qq-bugfix-tail-20261210` 源码候选（含 `first-72h-icebreak + A1 + A2 + B + tail`），全服务健康、`oom=0`。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.4.5`；`main` 与 `origin/main` 同步，含 `1.4.5` 全部代码、单测与发版记录 | [package.json](../package.json)、Git 标签 `v1.4.5`（`924028f`）、歌曲回归 59/59 + 干净检出 `npm run check` / `check:vendor` / `test:distribution` 1/1 / `test:deployment` 18/18 全通过 |
+| 本地源码 | package 版本 `1.4.5`（未升版打包）；本机 `main`（`88544c5`）领先 `origin/main`（`cb5f263`），已合入 `first-72h-icebreak` 及 QQ 止血四批（`A1`/`A2`/`B`/`tail`），尚未推送 | [package.json](../package.json)、Git 标签 `v1.4.5`（`924028f`）；本机 `main` 全量 `npm run check`、`check:vendor`、`node scripts/test.mjs --reuse` 均通过 |
 | GitHub 发行 | `1.4.5`／`v1.4.5` 已公开（`immutable = true`），三份资产匿名回下载与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.4.5)、[版本说明](releases/1.4.5.md)，12 月 9 日 |
-| 源实例 | `44982`（原 `41180`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，激活源码候选 `song-mp3-50mib-20261209-v2` | 12 月 9 日完成真实线上 MusicHub MP3 生歌与零重复计费恢复下载（982 KiB `audio/mpeg`、`ffmpeg` 解码 41.83s 192 kb/s 零错误、`8898` 206 Range/下载、ClawChat 投递确认 `msg-01M9D2P7V9R00Y3T2WHHDNJHCQ`）；QQ 已扫码绑定连通；全服务 `Running`、`oom=0` |
+| 源实例 | `30961`（原 `44982`，`cas-370049818e3ce92cc8e072b6f614ca81`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，激活源码候选 `qq-bugfix-tail-20261210`（`sourceSha256: 6da0a844a3ce...`） | 12 月 10 日完成 QQ 止血四批真实 Debian Linux + Node 24.22.2 + `UTC+0000` 回归与真实模型运维自测；8 服务全 `Running`、`8897`/`8898` 健康、`startupStatus.backgroundAllowed: true`、`oom=0`（12 月 9 日容器重启后 Linux QQ 现为未登录态） |
 | ClawNest 镜像／商品 | `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712`（`clone_code: 3ce0-009b0634-e3469712`）已 `published`；商品 `prd_161884190d0e4f96858fa2aa920ab72b` 更新已送审（`shop_review_status = submitted`；当前线上展示已通过的 `v1.4.1` `img-2afc-e6a2095e-2f2befdf`） | 12 月 9 日审批 `apr_01M9CRT9VVARR1H204ARNF6SB7`（模板 `tpl_97f1e2787b6c`，6 语确认，默认规格 `plus`，内置官方连接器 `0.3.3` 与首次启动独立 QQ 凭据生成）；`clawchat_compatible` 为 `null`、商店审核需数天，通过前不视为已上架 |
 | 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，但称呼与邀约措辞仍是 1.3.0 修复前行为，此后未连接 |
 | 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已完整适配 `0.3.3` 缺失会话恢复与回执核对 `missing: true` 协议）、仓库 DSH 依赖 `0.2.2-rc.1`；测试源机运行原版官方 Core `0.3.3`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 已升至 `0.3.3` |
@@ -20,11 +20,12 @@
 - 独立干净检出（`924028f`）执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 18/18（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
 - 正式包共 514 文件／`10,273,385` 字节，SHA-256 为 `89d7da334ff2643e635c7c575874264043d3dbf74774954ffe3174e783122abf`；清单摘要见[版本说明](releases/1.4.5.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
-- 安装回退点：数据根下 `source-backups/2026-12-07T074133446Z-before-source`（当前源候选前最近恢复点；旧冻结与冗余验证目录已按用户要求清理，释放 6.6 GB）。
+- 安装回退点：数据根下 `source-backups/2026-12-10T025153627Z-before-source`（当前源候选 `qq-bugfix-tail-20261210` 前最近恢复点）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。
 
 ### 已完成的实机验收
 
+- 12 月 10 日 QQ 关联纯 Bug 止血四批（`A1` `78bb334` + `A2` `70618a6` + `B` `028d559` + `tail` `88544c5`，共 36 项纯缺陷，含 `Live-1~4`、全量 `P0-1~10`、`P1-2~13`、`P2-1/2/3/4/5/6/8/11(qqRemove)/12/14` 与 `scripts/source-mode.mjs` `rollback` 修复）源机（`30961`）源码候选实机验收：依次激活 `qq-bugfix-a1-20261210`、`qq-bugfix-a2-20261210`、`qq-bugfix-b-20261210`、`qq-bugfix-tail-20261210`；实测 `supervisord ctl restart whalenest-qq` 全程 6.67s（低于 20s `qq-pre-stop.py` 预算）、旧进程清零且 `dsh-agent` 无抖动；真实 Debian Linux x64 + Node 24.22.2 + `UTC+0000` 容器直跑四批专项回归全绿（A1 106/106、A2 98/98、B 151/151、tail 92/92 + 1 项 macOS 专属跳过）；真实模型（`deepseek-v4.1-flash`）`probe-live` 运维自测实证 `memoryMaintenance.timezone: "Asia/Shanghai"`（消除 UTC 容器记忆整理错位）、ClawChat `companion_songs` 保留 `8898` 链接、新版 `whalenest-qq-management` 准确告知 QQ 私聊原生能力边界与双端共享长期记忆/实时对话独立；8 服务全 `Running`、`8897`/`8898` 健康、`startupStatus.backgroundAllowed: true`、`oom=0`。
 - 12 月 9 日 Issue #2（歌曲默认 MP3 与 50 MiB 上限）`44982` 实机验收及 `1.4.5` GitHub 发行：`44982` 真实 Linux + 真实 `ffmpeg` 6/6 隔离场景 E2E 验通（`mp3_status` 等待与 `503 Retry-After`、旧 WAV 缓存无重复付费恢复、老实例 `32 MiB` 自动升 `50 MiB` 与 33/50/50+1 MiB 边界、伪装 WAV/编码失败/404 兜底、新 MP3 与历史 WAV 共存播放、33 MiB 发送链路）；随后使用真实线上 MusicHub（`job_f7d845cc123243f3bb97d3808033800e`）完成全链路实测，零重复计费恢复下载 982 KiB 真实 MP3（`ffmpeg` 全流解码 41.83s / 192 kb/s 零错误）、`8898` 206 Range/下载正常、`dsh-agent` 投递 ClawChat 确认（`msg-01M9D2P7V9R00Y3T2WHHDNJHCQ`）；`1.4.5`（`v1.4.5` / `924028f`，`immutable = true`）三份资产匿名回下载与匿名更新路径解析全绿。
 - 12 月 9 日 `0.3.3` 适配、全仓去 `@主人`/系统腔与错峰更新 `44982` 实机验收及 `1.4.3` GitHub 发行：`44982` 官方连接器由 `0.3.1` 升至 `0.3.3`（重启后 `inbound-recovery-gave-up` 为 0）；先后激活源码候选 `connect-033-20261209` 与 `natural-update-20261209`（519 文件），Linux 真实持久化模块 E2E 验通 `history() → session-not-found → reconcileInput(missing: true)`，实发 ClawChat 私聊直连消息（回执 `msg-01M9CGGBYE8WK29DN5NRV588S4`）无 `@主人`，Node 24 隔离 E2E 验通错峰预约（`idle/night`）、夜间静默持有与早醒先开口放行、主进程 `handover` 交接及 0 条连接器独立提醒；`1.4.3`（`v1.4.3` / `98e9c09`，`immutable = true`）三份公开资产匿名回下载逐字节一致，远端匿名更新路径解析（`1.0.0 → 1.1.0 → 1.4.3`、`1.1.0..1.4.2 → 1.4.3`、同版去重、`stable`/`beta`、最低平台 `0.3.3`）全绿。
 - 12 月 8 日 `1.4.2` 在线自更新与缺失会话自愈源码候选实机验收：`44982` 通过私聊完成真实 GitHub 在线自更新（`1.4.1` 代际 `116` → `1.4.2` 代际 `117`），随后激活源码候选 `runtime-recovery-20261208`（509 文件），Linux 真实 `@deepseek-ai/dsh-session-persistence` 隔离 E2E 验通 `SessionPersistenceNotFoundError → session-not-found → RuntimeThreadMissingError`（匹配官方 `0.3.1` 自动切新会话契约），全服务 `Running`、`8896/8897/8898/47822` 全 200、`8897/` 匿名 403、`oom=0`。
@@ -85,7 +86,7 @@
 
 ### 后续交付规则
 
-当前 `44982` 底层运行正式版 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3` 并激活 `song-mp3-50mib-20261209-v2` 源码候选，GitHub 最新正式版为 `1.4.5`，ClawNest `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712` 已发布并提交商店审核（`apr_01M9CRT9VVARR1H204ARNF6SB7`）。
+当前测试源机 `cas-370049818e3ce92cc8e072b6f614ca81`（当前 SSH 端口 `30961`，原 `44982`）底层运行正式版 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3` 并激活 `qq-bugfix-tail-20261210` 源码候选（含 `first-72h-icebreak + A1 + A2 + B + tail`），GitHub 最新正式版仍为 `1.4.5`，ClawNest `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712` 已发布并提交商店审核（`apr_01M9CRT9VVARR1H204ARNF6SB7`）。本机 `main` 尚未推送与打包。
 后续新功能仍按“本地修改与回归 → 测试机源码验收 → 获准打包与公开发行”推进，沿用[开发说明](DEVELOPMENT.md)。
 现行架构见[架构设计](ARCHITECTURE.md)，能力与技术入口见[规格索引](technical/README.md)。
 

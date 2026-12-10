@@ -128,9 +128,18 @@ function suffixLength(text, delimiter) {
 // Keep delimiter prefixes until they can be classified. The frame body stays
 // bounded even if the provider omits its terminator.
 export function createStickerFrameFilter() {
-  let pending='', header=false, body='', overflow=false;
+  let pending='', header=false, body='', overflow=false, trailingWs='', stripped=false;
   const decisions=[];
   const decide=value=>{if(decisions.length<2)decisions.push(value);};
+  const emitVisible=part=>{
+    if (!part) return '';
+    const m=part.match(/^([\s\S]*?)([ \t\r\n]*)$/);
+    const core=m[1], ws=m[2];
+    if (!core) { trailingWs+=ws; return ''; }
+    const out=trailingWs+core;
+    trailingWs=ws;
+    return out;
+  };
   return {
     decisions,
     push(delta) {
@@ -144,13 +153,17 @@ export function createStickerFrameFilter() {
         if (header) {
           if (body.length+part.length>80) overflow=true;
           if (!overflow) body+=part;
-        } else output+=part;
+        } else output+=emitVisible(part);
         if(at<0) { pending=pending.slice(pending.length-carry); break; }
         pending=pending.slice(at+delimiter.length);
         if(header) {
           const value=overflow?'':body.match(/^\s*([^<>\r\n]+?)\s*$/)?.[1];
           decide(parseDecision(value));
           body='';overflow=false;
+        } else {
+          // Drop blank lines / trailing spaces right before <whalenest-sticker>
+          trailingWs='';
+          stripped=true;
         }
         header=!header;
       }
@@ -158,8 +171,14 @@ export function createStickerFrameFilter() {
     },
     finish() {
       if (header || pending.length>=3) decide(null);
-      const output=!header && pending.length<3 ? pending : '';
-      pending='';header=false;body='';overflow=false;
+      let output='';
+      const tail=!header && pending.length<3 ? pending : '';
+      if (tail) output+=emitVisible(tail);
+      if (trailingWs && !stripped) {
+        const cleaned=trailingWs.replace(/[ \t]*[\r\n]+[ \t\r\n]*$/,'');
+        if (cleaned) output+=cleaned;
+      }
+      pending='';header=false;body='';overflow=false;trailingWs='';stripped=false;
       return output;
     },
   };

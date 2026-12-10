@@ -30,14 +30,14 @@ function outbox(submit=async job=>({state:'confirmed',messageId:job.id})){
 
 test('acknowledged reply delivery retains visibility, references and multiple output order without another Core callback',async t=>{
  const f=await fixture(t),box=outbox(),coordinator=createReplyDelivery(f.options,route,{run:()=>assert.fail('Core supplied the public output policy'),outbox:box});
- const events=[event('draft','old','assistant'),event('draft','updated','assistant'),event('tool','private tool facts','tool'),
-  event('control','already delivered','control',{requiredControl:true}),event('answer','**final answer**')];
+ const events=[event('draft','old','assistant'),event('draft','updated\n\n','assistant'),event('tool','private tool facts','tool'),
+  event('control','already delivered','control',{requiredControl:true}),event('answer','**final answer**\n\n')];
  const plan=await coordinator.prepare(events,prompt,'session');
  assert.deepEqual(plan.messages.map(m=>m.text),['updated','**final answer**']);
  const restricted=await coordinator.prepare(events,{...prompt,turnId:'restricted',outputPolicy:{mode:'normal',allowedKinds:['final']}},'restricted-session');
  assert.deepEqual(restricted.messages.map(m=>m.text),['**final answer**']);
  const result=await coordinator.send(plan);assert.equal(result.state,'confirmed');assert.equal(result.followUpAllowed,true);
- assert.ok(box.calls.every(j=>j.tool==='clawchat_send_message'&&j.input.replyToMessageId===prompt.turnId));
+ assert.ok(box.calls.every(j=>j.tool==='clawchat_send_message'&&j.input.chatType==='direct'&&!('replyToMessageId' in j.input)));
  assert.deepEqual(box.calls.map(j=>j.input.text),['updated','**final answer**']);
  assert.equal((await coordinator.send(plan)).followUpAllowed,false);assert.equal(box.calls.length,2);
 });

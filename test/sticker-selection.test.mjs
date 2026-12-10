@@ -68,6 +68,15 @@ test('Stage 1 US-004: sticker guidance omits 大肥鱼 and maps 自己 transpare
   assert.equal(visibleLegacy, '摸鱼中');
   assert.deepEqual(filterLegacy.decisions, [{ scene: '熟人玩笑', topics: ['摸鱼'], direction: '大肥鱼自己' }]);
 
+  // 2b. Preceding blank lines before <whalenest-sticker> and trailing blank lines are stripped cleanly across chunk boundaries
+  const filterBlank = createStickerFrameFilter();
+  const visibleBlank = filterBlank.push('第一行\n第二行') + filterBlank.push('\n\n') + filterBlank.push('<whalenest-sticker>熟人玩笑|摸鱼|自己</whalenest-sticker>\n') + filterBlank.finish();
+  assert.equal(visibleBlank, '第一行\n第二行');
+  assert.deepEqual(filterBlank.decisions, [{ scene: '熟人玩笑', topics: ['摸鱼'], direction: '大肥鱼自己' }]);
+
+  const filterTrailingNl = createStickerFrameFilter();
+  assert.equal(filterTrailingNl.push('第一行\n第二行\n\n') + filterTrailingNl.finish(), '第一行\n第二行');
+
   // 3. End-to-end stream + pick matches the 100-sticker preset catalog for both formats
   for (const [turn, dirToken] of [[2, '自己'], [3, '大肥鱼自己']]) {
     selection.prepare('s1', turn, ['上班好累想摸鱼']);

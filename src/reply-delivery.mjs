@@ -39,7 +39,7 @@ export function createReplyDelivery(options,route,{run=exec,outbox=createOfficia
    // local image into a literal file path or upload it a second time.
    if(!visible.length||visible.some(event=>/!\[[^\]]*\]\(/.test(event.text)))return null;
    const id=hash([options.instanceId,route,input.turnId,sessionId]);
-   const messages=visible.flatMap(event=>chunks(event.text).map((text,index)=>({id:'whalenest-reply-'+hash([id,event.id,index,text]),text})));
+   const messages=visible.flatMap(event=>chunks(event.text.trimEnd()).map((text,index)=>({id:'whalenest-reply-'+hash([id,event.id,index,text]),text})));
    const fingerprint=hash(messages),file=join(options.dataDir,'expressions','reply-groups',id+'.json');
    const previous=readState(file,null);
    if(previous)assert.equal(previous.fingerprint,fingerprint,'Reply text changed for an existing operation');
@@ -61,8 +61,7 @@ export function createReplyDelivery(options,route,{run=exec,outbox=createOfficia
    try{
     for(const message of plan.messages){
      if(signal?.aborted||!isCurrent()){record.state='cancelled';writeState(plan.file,record);return {state:'cancelled'};}
-     const receipt=await outbox.submit({id:message.id,tool:'clawchat_send_message',input:{chatId:route.conversation,chatType:'direct',text:message.text,
-      ...(/^msg[-_][0-9A-HJKMNP-TV-Z]{26}$/.test(plan.turnId)?{replyToMessageId:plan.turnId}:{})}},{signal});
+     const receipt=await outbox.submit({id:message.id,tool:'clawchat_send_message',input:{chatId:route.conversation,chatType:'direct',text:message.text}},{signal});
      record.receipts.push(receipt);writeState(plan.file,record);
      if(receipt.state!=='confirmed'){record.state='uncertain';writeState(plan.file,record);return {state:'uncertain'};}
     }

@@ -190,7 +190,7 @@ for (const registeredLegacy of [false, true]) {
     chmodSync(cli, 0o700);
 
     const supervisordActions = [];
-    const run = (bin, args) => {
+    const run = (bin, args, opts) => {
       if (args[0]?.endsWith('/platform-query.mjs')) return JSON.stringify([selected]);
       if (bin === cli) {
         if (args[0] === '__clawnest-state') return JSON.stringify(state);
@@ -201,7 +201,10 @@ for (const registeredLegacy of [false, true]) {
         }
         throw new Error('Unexpected cli args: ' + args.join(' '));
       }
-      if (bin === '/usr/bin/python3' && args[0]?.endsWith('stop-qq-desktop.py')) {
+      if (bin === '/usr/bin/python3' && args.some(arg => arg.endsWith('stop-qq-desktop.py'))) {
+        assert.equal(args[0], '-B');
+        assert.equal(args[1]?.endsWith('stop-qq-desktop.py'), true);
+        assert.equal(opts?.env?.PYTHONDONTWRITEBYTECODE, '1');
         supervisordActions.push(['stop-qq-desktop']);
         if (!registeredLegacy) throw new Error('stop-qq-desktop.py must not be called when whalenest-qq is unregistered');
         return JSON.stringify({ state: 'stopped' });

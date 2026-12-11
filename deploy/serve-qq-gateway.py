@@ -4,6 +4,9 @@
 No QQ business logic or account linking lives here. All endpoints stay on
 loopback; the existing companion owns account verification and messages.
 """
+import sys
+sys.dont_write_bytecode = True
+
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -14,7 +17,6 @@ import secrets
 import signal
 import socket
 import subprocess
-import sys
 import time
 import traceback
 import urllib.request

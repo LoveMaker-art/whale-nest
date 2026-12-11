@@ -256,6 +256,14 @@ if (!${JSON.stringify(registeredLegacy)}) {
   console.error('stop-qq-desktop.py must not be invoked when whalenest-qq is unregistered');
   process.exit(2);
 }
+if (process.argv[2] !== '-B' || !String(process.argv[3] || '').endsWith('stop-qq-desktop.py')) {
+  console.error('stop-qq-desktop.py must be invoked with -B first: ' + JSON.stringify(process.argv.slice(2)));
+  process.exit(3);
+}
+if (process.env.PYTHONDONTWRITEBYTECODE !== '1') {
+  console.error('PYTHONDONTWRITEBYTECODE=1 must be set when invoking stop-qq-desktop.py');
+  process.exit(4);
+}
 fs.appendFileSync(${JSON.stringify(logFile)}, 'stop-qq-desktop\n');
 console.log(JSON.stringify({ state: 'stopped' }));
 process.exit(0);
@@ -334,6 +342,7 @@ spec.loader.exec_module(mod)
 assert mod.is_gateway_cmdline([b'python3', b'/home/node/projects/whale-nest/deploy/serve-qq-gateway.py'])
 assert mod.is_gateway_cmdline([b'/usr/bin/python3', b'/home/node/.local/share/whale-nest/qq-gateways/bootstrap-qq-gateway.py'])
 assert mod.is_gateway_cmdline([b'/usr/bin/python3', b'/home/node/.dsh/companion/aurabot-v1/deployments/1.5.2/deploy/serve-qq-gateway.py'])
+assert mod.is_gateway_cmdline([b'/usr/bin/python3', b'-B', b'/home/node/.dsh/companion/aurabot-v1/deployments/1.5.2/deploy/serve-qq-gateway.py'])
 assert not mod.is_gateway_cmdline([b'/bin/sh', b'other.sh'])
 
 # Verify supervisord_stop_succeeded handles non-zero exit & Go supervisord error text on exit 0

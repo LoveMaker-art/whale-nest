@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Orderly drain for the managed QQ desktop gateway (supervisord or native plugin supervision)."""
+import sys
+sys.dont_write_bytecode = True
+
 import json
 import os
 from pathlib import Path

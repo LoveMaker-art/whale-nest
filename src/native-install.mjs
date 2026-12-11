@@ -79,10 +79,10 @@ function snapshot(options,project,backup){
 function restoreOwnFiles(backup,record){for(const f of record.files){if(f.existed)put(f.path,readFileSync(join(backup,String(f.index))),f.mode);else rmSync(f.path,{force:true});}}
 export async function installNativePlugin(instancePath,bundlePath,projectRoot,{run=execFileSync,waitForSdkExit:waitExit=waitForSdkExit}={}){
  const options=read(instancePath),plan=inspectNativeInstall(options,bundlePath,projectRoot,{run});
- const command=(bin,args,timeout=45000)=>run(bin,args,{cwd:options.cwd,encoding:'utf8',timeout,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
+ const command=(bin,args,timeout=45000,extra={})=>run(bin,args,{cwd:options.cwd,encoding:'utf8',timeout,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe'],...extra});
  const ctl=createServiceController({
   rawCtl:(verb,service)=>command('/opt/clawnest/bin/supervisord',['ctl',verb,service]),
-  stopQQ:()=>command('/usr/bin/python3',[join(projectRoot,'deploy/stop-qq-desktop.py')],60000),
+  stopQQ:()=>command('/usr/bin/python3',['-B',join(projectRoot,'deploy/stop-qq-desktop.py')],60000,{env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}}),
  });
  const core=createClawChatCore(options),before=await core.state();assert.ok(before.connected&&before.available&&before.running===0&&before.queued===0&&!activeCall(options),'Original conversation must be healthy and idle');
  const backup=join(options.dataDir,'source-backups',new Date().toISOString().replaceAll(':','').replaceAll('.','')+'-native-install');mkdirSync(dirname(backup),{recursive:true,mode:0o700});

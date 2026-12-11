@@ -245,7 +245,9 @@ test('createManagedServices boots call/song, keeps qq off by default, wakes qq o
   writeState(loginRequestFile, { wakeOnly: true, requestedAt: currentTime });
   await manager.reconcile();
   assert.equal(spawned.length, 3);
-  assert.equal(spawned[2].args[0], bootstrapPy);
+  assert.equal(spawned[2].args[0], '-B');
+  assert.equal(spawned[2].args[1], bootstrapPy);
+  assert.equal(spawned[2].spawnOpts.env.PYTHONDONTWRITEBYTECODE, '1');
   assert.deepEqual(spawned[2].spawnOpts.stdio, ['ignore', 'ignore', 'inherit']);
   assert.equal(spawned[2].spawnOpts.env.WHALENEST_STDIN_LEASE, undefined);
   assert.equal(manager.status().services.qq.state, 'running');
@@ -269,7 +271,9 @@ test('createManagedServices boots call/song, keeps qq off by default, wakes qq o
   writeState(instancePath, { ...options, qq: { ...options.qq, enabled: true } });
   await manager.reconcile();
   assert.equal(spawned.length, 4);
-  assert.match(spawned[3].args[0], /deploy\/serve-qq-gateway\.py$/);
+  assert.equal(spawned[3].args[0], '-B');
+  assert.match(spawned[3].args[1], /deploy\/serve-qq-gateway\.py$/);
+  assert.equal(spawned[3].spawnOpts.env.PYTHONDONTWRITEBYTECODE, '1');
 
   await manager.stop();
   assert.equal(spawned[0].child.stdin.listenerCount('error') > 0, true, 'call child.stdin must bind error listener');

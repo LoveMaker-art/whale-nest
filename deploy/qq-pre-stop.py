@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Complete QQ's own shutdown before supervisord starts its signal wait."""
+import sys
+sys.dont_write_bytecode = True
+
 import json
 import os
 from pathlib import Path

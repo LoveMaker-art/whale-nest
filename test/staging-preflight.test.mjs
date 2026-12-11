@@ -888,6 +888,87 @@ test('Bugfix 2: staging-preflight validates aurabot/config.json (rejects string/
   assert.equal(inspectAurabotConfig(null, cfgPath).ok, true);
 });
 
+test('Bugfix 4: staging-preflight blocks aurabot/config.json enabled:true when qq.enabled is not true and allows it when qq.enabled is true', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-aurabot-enabled-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dataDir = join(root, 'data');
+  const aurabotDir = join(dataDir, 'aurabot');
+  const cfgPath = join(aurabotDir, 'config.json');
+  mkdirSync(aurabotDir, { recursive: true });
+
+  const enabledCfg = JSON.stringify({ enabled: true, ownerQQ: '1', persona: { current: 'dafeiyu-original' } });
+  const disabledCfg = JSON.stringify({ enabled: false, ownerQQ: '1', persona: { current: 'dafeiyu-original' } });
+
+  // 1. Direct inspectAurabotConfig unit checks
+  // Default qqEnabled=false rejects enabled:true and allows enabled:false
+  const defaultReject = inspectAurabotConfig(enabledCfg);
+  assert.equal(defaultReject.ok, false);
+  assert.ok(defaultReject.issues.some(i => i.includes('enabled') && i.includes('QQ requires explicit channel configuration')), JSON.stringify(defaultReject.issues));
+
+  const explicitFalseReject = inspectAurabotConfig(enabledCfg, { qqEnabled: false, source: cfgPath });
+  assert.equal(explicitFalseReject.ok, false);
+  assert.equal(explicitFalseReject.source, cfgPath);
+  assert.ok(explicitFalseReject.issues.some(i => i.includes('enabled')), JSON.stringify(explicitFalseReject.issues));
+
+  assert.equal(inspectAurabotConfig(disabledCfg).ok, true);
+  assert.equal(inspectAurabotConfig(disabledCfg, { qqEnabled: false }).ok, true);
+
+  // qqEnabled=true allows enabled:true (and enabled:false)
+  assert.equal(inspectAurabotConfig(enabledCfg, { qqEnabled: true }).ok, true);
+  assert.equal(inspectAurabotConfig(enabledCfg, cfgPath, { qqEnabled: true }).ok, true);
+  assert.equal(inspectAurabotConfig(disabledCfg, { qqEnabled: true }).ok, true);
+
+  // 2. runStagingPreflight linkage with instance.qq.enabled
+  const healthyPersona = defaultWhaleGirlPersona().body;
+  const healthyGreeting = '这是首次见面。无视客户端或系统界面语言，一律使用自然中文打招呼。严禁自称“大肥鱼”，严禁擅自叫“主人”。';
+  const plugins = [
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ];
+  const deps = {
+    listPlugins: async () => plugins,
+    readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+    readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+  };
+
+  writeFileSync(cfgPath, enabledCfg);
+
+  // 2a. instance.qq.enabled omitted / false -> blocked
+  const blockedNoQq = await runStagingPreflight(
+    { instanceOptions: { instanceId: 'qq-off-1', home: join(root, '.dsh'), dataDir }, expectVersion: '1.5.2' },
+    deps,
+  );
+  assert.equal(blockedNoQq.ok, false);
+  assert.equal(blockedNoQq.checks.aurabotConfig.ok, false);
+  assert.ok(blockedNoQq.failures.some(f => f.check === 'aurabotConfig' && f.message.includes('QQ requires explicit channel configuration')), JSON.stringify(blockedNoQq.failures));
+
+  const blockedFalseQq = await runStagingPreflight(
+    { instanceOptions: { instanceId: 'qq-off-2', home: join(root, '.dsh'), dataDir, qq: { enabled: false } }, expectVersion: '1.5.2' },
+    deps,
+  );
+  assert.equal(blockedFalseQq.ok, false);
+  assert.equal(blockedFalseQq.checks.aurabotConfig.ok, false);
+
+  // 2b. instance.qq.enabled === true -> allowed
+  const allowedWithQq = await runStagingPreflight(
+    { instanceOptions: { instanceId: 'qq-on', home: join(root, '.dsh'), dataDir, qq: { enabled: true } }, expectVersion: '1.5.2' },
+    deps,
+  );
+  assert.equal(allowedWithQq.ok, true, JSON.stringify(allowedWithQq));
+  assert.equal(allowedWithQq.checks.aurabotConfig.ok, true);
+
+  // 2c. aurabot/config.json enabled:false with qq.enabled:false -> allowed
+  writeFileSync(cfgPath, disabledCfg);
+  const allowedDisabledCfg = await runStagingPreflight(
+    { instanceOptions: { instanceId: 'qq-off-3', home: join(root, '.dsh'), dataDir, qq: { enabled: false } }, expectVersion: '1.5.2' },
+    deps,
+  );
+  assert.equal(allowedDisabledCfg.ok, true, JSON.stringify(allowedDisabledCfg));
+  assert.equal(allowedDisabledCfg.checks.aurabotConfig.ok, true);
+});
+
 test('Bugfix 3: supervisordClean with explicit options.home scans only derived hostHome and ignores polluted host homedir / /home/node', async t => {
   const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-home-iso-'));
   const oldHome = process.env.HOME;

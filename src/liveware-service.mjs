@@ -99,6 +99,23 @@ const selfPath = fileURLToPath(import.meta.url);
 if (process.argv[1] && resolve(process.argv[1]) === selfPath) {
   const controller = new AbortController();
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => controller.abort());
+  let cleanupStdinLease = null;
+  if (process.env.WHALENEST_STDIN_LEASE === '1') {
+    const onStdinClosed = () => controller.abort();
+    const onStdinError = () => {};
+    process.stdin.on('error', onStdinError);
+    process.stdin.once('end', onStdinClosed);
+    process.stdin.once('close', onStdinClosed);
+    process.stdin.resume();
+    if (process.stdin.readableEnded || process.stdin.destroyed) controller.abort();
+    cleanupStdinLease = () => {
+      process.stdin.off('end', onStdinClosed);
+      process.stdin.off('close', onStdinClosed);
+      process.stdin.off('error', onStdinError);
+      process.stdin.pause();
+      process.stdin.unref?.();
+    };
+  }
   try {
     const [, , kind, configPath] = process.argv;
     const options = JSON.parse(readFileSync(configPath, 'utf8'));
@@ -121,5 +138,8 @@ if (process.argv[1] && resolve(process.argv[1]) === selfPath) {
       console.error('[whalenest-liveware] service stopped', error.message);
       process.exitCode=1;
     }
+  }
+  finally {
+    cleanupStdinLease?.();
   }
 }

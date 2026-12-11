@@ -833,18 +833,34 @@ test('Bugfix 2: staging-preflight validates aurabot/config.json (rejects string/
   assert.equal(missingReport.checks.aurabotConfig.ok, true);
   assert.equal(missingReport.checks.aurabotConfig.exists, false);
 
-  // 2. Valid object persona -> allowed
-  writeFileSync(cfgPath, JSON.stringify({ enabled: false, persona: { current: 'dafeiyu-original' } }));
+  // 2. Valid object persona with numeric ownerQQ -> allowed
+  writeFileSync(cfgPath, JSON.stringify({ enabled: false, ownerQQ: '1', persona: { current: 'dafeiyu-original' } }));
   const validObjReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
   assert.equal(validObjReport.ok, true, JSON.stringify(validObjReport));
   assert.equal(validObjReport.checks.aurabotConfig.ok, true);
   assert.equal(validObjReport.checks.aurabotConfig.exists, true);
 
-  // 3. Valid JSON object without persona field -> allowed
-  writeFileSync(cfgPath, JSON.stringify({ enabled: false }));
+  // 3. Valid JSON object without persona field (with numeric ownerQQ) -> allowed
+  writeFileSync(cfgPath, JSON.stringify({ enabled: false, ownerQQ: '10000001' }));
   const noPersonaFieldReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
   assert.equal(noPersonaFieldReport.ok, true, JSON.stringify(noPersonaFieldReport));
   assert.equal(noPersonaFieldReport.checks.aurabotConfig.ok, true);
+
+  // 3b. Missing or non-digit ownerQQ -> rejected
+  for (const badCfg of [
+    { enabled: false, persona: { current: 'dafeiyu-original' } },
+    { enabled: false, ownerQQ: '' },
+    { enabled: false, ownerQQ: 'abc' },
+    { enabled: false, ownerQQ: '123abc' },
+    { enabled: false, ownerQQ: null },
+    { enabled: false, ownerQQ: 1 },
+  ]) {
+    const res = inspectAurabotConfig(JSON.stringify(badCfg), cfgPath);
+    assert.equal(res.ok, false, `Expected invalid ownerQQ to fail: ${JSON.stringify(badCfg)}`);
+    assert.ok(res.issues.some(i => i.includes('ownerQQ')), JSON.stringify(res.issues));
+  }
+  assert.equal(inspectAurabotConfig(JSON.stringify({ enabled: false, ownerQQ: '1' }), cfgPath).ok, true);
+  assert.equal(inspectAurabotConfig(undefined, cfgPath).ok, true);
 
   // 4. persona as string -> rejected (prevents BUSINESS_INITIALIZATION_FAILED)
   writeFileSync(cfgPath, JSON.stringify({ enabled: false, persona: 'dafeiyu-original' }));

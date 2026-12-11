@@ -187,9 +187,19 @@ export function inspectAurabotConfig(rawText, source = null) {
   if (!isPlainObject(parsed)) {
     const actualType = parsed === null ? 'null' : Array.isArray(parsed) ? 'array' : typeof parsed;
     issues.push(`aurabot/config.json 根节点必须为普通 JSON 对象，当前为 ${actualType}`);
-  } else if (Object.hasOwn(parsed, 'persona') && !isPlainObject(parsed.persona)) {
-    const actualType = parsed.persona === null ? 'null' : Array.isArray(parsed.persona) ? 'array' : typeof parsed.persona;
-    issues.push(`aurabot/config.json 的 persona 字段必须为普通对象（例如 {"current":"dafeiyu-original"}），当前为 ${actualType}，否则会导致 BUSINESS_INITIALIZATION_FAILED`);
+  } else {
+    if (Object.hasOwn(parsed, 'persona') && !isPlainObject(parsed.persona)) {
+      const actualType = parsed.persona === null ? 'null' : Array.isArray(parsed.persona) ? 'array' : typeof parsed.persona;
+      issues.push(`aurabot/config.json 的 persona 字段必须为普通对象（例如 {"current":"dafeiyu-original"}），当前为 ${actualType}，否则会导致 BUSINESS_INITIALIZATION_FAILED`);
+    }
+    if (typeof parsed.ownerQQ !== 'string' || !/^\d+$/.test(parsed.ownerQQ)) {
+      const actualDesc = !Object.hasOwn(parsed, 'ownerQQ')
+        ? '缺失'
+        : typeof parsed.ownerQQ === 'string'
+          ? JSON.stringify(parsed.ownerQQ)
+          : `${parsed.ownerQQ === null ? 'null' : Array.isArray(parsed.ownerQQ) ? 'array' : typeof parsed.ownerQQ}`;
+      issues.push(`aurabot/config.json 的 ownerQQ 字段必须存在且为纯数字字符串（例如 "1"），当前为 ${actualDesc}，否则会导致启动失败`);
+    }
   }
   return {
     ok: issues.length === 0,

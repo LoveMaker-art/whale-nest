@@ -11,7 +11,7 @@ const directions = stickerDirections;
 const reserved = new Set([...stickerScenes,...directions,NEVER_RANDOM,'通用']);
 const open = '<whalenest-sticker>';
 const close = '</whalenest-sticker>';
-const guidance = '本轮已抽中自动配表情。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景和最具体的话题，可加补充词。表达方向为自己、给对方、一起或围观。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
+const guidance = '本轮已抽中自动配表情。需调用工具时先调用工具勿因配图跳过，回复含通话或作品链接时输出 <whalenest-sticker>跳过</whalenest-sticker>。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景和最具体的话题，可加补充词。表达方向为自己、给对方、一起或围观。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
 const safeTopic = value => typeof value==='string'&&/^[\p{L}\p{N}]{1,8}$/u.test(value);
 const normalized = value => value.normalize('NFKC').toLowerCase();
 const itemTopics = item => (item.tags??[]).filter(tag=>safeTopic(tag)&&!reserved.has(tag));
@@ -78,8 +78,20 @@ function fallbackDecision(items,incoming,reply) {
 const noMedia = /(?:别|不要|不用|禁止|无需).{0,8}(?:发|配|加|贴).{0,6}(?:图|表情)|(?:只|仅)(?:用|发|要)?文字|文字回复|打字回复/;
 const mediaRequest = /(?:发|给|来|配|贴|画|生成|重发|再发)(?!了).{0,12}(?:表情包?|动图|图片|张图|这张|那张|照片|图(?=$|[。！？，、\s]))|(?:收录|收藏|导入|收为|存为|保存).{0,14}(?:图|表情|收藏)|把.{0,16}(?:图|表情).{0,9}(?:发|收|存)|(?:请|帮我|给我|我要).{0,12}(?:修改|更改|开启|关闭|删除|更新|连接|绑定|记住|提醒|设置)|(?:开启|关闭|修改|更改|调整).{0,12}(?:设置|自动|更新|状态|开关)/;
 
+const callIntent = /打(?:个|一通|通)?(?:语音)?电话|打(?:个)?语音|通个话|通(?:个|一通)?电话|连(?:个)?麦|(?:开|开启|发起)(?:个)?(?:实时|语音)?通话|(?:语音|实时)通话/;
+const callNegation = /(?:别|不要|不想|不用|不必|没想|不打算|别再|不要再)[^，。！？\n]{0,4}(?:打(?:个|一通|通)?(?:语音)?电话|打(?:个)?语音|通个话|通(?:个|一通)?电话|连(?:个)?麦|(?:开|开启|发起)(?:个)?(?:实时|语音)?通话|(?:语音|实时)通话)/;
+const songIntent = /唱吧|唱出来|开始唱|直接唱|开始生歌|确认生歌|生歌吧|生成这首歌|生成歌曲|(?:唱|写|作|来)(?!了)(?:一)?(?:首|支)(?:新)?歌|〔(?:旋律|版本):/;
+const songNegation = /(?:别|不要|不想|不用|不必|别再|不要再)[^，。！？\n]{0,4}(?:唱|写.{0,2}歌|生.{0,2}歌|生成.{0,4}歌)/;
+const hasActiveIntent = (text, intent, negation) =>
+  String(text ?? '').split(/[，。！？\n；;,?!]+/).some(clause => intent.test(clause) && !negation.test(clause));
+
 export const requestedSticker = text => !noMedia.test(text) && /(?:发|给|来|贴)(?!了).{0,16}(?:表情|动图)|(?:表情|动图).{0,8}(?:发给|发我|发一)/.test(text);
-export const blocksAutomaticSticker = text => noMedia.test(text) || mediaRequest.test(text) || requestedSticker(text);
+export const blocksAutomaticSticker = text =>
+  noMedia.test(text)
+  || mediaRequest.test(text)
+  || requestedSticker(text)
+  || hasActiveIntent(text, callIntent, callNegation)
+  || hasActiveIntent(text, songIntent, songNegation);
 
 // Ordinary content reads can keep this turn's draw. Unknown tools and writes
 // retain the existing cancellation behaviour; this is not a permission grant.

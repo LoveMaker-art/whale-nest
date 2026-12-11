@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { normalize } from '../vendor/aurabot/src/core/config.js';
 import { createExpressionSettings } from '../src/expression-settings.mjs';
-import { createStickerSelection, createStickerFrameFilter, stickerDirections } from '../src/sticker-selection.mjs';
+import { blocksAutomaticSticker, createStickerSelection, createStickerFrameFilter, stickerDirections } from '../src/sticker-selection.mjs';
+import { callEntryPrompt } from '../src/companion.mjs';
 
 test('Stage 1 US-004: sticker guidance omits 大肥鱼 and maps 自己 transparently to internal 大肥鱼自己 across the 100-sticker catalog', async t => {
   const root = await mkdtemp(join(tmpdir(), 'whalenest-sticker-sel-'));
@@ -92,4 +93,84 @@ test('Stage 1 US-004: sticker guidance omits 大肥鱼 and maps 自己 transpare
     assert.equal(picked.name, '摸鱼');
     assert.ok(picked.tags.includes('大肥鱼自己'));
   }
+});
+
+test('blocksAutomaticSticker blocks realtime call and explicit song confirmation intents while allowing negations and ordinary chat', async t => {
+  // Call intents -> MUST block automatic sticker
+  for (const input of [
+    '我们打个电话吧',
+    '来连麦',
+    '打个语音电话',
+    '打电话吧',
+    '通个话',
+    '一起语音通话',
+    '开通话吧',
+    '打语音聊会儿',
+    '不要聊工作了，我们打个电话吧',
+    '不要聊工作了, 我们打个电话吧',
+    '不忙了吧? 我们打个电话吧',
+    '别打电话, 打个语音电话吧',
+  ]) {
+    assert.equal(blocksAutomaticSticker(input), true, `Expected call intent to block automatic sticker: ${input}`);
+  }
+
+  // Explicit song generation / confirmation intents -> MUST block automatic sticker
+  for (const input of [
+    '唱吧',
+    '好呀，直接唱吧',
+    '帮我写一首歌',
+    '给我唱首歌',
+    '开始生歌吧',
+    '生成这首歌',
+    '〔旋律:m1:graft〕唱出来',
+  ]) {
+    assert.equal(blocksAutomaticSticker(input), true, `Expected song intent to block automatic sticker: ${input}`);
+  }
+
+  // Negated call/song intents & ordinary chat -> MUST NOT block automatic sticker
+  for (const input of [
+    '别打电话',
+    '不要打电话',
+    '不想打电话',
+    '不想打语音电话',
+    '不要连麦',
+    '别开通话',
+    '别打电话! 今天不想聊',
+    '别打电话? 好的不打',
+    '别唱吧',
+    '不要写歌',
+    '普通话讲得真标准',
+    '今天天气真不错呀',
+    '上班摸会儿鱼',
+    '帮我搜索一下音乐',
+  ]) {
+    assert.equal(blocksAutomaticSticker(input), false, `Expected non-blocking input to allow automatic sticker: ${input}`);
+  }
+
+  // Guidance must explicitly prevent skipping tools and instruct skipping sticker on call/song links
+  const root = await mkdtemp(join(tmpdir(), 'whalenest-sticker-guide-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const route = { channel: 'clawchat', account: 'agent', sender: 'owner', kind: 'private', conversation: 'dm-owner' };
+  const options = { instanceId: 'guide-check', dataDir: root, cwd: root, owners: [route], clawchat: { route }, expressions: { enabled: true, stickerChance: 1 } };
+  const cfg = normalize({ stickers: { enabled: true, autoEnabled: true, autoChance: 1, caption: false }, dryRun: true });
+  const settings = createExpressionSettings(options, cfg);
+  const selection = createStickerSelection(options, {
+    getConfig: () => cfg,
+    settings,
+    policy: { status: () => ({ settings: { paused: false } }) },
+    mood: () => ({ sticker: 1 }),
+    random: () => 0,
+  });
+  selection.prepare('s-guide', 1, ['今天好开心']);
+  const guideText = selection.guide('s-guide');
+  assert.match(guideText, /需调用工具时先调用工具/);
+  assert.match(guideText, /回复含通话或作品链接时输出\s*<whalenest-sticker>跳过<\/whalenest-sticker>/);
+
+  // whalenest-call-entry prompt must forbid fabricating call URLs and require open_realtime_call
+  const enabledCallPrompt = callEntryPrompt({ realtime: { enabled: true } });
+  assert.match(enabledCallPrompt, /open_realtime_call/);
+  assert.match(enabledCallPrompt, /严禁编造或猜写任何通话链接/);
+  assert.match(enabledCallPrompt, /clawchat\.app\/call/);
+  assert.match(enabledCallPrompt, /原样/);
+  assert.match(callEntryPrompt({ realtime: { enabled: true, sessionEnabled: false } }), /实时通话维护中/);
 });

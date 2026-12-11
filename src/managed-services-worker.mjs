@@ -33,6 +33,7 @@ export async function startManagedServicesWorker(instancePath, opts = {}) {
   const launch = (async () => {
     const child = spawn(node, [fileURLToPath(import.meta.url), '--serve', key], {
       env,
+      detached: true,
       stdio: ['pipe', 'pipe', 'inherit'],
     });
     const stopped = new Promise(resolveClose => child.once('close', code => resolveClose(code)));
@@ -51,9 +52,14 @@ export async function startManagedServicesWorker(instancePath, opts = {}) {
       }
       const timer = setTimeout(() => {
         try {
-          child.kill('SIGKILL');
+          if (child.pid > 0) process.kill(-child.pid, 'SIGKILL');
+          else child.kill('SIGKILL');
         } catch {
-          // Ignore already-exited child.
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Ignore already-exited child.
+          }
         }
       }, releaseTimeoutMs);
       timer.unref?.();

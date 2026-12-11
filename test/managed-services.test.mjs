@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { readState, writeState } from '../src/state.mjs';
 import { startupStatus } from '../src/startup-state.mjs';
 import { createManagedServices, detectExternalServices } from '../src/managed-services.mjs';
 import { startManagedServicesWorker } from '../src/managed-services-worker.mjs';
-import { extendRuntimeEntry } from '../src/runtime-extension.mjs';
+import { bootstrapInCore, extendRuntimeEntry } from '../src/runtime-extension.mjs';
 
 function makeTempDir(t, prefix = 'whalenest-managed-svc-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -24,6 +26,12 @@ function makeFakeChild(pid) {
   child.exitCode = null;
   child.signalCode = null;
   child.signals = [];
+  child.stdin = Object.assign(new EventEmitter(), {
+    ended: false,
+    end() {
+      this.ended = true;
+    },
+  });
   child.kill = sig => {
     child.signals.push(sig ?? 'SIGTERM');
     return true;
@@ -44,6 +52,22 @@ function isPidAlive(pid) {
   } catch (error) {
     return error?.code === 'EPERM';
   }
+}
+
+function getProcessGroupId(pid) {
+  const res = spawnSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' });
+  assert.equal(res.status, 0, `ps failed for pid ${pid}: ${res.stderr}`);
+  const pgid = Number(res.stdout.trim());
+  assert.ok(Number.isSafeInteger(pgid) && pgid > 0, `invalid pgid output: ${res.stdout}`);
+  return pgid;
+}
+
+async function waitForPidExit(pid, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (isPidAlive(pid) && Date.now() < deadline) {
+    await delay(40);
+  }
+  return !isPidAlive(pid);
 }
 
 test('startupStatus handles missing coreEpoch and null liveware records without TypeError, and settles unstarted/idle optional QQ', t => {
@@ -196,6 +220,10 @@ test('createManagedServices boots call/song, keeps qq off by default, wakes qq o
   assert.equal(spawned.length, 2);
   assert.equal(spawned[0].args[1], 'call');
   assert.equal(spawned[1].args[1], 'song');
+  assert.deepEqual(spawned[0].spawnOpts.stdio, ['pipe', 'ignore', 'inherit']);
+  assert.equal(spawned[0].spawnOpts.env.WHALENEST_STDIN_LEASE, '1');
+  assert.deepEqual(spawned[1].spawnOpts.stdio, ['pipe', 'ignore', 'inherit']);
+  assert.equal(spawned[1].spawnOpts.env.WHALENEST_STDIN_LEASE, '1');
   assert.equal(manager.status().services.call.state, 'running');
   assert.equal(manager.status().services.song.state, 'running');
   assert.equal(manager.status().services.qq.state, 'stopped');
@@ -218,6 +246,8 @@ test('createManagedServices boots call/song, keeps qq off by default, wakes qq o
   await manager.reconcile();
   assert.equal(spawned.length, 3);
   assert.equal(spawned[2].args[0], bootstrapPy);
+  assert.deepEqual(spawned[2].spawnOpts.stdio, ['ignore', 'ignore', 'inherit']);
+  assert.equal(spawned[2].spawnOpts.env.WHALENEST_STDIN_LEASE, undefined);
   assert.equal(manager.status().services.qq.state, 'running');
 
   // While managed-status.json reports loggedIn: true, QQ must NOT be reclaimed even after login window expires
@@ -242,6 +272,10 @@ test('createManagedServices boots call/song, keeps qq off by default, wakes qq o
   assert.match(spawned[3].args[0], /deploy\/serve-qq-gateway\.py$/);
 
   await manager.stop();
+  assert.equal(spawned[0].child.stdin.listenerCount('error') > 0, true, 'call child.stdin must bind error listener');
+  assert.equal(spawned[1].child.stdin.listenerCount('error') > 0, true, 'song child.stdin must bind error listener');
+  assert.equal(spawned[0].child.stdin.ended, true, 'stopSlot must close call child.stdin');
+  assert.equal(spawned[1].child.stdin.ended, true, 'stopSlot must close song child.stdin');
   assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false);
 
   // Stale lock (dead PID) is cleaned up and acquired automatically
@@ -449,6 +483,9 @@ export function createLivewareSelectionCheck() { return async () => true; }
 
   assert.equal(worker.status, 'ready');
   assert.ok(Number.isSafeInteger(worker.pid) && worker.pid > 0);
+  // Worker must run in its own detached process group so supervisord killasgroup on Core cannot SIGKILL it early
+  assert.equal(getProcessGroupId(worker.pid), worker.pid, 'worker must lead its own detached process group');
+  assert.notEqual(getProcessGroupId(worker.pid), getProcessGroupId(process.pid), 'worker must not share parent process group');
 
   // Wait for both real call and song child processes to write their PIDs
   const callPidFile = join(dataDir, 'child-call.pid');
@@ -472,6 +509,137 @@ export function createLivewareSelectionCheck() { return async () => true; }
   assert.equal(isPidAlive(callPid), false, 'call child must not be orphaned');
   assert.equal(isPidAlive(songPid), false, 'song child must not be orphaned');
   assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false, 'lock file must be cleaned up');
+});
+
+test('Bug 5: SIGKILL on managed-services-worker leaves 0 orphan call/song/grandchild processes via WHALENEST_STDIN_LEASE and standalone CLI is unaffected', { timeout: 15000 }, async t => {
+  const root = makeTempDir(t, 'whalenest-stdin-lease-');
+  const dataDir = join(root, 'data');
+  const stubRoot = join(root, 'stub-pkg');
+  mkdirSync(join(stubRoot, 'src'), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const stubEntry = join(stubRoot, 'entry.mjs');
+  writeFileSync(stubEntry, 'export default {};\n');
+  // Stub serveLiveware: "call" also spawns a grandchild process (simulating python3 :8897) and kills it on abort
+  writeFileSync(
+    join(stubRoot, 'src/liveware-service.mjs'),
+    `import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function serveLiveware(kind, configPath, signal) {
+  const dataDir = JSON.parse(readFileSync(configPath, 'utf8')).dataDir;
+  writeFileSync(join(dataDir, 'child-' + kind + '.pid'), String(process.pid));
+  let grandchild = null;
+  if (kind === 'call') {
+    grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
+    writeFileSync(join(dataDir, 'grandchild-call.pid'), String(grandchild.pid));
+  }
+  try {
+    await new Promise(resolve => {
+      if (signal.aborted) return resolve();
+      const keepAlive = setInterval(() => {}, 10_000);
+      signal.addEventListener('abort', () => { clearInterval(keepAlive); resolve(); }, { once: true });
+    });
+  } finally {
+    if (grandchild && grandchild.exitCode === null) {
+      grandchild.kill('SIGTERM');
+      await new Promise(resolve => grandchild.once('exit', resolve));
+    }
+  }
+}
+export function createLivewareSelectionCheck() { return async () => true; }
+`
+  );
+
+  writeState(join(dataDir, 'installation.json'), {
+    schema: 1,
+    pluginId: 'whalenest.runtime.deepseek-harness',
+    root: stubRoot,
+    entryPath: stubEntry,
+    version: '1.0.0-fixture',
+    activationGeneration: 1,
+  });
+
+  const instancePath = join(root, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'sigkill-worker-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: { enabled: false },
+  });
+
+  // 1. SIGKILL worker directly -> stdin pipe EOF must abort call (+ grandchild) & song with 0 orphans
+  const worker = await startManagedServicesWorker(instancePath, {
+    singleton: false,
+    nodeExecutable: process.execPath,
+    env: { HOME: root },
+  });
+  let callPid, grandchildPid, songPid;
+  t.after(() => {
+    for (const pid of [grandchildPid, callPid, songPid, worker.pid]) {
+      if (pid > 0 && isPidAlive(pid)) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+  });
+
+  const callPidFile = join(dataDir, 'child-call.pid');
+  const grandchildPidFile = join(dataDir, 'grandchild-call.pid');
+  const songPidFile = join(dataDir, 'child-song.pid');
+  for (let i = 0; i < 80; i++) {
+    if (existsSync(callPidFile) && existsSync(grandchildPidFile) && existsSync(songPidFile)) {
+      callPid = Number(readFileSync(callPidFile, 'utf8').trim());
+      grandchildPid = Number(readFileSync(grandchildPidFile, 'utf8').trim());
+      songPid = Number(readFileSync(songPidFile, 'utf8').trim());
+      if (callPid > 0 && grandchildPid > 0 && songPid > 0) break;
+    }
+    await delay(50);
+  }
+  assert.ok(callPid > 0 && isPidAlive(callPid), 'call child should be running');
+  assert.ok(grandchildPid > 0 && isPidAlive(grandchildPid), 'call grandchild should be running');
+  assert.ok(songPid > 0 && isPidAlive(songPid), 'song child should be running');
+
+  process.kill(worker.pid, 'SIGKILL');
+  await worker.stopped;
+  assert.equal(await waitForPidExit(callPid, 5000), true, 'call must exit immediately on worker SIGKILL');
+  assert.equal(await waitForPidExit(grandchildPid, 5000), true, 'call grandchild (:8897) must not be orphaned');
+  assert.equal(await waitForPidExit(songPid, 5000), true, 'song must exit immediately on worker SIGKILL');
+
+  // 2. Direct liveware-service.mjs CLI with WHALENEST_STDIN_LEASE='1' exits 0 on stdin EOF
+  const livewareEntry = fileURLToPath(new URL('../src/liveware-service.mjs', import.meta.url));
+  rmSync(songPidFile, { force: true });
+  const leased = spawn(process.execPath, [livewareEntry, 'song', instancePath], {
+    env: { ...process.env, HOME: root, WHALENEST_STDIN_LEASE: '1' },
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  t.after(() => { if (leased.exitCode === null) leased.kill('SIGKILL'); });
+  for (let i = 0; i < 60 && !existsSync(songPidFile); i++) await delay(40);
+  assert.equal(existsSync(songPidFile), true, 'leased liveware-service should have started');
+  const leasedExit = new Promise(resolve => leased.once('exit', (code, signal) => resolve({ code, signal })));
+  leased.stdin.end();
+  const leasedOutcome = await Promise.race([leasedExit, delay(4000).then(() => null)]);
+  assert.deepEqual(leasedOutcome, { code: 0, signal: null }, 'WHALENEST_STDIN_LEASE=1 must exit cleanly with code 0 on stdin EOF');
+
+  // 3. Direct standalone CLI without WHALENEST_STDIN_LEASE ignores stdin EOF and stays running until SIGTERM
+  rmSync(songPidFile, { force: true });
+  const standaloneEnv = { ...process.env, HOME: root };
+  delete standaloneEnv.WHALENEST_STDIN_LEASE;
+  const standalone = spawn(process.execPath, [livewareEntry, 'song', instancePath], {
+    env: standaloneEnv,
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  t.after(() => { if (standalone.exitCode === null) standalone.kill('SIGKILL'); });
+  for (let i = 0; i < 60 && !existsSync(songPidFile); i++) await delay(40);
+  assert.equal(existsSync(songPidFile), true, 'standalone liveware-service should have started');
+  standalone.stdin.end();
+  await delay(250);
+  assert.equal(standalone.exitCode, null, 'standalone CLI without WHALENEST_STDIN_LEASE must stay alive after stdin EOF');
+  const standaloneExit = new Promise(resolve => standalone.once('exit', (code, signal) => resolve({ code, signal })));
+  standalone.kill('SIGTERM');
+  const standaloneOutcome = await Promise.race([standaloneExit, delay(4000).then(() => null)]);
+  assert.deepEqual(standaloneOutcome, { code: 0, signal: null }, 'standalone CLI should still exit cleanly on SIGTERM');
 });
 
 test('runtime-extension activate() bootstraps core epoch, binding-core, FIRST_BINDING_PENDING greeting hold, AGENTS.md, and worker in service exec mode', async t => {
@@ -582,4 +750,213 @@ test('runtime-extension activate() bootstraps core epoch, binding-core, FIRST_BI
     argv: ['node', 'clawchat-connect', 'service', 'exec'],
   }).activate(context);
   assert.match(readFileSync(join(cwd, 'AGENTS.md'), 'utf8'), /user custom edit/);
+});
+
+test('bootstrapInCore recovers dead-process runtime.lock safely and never deletes active SDK or live PID lock', async t => {
+  const root = makeTempDir(t, 'whalenest-boot-lock-');
+  const dshHome = join(root, '.dsh');
+  const dataDir = join(dshHome, 'companion/aurabot-v1');
+  const cwd = join(root, 'workspace');
+  const procRoot = join(root, 'proc');
+  const profileDir = join(dshHome, 'profiles/sdk');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(procRoot, { recursive: true });
+
+  const instancePath = join(dataDir, 'instance.json');
+  const leasePath = join(dataDir, 'runtime.lock');
+  writeState(instancePath, {
+    instanceId: 'boot-lock-test',
+    home: dshHome,
+    dataDir,
+    cwd,
+    clawchat: {
+      firstBinding: true,
+      delivery: { connectBin: '/usr/local/bin/clawchat-connect', configPath: join(root, 'missing.json') },
+    },
+    realtime: { enabled: false },
+    singing: { playback: { enabled: false } },
+    qq: { enabled: false },
+  });
+
+  const savedDshHome = process.env.DSH_HOME;
+  const savedEpoch = process.env.WHALENEST_CORE_EPOCH;
+  t.after(() => {
+    if (savedDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = savedDshHome;
+    if (savedEpoch === undefined) delete process.env.WHALENEST_CORE_EPOCH;
+    else process.env.WHALENEST_CORE_EPOCH = savedEpoch;
+  });
+  process.env.DSH_HOME = dshHome;
+  delete process.env.WHALENEST_CORE_EPOCH;
+
+  const deadChild = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.equal(deadChild.status, 0);
+  assert.ok(deadChild.pid);
+  const deadLease = { pid: deadChild.pid, hostname: hostname(), instanceId: 'boot-lock-test', startedAt: '2026-12-11T00:00:00Z' };
+
+  // 1. Dead-process lock WITHOUT cordis.patch.yml -> cleaned up when sdkProcesses is empty
+  writeFileSync(leasePath, JSON.stringify(deadLease));
+  await bootstrapInCore({}, undefined, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+    processRoot: procRoot,
+  });
+  assert.equal(existsSync(leasePath), false, 'Dead runtime.lock without cordis.patch.yml must be recovered');
+
+  // 2. Dead-process lock WITH cordis.patch.yml -> cleaned up and legacy sdk-jsonrpc-server disable migrated
+  mkdirSync(profileDir, { recursive: true });
+  const profileFile = join(profileDir, 'cordis.patch.yml');
+  writeFileSync(profileFile, '- id: sandbox-policy\n  config:\n    mode: danger-full-access\n- id: sdk-jsonrpc-server\n  disabled: true\n');
+  writeFileSync(leasePath, JSON.stringify(deadLease));
+  await bootstrapInCore({}, undefined, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+    processRoot: procRoot,
+  });
+  assert.equal(existsSync(leasePath), false, 'Dead runtime.lock with cordis.patch.yml must be recovered');
+  assert.equal(readFileSync(profileFile, 'utf8').includes('sdk-jsonrpc-server'), false);
+
+  // 3. Active SDK present in /proc -> MUST NOT delete runtime.lock (even if lock PID is dead) and MUST NOT block startup
+  const fakeSdkProc = join(procRoot, '4242');
+  mkdirSync(fakeSdkProc, { recursive: true });
+  writeFileSync(join(fakeSdkProc, 'cmdline'), ['node', 'dsh', '--profile', 'sdk', ''].join('\0'));
+  writeFileSync(join(fakeSdkProc, 'environ'), `DSH_HOME=${dshHome}\0`);
+  writeFileSync(leasePath, JSON.stringify(deadLease));
+  const activeSdkResult = await bootstrapInCore({}, undefined, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+    processRoot: procRoot,
+  });
+  assert.ok(activeSdkResult?.coreEpoch, 'Active SDK guard must not block bootstrapInCore');
+  assert.equal(existsSync(leasePath), true, 'Active SDK runtime.lock must NOT be deleted');
+  rmSync(fakeSdkProc, { recursive: true, force: true });
+
+  // 4. Live PID in runtime.lock -> MUST NOT delete runtime.lock and MUST NOT block startup
+  const liveLease = { pid: process.pid, hostname: hostname(), instanceId: 'boot-lock-test', startedAt: '2026-12-11T00:00:00Z' };
+  writeFileSync(leasePath, JSON.stringify(liveLease));
+  const livePidResult = await bootstrapInCore({}, undefined, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+    processRoot: procRoot,
+  });
+  assert.ok(livePidResult?.coreEpoch, 'Live PID guard must not block bootstrapInCore');
+  assert.equal(existsSync(leasePath), true, 'Live PID runtime.lock must NOT be deleted');
+
+  // 5. Customized cordis.patch.yml causes prepareConnectorStartup to throw -> fallback still recovers dead runtime.lock
+  writeFileSync(profileFile, '- id: sdk-jsonrpc-server\n  disabled: true\n  config:\n    enabled: false\n');
+  writeFileSync(leasePath, JSON.stringify(deadLease));
+  const fallbackResult = await bootstrapInCore({}, undefined, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+    processRoot: procRoot,
+  });
+  assert.ok(fallbackResult?.coreEpoch, 'prepareConnectorStartup throw must not block bootstrapInCore');
+  assert.equal(existsSync(leasePath), false, 'Fallback must still recover dead runtime.lock when prepareConnectorStartup throws');
+});
+
+test('startVoiceSession retries with bounded backoff on transient startup failure and clears retry timer on close', async t => {
+  const root = makeTempDir(t, 'whalenest-voice-retry-');
+  const dshHome = join(root, '.dsh');
+  const dataDir = join(dshHome, 'companion/aurabot-v1');
+  mkdirSync(dataDir, { recursive: true });
+  const route = { channel: 'clawchat', account: 'agent', sender: 'owner', kind: 'private', conversation: 'dm-owner' };
+  const instancePath = join(dataDir, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'voice-retry-test',
+    home: dshHome,
+    dataDir,
+    cwd: root,
+    owners: [route],
+    clawchat: { route },
+    realtime: { enabled: true },
+  });
+
+  // 1. Transient EADDRINUSE on attempt 1 -> retries after backoff and succeeds on attempt 2, then closes cleanly
+  let attempts = 0;
+  let closedCount = 0;
+  const secondSucceeded = Promise.withResolvers();
+  let provider;
+  const base = {
+    activate(ctx) {
+      ctx.hostCapabilities.get('runtime-provider').register({
+        create() {
+          return {
+            async prepare() { return { ok: true }; },
+            async close() {},
+          };
+        },
+      });
+    },
+  };
+  await extendRuntimeEntry(base, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'status'],
+    voiceSessionRetryDelays: [20, 40, 80],
+    startVoiceSession: async () => {
+      attempts++;
+      if (attempts === 1) {
+        const err = new Error('listen EADDRINUSE: address already in use 127.0.0.1:8896');
+        err.code = 'EADDRINUSE';
+        throw err;
+      }
+      secondSucceeded.resolve();
+      return { close: async () => { closedCount++; } };
+    },
+  }).activate({
+    hostCapabilities: { get: () => ({ register: p => { provider = p; } }) },
+  });
+
+  const adapter = provider.create({ homePath: dshHome }, {});
+  await adapter.prepare();
+  await secondSucceeded.promise;
+  assert.equal(attempts, 2, 'Should retry after initial transient failure and succeed');
+  await adapter.close();
+  assert.equal(closedCount, 1, 'Recovered voiceSession must be closed on adapter.close()');
+
+  // 2. Pending retry timer is cancelled on close() so no late retry fires
+  let attemptsAfterClose = 0;
+  const firstFailed = Promise.withResolvers();
+  let provider2;
+  await extendRuntimeEntry(base, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'status'],
+    voiceSessionRetryDelays: [30, 60, 120],
+    startVoiceSession: async () => {
+      attemptsAfterClose++;
+      firstFailed.resolve();
+      throw new Error('listen EADDRINUSE');
+    },
+  }).activate({
+    hostCapabilities: { get: () => ({ register: p => { provider2 = p; } }) },
+  });
+
+  const adapter2 = provider2.create({ homePath: dshHome }, {});
+  await adapter2.prepare();
+  await firstFailed.promise;
+  await delay(5); // Let catch handler schedule retry timer
+  await adapter2.close();
+  await delay(80); // Past the 30ms backoff window
+  assert.equal(attemptsAfterClose, 1, 'close() must clear pending voiceSession retry timer');
+
+  // 3. Persistent failure stops after bounded retries (1 initial + 3 retries = 4 total attempts)
+  let boundedAttempts = 0;
+  let provider3;
+  await extendRuntimeEntry(base, {
+    startManagedServices: null,
+    argv: ['node', 'clawchat-connect', 'status'],
+    voiceSessionRetryDelays: [10, 10, 10],
+    startVoiceSession: async () => {
+      boundedAttempts++;
+      throw new Error('persistent EADDRINUSE');
+    },
+  }).activate({
+    hostCapabilities: { get: () => ({ register: p => { provider3 = p; } }) },
+  });
+
+  const adapter3 = provider3.create({ homePath: dshHome }, {});
+  await adapter3.prepare();
+  await delay(120);
+  assert.equal(boundedAttempts, 4, 'Should stop after initial attempt + 3 bounded retries');
+  await adapter3.close();
 });

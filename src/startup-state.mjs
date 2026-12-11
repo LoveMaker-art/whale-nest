@@ -22,7 +22,7 @@ export function observeCoreBinding(options){
 export function startupStatus(options,{alive=live}={}){
   const binding=readState(startupFile(options,'first-binding'),null);
   if(options.clawchat?.firstBinding!==true||!binding?.platformInstanceId)
-    return {coordinated:false,baseReady:true,avatarReady:true,appsAllowed:true,qqAllowed:true,backgroundAllowed:true};
+    return {coordinated:false,baseReady:true,avatarReady:true,appsAllowed:true,qqAllowed:true,qqSettled:true,backgroundAllowed:true};
   let verified=true;
   try{requireCurrentInstanceBinding(options);}catch{verified=false;}
   const core=readState(startupFile(options,'binding-core'),null),sdk=readState(startupFile(options,'binding-runtime'),null);
@@ -33,7 +33,7 @@ export function startupStatus(options,{alive=live}={}){
   const avatarReady=baseReady&&['confirmed','preserved'].includes(binding.avatar?.state);
   const avatarSettled=baseReady&&['confirmed','preserved','failed','unconfigured','unverified'].includes(binding.avatar?.state);
   const call=readState(startupFile(options,'managed-liveware'),null),song=readState(startupFile(options,'song-liveware'),null);
-  const passed=record=>record?.startupPass?.coreEpoch===epoch&&record.startupPass.state==='deferred';
+  const passed=record=>Boolean(epoch&&record?.startupPass?.coreEpoch===epoch&&record?.startupPass?.state==='deferred');
   const callSettled=options.realtime?.enabled!==true||!!(call?.legacy?.url&&call?.publication?.url)||passed(call);
   const songSettled=options.singing?.playback?.enabled!==true||!!song?.url||passed(song);
   const appsAllowed=baseReady&&avatarSettled;
@@ -49,10 +49,11 @@ export function startupStatus(options,{alive=live}={}){
     ||qqStatus.ready===false&&(!qqStatus.platformInstanceId||qqStatus.platformInstanceId===binding.platformInstanceId)
   );
   const qqStoppedOptional=qqOptional&&qqStatus?.reason==='stopped'&&(!qqStatus.coreEpoch||qqStatus.coreEpoch===epoch);
-  const qqSettled=!options.qq?.gateway?.loginQrFile||qqHeartbeatFresh||qqHeartbeatAbandoned||qqStoppedOptional
-    ||qqStatus?.reason==='resource-stop'||qqStatus?.reason==='startup-deferred'&&qqStatus.coreEpoch===epoch;
+  const qqOnDemandIdle=qqOptional&&(qqStatus==null||qqStatus?.reason==='on-demand-idle');
+  const qqSettled=!options.qq?.gateway?.loginQrFile||qqOnDemandIdle||qqHeartbeatFresh||qqHeartbeatAbandoned||qqStoppedOptional
+    ||qqStatus?.reason==='resource-stop'||Boolean(epoch&&qqStatus?.reason==='startup-deferred'&&qqStatus.coreEpoch===epoch);
   return {coordinated:true,identity:binding.identity,platformInstanceId:binding.platformInstanceId,coreEpoch:epoch,baseReady,avatarReady,avatarSettled,appsAllowed,
-    callSettled,songSettled,qqAllowed,backgroundAllowed:qqAllowed&&qqSettled};
+    callSettled,songSettled,qqAllowed,qqSettled,backgroundAllowed:qqAllowed&&qqSettled};
 }
 export function deferStartupComponent(options,name){
   const status=startupStatus(options);

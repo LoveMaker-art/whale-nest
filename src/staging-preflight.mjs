@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { queryPlatformPlugins } from './platform-query.mjs';
@@ -27,6 +27,23 @@ export const REQUIRED_STARTUP_FLAGS = [
   'qqAllowed',
   'backgroundAllowed',
 ];
+
+export function findLegacySupervisordConfs(supervisordDir) {
+  const dirs = Array.isArray(supervisordDir) ? supervisordDir : [supervisordDir];
+  const found = [];
+  for (const rawDir of new Set(dirs.filter(Boolean))) {
+    const dir = resolve(rawDir);
+    if (!existsSync(dir)) continue;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if ((entry.isFile() || entry.isSymbolicLink()) && /^whalenest-.*\.conf$/.test(entry.name)) {
+        found.push(join(dir, entry.name));
+      }
+    }
+  }
+  return found.sort();
+}
 
 export function findExposurePluginBundle(dirs = []) {
   for (const rawDir of dirs) {
@@ -337,14 +354,46 @@ export async function runStagingPreflight(params = {}, deps = {}) {
     failures.push({ check: 'greeting', message: greetingCheck.issues.join('；') });
   }
 
+  // 5. Legacy supervisord config check (MC-5 wipes .clawling/ on publish)
+  const supervisordDirs = (() => {
+    if (params.supervisordDir) return [resolve(params.supervisordDir)];
+    const fallbackDirs = [join(homedir(), '.clawling/supervisord'), '/home/node/.clawling/supervisord'];
+    if (!options?.home) return [...new Set(fallbackDirs)];
+    const resolvedHome = resolve(options.home);
+    const hostHome = basename(resolvedHome) === '.dsh' ? dirname(resolvedHome) : resolvedHome;
+    return [...new Set([join(hostHome, '.clawling/supervisord'), ...fallbackDirs])];
+  })();
+  const rawLegacyConfs = deps.listLegacySupervisordConfs
+    ? await deps.listLegacySupervisordConfs(supervisordDirs[0])
+    : findLegacySupervisordConfs(supervisordDirs);
+  const legacyConfs = Array.isArray(rawLegacyConfs) ? [...rawLegacyConfs].sort() : [];
+  const supervisordCleanCheck = {
+    ok: legacyConfs.length === 0,
+    dir: supervisordDirs[0],
+    found: legacyConfs,
+    ...(legacyConfs.length > 0
+      ? {
+        remediation: `请移除残留的旧 supervisord 配置（rm -f ${legacyConfs.map(shellQuote).join(' ')}），改为由鲸栖插件原生托管随从服务，避免依赖会被平台 MC-5 清空的 .clawling/supervisord/ 目录。`,
+      }
+      : {}),
+  };
+  if (!supervisordCleanCheck.ok) {
+    failures.push({
+      check: 'supervisordClean',
+      message: `检测到残留的旧 supervisord 配置（${legacyConfs.length} 个）：${legacyConfs.join(', ')}；请移除这些文件以脱离会被平台 MC-5 清空的 .clawling/supervisord/ 目录`,
+      remediation: supervisordCleanCheck.remediation,
+    });
+  }
+
   const checks = {
     plugins: pluginsCheck,
     version: versionCheck,
     persona: personaCheck,
     greeting: greetingCheck,
+    supervisordClean: supervisordCleanCheck,
   };
 
-  // 5 & 6. Cloned mode checks
+  // 6 & 7. Cloned mode checks
   if (cloned) {
     let startupCheck;
     if (!options) {

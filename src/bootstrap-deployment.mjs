@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 export const bootstrapMode=name=>name.endsWith('.sh')?0o755:0o600;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const seeds=['deploy/serve-media.mjs','deploy/startup-status.mjs','src/liveware-service.mjs','scripts/source-preload.mjs','src/platform-query.mjs','src/platform-operation-worker.mjs','deploy/serve-qq-gateway.py','deploy/qq_gateway_lifecycle.py','deploy/qq_gateway_memory.py','deploy/qq_login_window.py','deploy/stop-qq-desktop.py','deploy/qq-pre-stop.py','deploy/native-dsh-bridge.sh'];
+const seeds=['deploy/serve-media.mjs','deploy/startup-status.mjs','src/liveware-service.mjs','src/managed-services.mjs','src/managed-services-worker.mjs','scripts/source-preload.mjs','src/platform-query.mjs','src/platform-operation-worker.mjs','deploy/serve-qq-gateway.py','deploy/qq_gateway_lifecycle.py','deploy/qq_gateway_memory.py','deploy/qq_login_window.py','deploy/stop-qq-desktop.py','deploy/qq-pre-stop.py','deploy/native-dsh-bridge.sh'];
 /** Only our own bootstrap files and their static dependencies, not a connector layout. */
 export function bootstrapFiles(root=fileURLToPath(new URL('../',import.meta.url))){
  const result=new Set(),visit=name=>{

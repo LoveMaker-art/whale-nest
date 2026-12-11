@@ -15,6 +15,35 @@ import {workspaceInstructionsSource,planWorkspaceInstructions,applyWorkspaceInst
 import {assertPlatformMinimumSync} from './platform-minimum-update.mjs';
 const id='whalenest.runtime.deepseek-harness',read=p=>JSON.parse(readFileSync(p)),sha=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
 export const launcherFiles=programFiles();
+const optionalSupervisordServices=new Set(['whalenest-qq','whalenest-call','whalenest-song']);
+export function supervisordHasService(name,ctlRun){
+ let output='';
+ try{output=ctlRun('status',name);}catch(error){output=String(error?.stdout??'');}
+ const text=String(output??'');
+ if(!text.trim())return false;
+ const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+ for(const line of lines){
+  if(!(line===name||line.startsWith(name+' ')||line.startsWith(name+'\t')))continue;
+  const rest=line.slice(name.length).trim();
+  if(!rest)continue;
+  if(/^(?:ERROR\b|no such process\b|not found\b)/i.test(rest))return false;
+  if(/^(?:RUNNING|STOPPED|STARTING|STOPPING|BACKOFF|EXITED|FATAL|UNKNOWN)\b/i.test(rest))return true;
+ }
+ return false;
+}
+export function createServiceController({rawCtl,stopQQ}){
+ const registered=new Map();
+ const hasService=service=>{
+  if(!optionalSupervisordServices.has(service))return true;
+  if(!registered.has(service))registered.set(service,supervisordHasService(service,rawCtl));
+  return registered.get(service);
+ };
+ return (verb,service)=>{
+  if(!hasService(service))return '';
+  if(service==='whalenest-qq'&&verb==='stop')return stopQQ();
+  return rawCtl(verb,service);
+ };
+}
 function rollbackBundle(selected){
  const path=selected.source?.type==='local'&&selected.source.path;
  assert.ok(isAbsolute(path||'')&&existsSync(path),'A verified local previous bundle is required for offline recovery');
@@ -48,17 +77,20 @@ function snapshot(options,project,backup){
  return record;
 }
 function restoreOwnFiles(backup,record){for(const f of record.files){if(f.existed)put(f.path,readFileSync(join(backup,String(f.index))),f.mode);else rmSync(f.path,{force:true});}}
-export async function installNativePlugin(instancePath,bundlePath,projectRoot,{run=execFileSync}={}){
+export async function installNativePlugin(instancePath,bundlePath,projectRoot,{run=execFileSync,waitForSdkExit:waitExit=waitForSdkExit}={}){
  const options=read(instancePath),plan=inspectNativeInstall(options,bundlePath,projectRoot,{run});
  const command=(bin,args,timeout=45000)=>run(bin,args,{cwd:options.cwd,encoding:'utf8',timeout,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
- const ctl=(verb,service)=>service==='whalenest-qq'&&verb==='stop'?command('/usr/bin/python3',[join(projectRoot,'deploy/stop-qq-desktop.py')],60000):command('/opt/clawnest/bin/supervisord',['ctl',verb,service]);
+ const ctl=createServiceController({
+  rawCtl:(verb,service)=>command('/opt/clawnest/bin/supervisord',['ctl',verb,service]),
+  stopQQ:()=>command('/usr/bin/python3',[join(projectRoot,'deploy/stop-qq-desktop.py')],60000),
+ });
  const core=createClawChatCore(options),before=await core.state();assert.ok(before.connected&&before.available&&before.running===0&&before.queued===0&&!activeCall(options),'Original conversation must be healthy and idle');
  const backup=join(options.dataDir,'source-backups',new Date().toISOString().replaceAll(':','').replaceAll('.','')+'-native-install');mkdirSync(dirname(backup),{recursive:true,mode:0o700});
  let stopped=false,changed=false,record;
  try{
   const again=inspectNativeInstall(options,bundlePath,projectRoot,{run});assert.equal(again.selectionFingerprint,plan.selectionFingerprint);assert.equal(again.sha256,plan.sha256);assert.equal(again.rollback.sha256,plan.rollback.sha256);
   stopped=true;for(const service of ['whalenest-qq','whalenest-call','whalenest-song','dsh-agent'])ctl('stop',service);
-  await waitForSdkExit(options);
+  await waitExit(options);
   record=snapshot(options,projectRoot,backup);record.previous=plan.selected;const rollbackPath=join(backup,'previous.connect-plugin');assert.equal(sha(plan.rollback.path),plan.rollback.sha256);copyFileSync(plan.rollback.path,rollbackPath);record.rollback={path:rollbackPath,sha256:plan.rollback.sha256};put(join(backup,'install.json'),JSON.stringify(record));
   const bundle=read(bundlePath),root=join(options.dataDir,'deployments',plan.version+'-'+plan.sha256.slice(0,16));assert.ok(!existsSync(root),'Use an already selected installation or a fresh deployment root');mkdirSync(root,{recursive:true,mode:0o700});
   for(const [name,f]of Object.entries(bundle.files)){
@@ -90,7 +122,7 @@ export async function installNativePlugin(instancePath,bundlePath,projectRoot,{r
   ctl('start','whalenest-qq');record.state='active';put(join(backup,'install.json'),JSON.stringify(record));return {state:'active',version:plan.version,backup};
  }catch(error){
   if(record){record.state='failed';record.error={message:error.message,stack:error.stack};put(join(backup,'install.json'),JSON.stringify(record));}
-  try{if(stopped){for(const name of ['whalenest-qq','whalenest-call','whalenest-song','dsh-agent'])try{ctl('stop',name);}catch{}await waitForSdkExit(options);
+  try{if(stopped){for(const name of ['whalenest-qq','whalenest-call','whalenest-song','dsh-agent'])try{ctl('stop',name);}catch{}await waitExit(options);
    if(changed){assert.equal(sha(record.rollback.path),record.rollback.sha256);command(options.clawchat.delivery.connectBin,['plugin','replace',id,record.rollback.path,'--offline','--config',options.clawchat.delivery.configPath],120000);}
    if(record){restoreOwnFiles(backup,record);applyWorkspaceInstructions(planWorkspaceInstructions(options,workspaceInstructionsSource({installedRoot:plan.selected.ownedRoot})));}
    ctl('start','dsh-agent');for(const name of ['whalenest-call','whalenest-song','whalenest-qq'])ctl('start',name);

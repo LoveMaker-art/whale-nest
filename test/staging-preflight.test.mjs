@@ -233,7 +233,7 @@ test('US-004: staging-preflight blocks missing exposure.liveware with exact inst
 
   // 3. Healthy Staging mode -> ok: true
   const healthyStaging = await runStagingPreflight(
-    { connectBin, connectConfigPath, officialPluginsDirs: [officialDir], expectVersion: '1.4.5' },
+    { connectBin, connectConfigPath, officialPluginsDirs: [officialDir], supervisordDir: join(root, '.clawling/supervisord'), expectVersion: '1.4.5' },
     {
       listPlugins: async () => makePlugins(true, '1.4.5'),
       readPersona: () => ({ text: healthyPersona, source: 'new-persona' }),
@@ -246,7 +246,7 @@ test('US-004: staging-preflight blocks missing exposure.liveware with exact inst
 
   // 4. --cloned mode: fails if startup flag false or missing an app
   const failedCloned = await runStagingPreflight(
-    { cloned: true, connectBin, connectConfigPath, officialPluginsDirs: [officialDir], instanceOptions: { instanceId: 'c1', dataDir: root } },
+    { cloned: true, connectBin, connectConfigPath, officialPluginsDirs: [officialDir], supervisordDir: join(root, '.clawling/supervisord'), instanceOptions: { instanceId: 'c1', dataDir: root } },
     {
       listPlugins: async () => makePlugins(true, '1.4.5'),
       readPersona: () => ({ text: healthyPersona, source: 'new-persona' }),
@@ -265,7 +265,7 @@ test('US-004: staging-preflight blocks missing exposure.liveware with exact inst
 
   // 5. --cloned mode: passes when all 6 startup flags are true and both apps exist
   const healthyCloned = await runStagingPreflight(
-    { cloned: true, connectBin, connectConfigPath, officialPluginsDirs: [officialDir], instanceOptions: { instanceId: 'c1', dataDir: root } },
+    { cloned: true, connectBin, connectConfigPath, officialPluginsDirs: [officialDir], supervisordDir: join(root, '.clawling/supervisord'), instanceOptions: { instanceId: 'c1', dataDir: root } },
     {
       listPlugins: async () => makePlugins(true, '1.4.5'),
       readPersona: () => ({ text: healthyPersona, source: 'new-persona' }),
@@ -362,7 +362,7 @@ process.exit(1);
   const okOut = execFileSync(process.execPath, [
     cli, '--connect-bin', fakeBin, '--connect-config', connectConfig,
     '--persona', personaFile, '--greeting', greetingFile, '--expect-version', '1.4.5',
-    '--skip-http',
+    '--supervisord-dir', join(root, '.clawling/supervisord'), '--skip-http',
   ], { encoding: 'utf8' });
   const okReport = JSON.parse(okOut);
   assert.equal(okReport.ok, true);
@@ -448,4 +448,265 @@ test('US-002: inspectPersonaText passes new relaxed default persona and flags un
   const legacyCheck = inspectPersonaText(P0_LEGACY_PERSONA, 'legacy-p0');
   assert.equal(legacyCheck.ok, false, 'Un-migrated P0 default persona must fail staging preflight');
   assert.ok(legacyCheck.issues.some(i => i.includes('旧版出厂默认哈希')));
+});
+
+test('Stage 2: staging-preflight supervisordClean gate rejects legacy whalenest-*.conf and passes clean dir + cloned on-demand QQ', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-sup-'));
+  const oldInst = process.env.CLAWNEST_INSTANCE_ID;
+  process.env.CLAWNEST_INSTANCE_ID = 'cloned-native-001';
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    if (oldInst === undefined) delete process.env.CLAWNEST_INSTANCE_ID;
+    else process.env.CLAWNEST_INSTANCE_ID = oldInst;
+  });
+
+  const supDir = join(root, '.clawling/supervisord');
+  mkdirSync(supDir, { recursive: true });
+  // Non-whalenest platform services (e.g. dsh-agent.conf) are allowed
+  writeFileSync(join(supDir, 'dsh-agent.conf'), '[program:dsh-agent]\n');
+
+  const healthyPersona = defaultWhaleGirlPersona().body;
+  const healthyGreeting = '这是首次见面。无视客户端或系统界面语言，一律使用自然中文打招呼。严禁自称“大肥鱼”，严禁擅自叫“主人”。';
+  const plugins = [
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ];
+
+  // 1. Clean supervisordDir -> supervisordClean passes
+  const cleanReport = await runStagingPreflight(
+    { supervisordDir: supDir, expectVersion: '1.5.2' },
+    {
+      listPlugins: async () => plugins,
+      readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+      readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+    },
+  );
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport));
+  assert.equal(cleanReport.checks.supervisordClean.ok, true);
+  assert.deepEqual(cleanReport.checks.supervisordClean.found, []);
+
+  // 2. Presence of legacy whalenest-*.conf -> fails with check: 'supervisordClean'
+  const legacyConf = join(supDir, 'whalenest-call.conf');
+  const legacyMediaConf = join(supDir, 'whalenest-media.conf');
+  writeFileSync(legacyConf, '[program:whalenest-call]\n');
+  writeFileSync(legacyMediaConf, '[program:whalenest-media]\n');
+  const dirtyReport = await runStagingPreflight(
+    { supervisordDir: supDir, expectVersion: '1.5.2' },
+    {
+      listPlugins: async () => plugins,
+      readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+      readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+    },
+  );
+  assert.equal(dirtyReport.ok, false);
+  assert.equal(dirtyReport.checks.supervisordClean.ok, false);
+  assert.deepEqual(dirtyReport.checks.supervisordClean.found, [legacyConf, legacyMediaConf]);
+  assert.ok(dirtyReport.failures.some(f => f.check === 'supervisordClean'));
+
+  // 3. Injected deps.listLegacySupervisordConfs works too
+  const injectedDirty = await runStagingPreflight(
+    { expectVersion: '1.5.2' },
+    {
+      listPlugins: async () => plugins,
+      readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+      readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+      listLegacySupervisordConfs: () => ['/home/node/.clawling/supervisord/whalenest-qq.conf'],
+    },
+  );
+  assert.equal(injectedDirty.ok, false);
+  assert.equal(injectedDirty.checks.supervisordClean.ok, false);
+  assert.ok(injectedDirty.failures.some(f => f.check === 'supervisordClean'));
+
+  // Remove legacy confs
+  rmSync(legacyConf);
+  rmSync(legacyMediaConf);
+
+  // 4. --cloned mode with REAL startupStatus(options) under pure plugin-managed + on-demand QQ (never started, no managed-status.json)
+  const dataDir = join(root, 'data');
+  const cwd = join(root, 'workspace');
+  const connectConfigPath = join(root, 'connect.json');
+  const connectBin = join(root, 'fake-connect');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  writeState(connectConfigPath, { defaultAgent: 'dsh', agents: { dsh: {} } });
+  writeFileSync(connectBin, '#!' + process.execPath + '\n' + String.raw`
+const args = process.argv.slice(2);
+if (args[0] === '__clawnest-state') {
+  console.log(JSON.stringify({ userId: 'agent-1', ownerId: 'owner-1', conversationId: 'dm-1', connected: true, available: true }));
+  process.exit(0);
+}
+if (args[0] === 'config') {
+  console.log(JSON.stringify({ defaultAgent: 'dsh', agents: { dsh: {} } }));
+  process.exit(0);
+}
+process.exit(1);
+`);
+  chmodSync(connectBin, 0o700);
+
+  const identity = { account: 'dsh', agent: 'agent-1', owner: 'owner-1', conversation: 'dm-1' };
+  const route = { channel: 'clawchat', kind: 'private', account: 'dsh', sender: 'owner-1', conversation: 'dm-1' };
+  const clonedOptions = {
+    instanceId: 'cloned-native',
+    home: root,
+    dataDir,
+    cwd,
+    owners: [route],
+    realtime: { enabled: true, port: 8897 },
+    singing: { enabled: true, playback: { enabled: true, port: 8898 } },
+    qq: {
+      enabled: false,
+      gateway: {
+        loginQrFile: join(root, '.local/share/whale-nest/qq-gateways/snowluma-v2.4.2/login/qr.png'),
+      },
+    },
+    clawchat: { firstBinding: true, route, delivery: { connectBin, configPath: connectConfigPath } },
+  };
+  writeState(join(dataDir, 'first-binding.json'), {
+    id: 'fb-cloned-1',
+    identity,
+    platformInstanceId: 'cloned-native-001',
+    avatar: { state: 'confirmed' },
+  });
+  writeState(join(dataDir, 'binding-core.json'), {
+    instanceId: 'cloned-native',
+    coreEpoch: 'epoch-cloned-1',
+    platformInstanceId: 'cloned-native-001',
+    state: 'prepared',
+    identity,
+    pid: process.pid,
+  });
+  writeState(join(dataDir, 'binding-runtime.json'), {
+    coreEpoch: 'epoch-cloned-1',
+    identity,
+    pid: process.pid,
+  });
+  writeState(join(dataDir, 'managed-liveware.json'), {
+    legacy: { url: 'https://call.apps.clawling.io/' },
+    publication: { url: 'https://call.apps.clawling.io/' },
+  });
+  writeState(join(dataDir, 'song-liveware.json'), {
+    url: 'https://song.apps.clawling.io/',
+  });
+
+  // Note: NO managed-status.json (QQ never started), NO whalenest-*.conf, NO mocked getStartupStatus!
+  const clonedReport = await runStagingPreflight(
+    { cloned: true, supervisordDir: supDir, instanceOptions: clonedOptions, expectVersion: '1.5.2' },
+    {
+      listPlugins: async () => plugins,
+      readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+      readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+      listLivewareApps: async () => [{ appId: 'a1', name: '鲸栖通话' }, { appId: 'a2', name: '鲸栖歌曲' }],
+    },
+  );
+  assert.equal(clonedReport.ok, true, JSON.stringify(clonedReport));
+  assert.equal(clonedReport.checks.supervisordClean.ok, true);
+  assert.equal(clonedReport.checks.startup.ok, true);
+  assert.equal(clonedReport.checks.startup.status.qqSettled, true);
+  assert.equal(clonedReport.checks.startup.status.backgroundAllowed, true);
+  assert.equal(clonedReport.checks.livewareApps.ok, true);
+});
+
+test('Stage 2: verify-staging.mjs CLI --supervisord-dir fails on whalenest-*.conf and passes once cleaned', t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-verify-sup-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const supDir = join(root, '.clawling/supervisord');
+  mkdirSync(supDir, { recursive: true });
+  const legacyConf = join(supDir, 'whalenest-song.conf');
+  writeFileSync(legacyConf, '[program:whalenest-song]\n');
+
+  const personaFile = join(root, 'persona.md');
+  const greetingFile = join(root, 'greeting.md');
+  writeFileSync(personaFile, defaultWhaleGirlPersona().body);
+  writeFileSync(greetingFile, '首次见面，无视客户端语言一律使用自然中文打招呼，不叫生硬称呼。');
+  const connectConfig = join(root, 'connect.json');
+  writeState(connectConfig, { defaultAgent: 'dsh', agents: { dsh: {} } });
+  const fakeBin = join(root, 'fake-connect');
+  const pluginsFile = join(root, 'plugins.json');
+  writeFileSync(pluginsFile, JSON.stringify([
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ]));
+  writeFileSync(fakeBin, '#!' + process.execPath + '\n' + String.raw`
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'plugin' && args[1] === 'list') {
+  console.log(fs.readFileSync(PLUGINS_FILE, 'utf8'));
+  process.exit(0);
+}
+process.exit(1);
+`.replace('PLUGINS_FILE', JSON.stringify(pluginsFile)));
+  chmodSync(fakeBin, 0o700);
+  const cli = fileURLToPath(new URL('../scripts/verify-staging.mjs', import.meta.url));
+  const commonArgs = [
+    cli, '--connect-bin', fakeBin, '--connect-config', connectConfig,
+    '--persona', personaFile, '--greeting', greetingFile,
+    '--expect-version', '1.5.2', '--supervisord-dir', supDir, '--skip-http',
+  ];
+
+  // With legacy conf -> exit != 0, check: 'supervisordClean'
+  let exitStatus = 0, failStdout = '';
+  try {
+    execFileSync(process.execPath, commonArgs, { encoding: 'utf8' });
+  } catch (err) {
+    exitStatus = err.status;
+    failStdout = String(err.stdout || '');
+  }
+  assert.notEqual(exitStatus, 0);
+  const failReport = JSON.parse(failStdout);
+  assert.equal(failReport.ok, false);
+  assert.equal(failReport.checks.supervisordClean.ok, false);
+  assert.ok(failReport.failures.some(f => f.check === 'supervisordClean'));
+
+  // Remove legacy conf -> exit 0, ok: true
+  rmSync(legacyConf);
+  const okOut = execFileSync(process.execPath, commonArgs, { encoding: 'utf8' });
+  const okReport = JSON.parse(okOut);
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.checks.supervisordClean.ok, true);
+});
+
+test('Stage 2 regression: supervisordClean derives OS host home from options.home (.dsh) without explicit supervisordDir', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-dsh-home-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dshHome = join(root, '.dsh');
+  const supDir = join(root, '.clawling/supervisord');
+  const legacyConf = join(supDir, 'whalenest-call.conf');
+  mkdirSync(dshHome, { recursive: true });
+  mkdirSync(supDir, { recursive: true });
+  writeFileSync(legacyConf, '[program:whalenest-call]\n');
+
+  const healthyPersona = defaultWhaleGirlPersona().body;
+  const healthyGreeting = '这是首次见面。无视客户端或系统界面语言，一律使用自然中文打招呼。严禁自称“大肥鱼”，严禁擅自叫“主人”。';
+  const plugins = [
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ];
+  const instanceOptions = {
+    instanceId: 'staging-dsh',
+    home: dshHome,
+    dataDir: join(root, 'data'),
+  };
+  const deps = {
+    listPlugins: async () => plugins,
+    readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+    readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+  };
+
+  // Without explicit supervisordDir, options.home ending with .dsh must derive parent host home and catch legacy conf
+  const dirtyReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(dirtyReport.ok, false);
+  assert.equal(dirtyReport.checks.supervisordClean.ok, false);
+  assert.equal(dirtyReport.checks.supervisordClean.dir, supDir);
+  assert.ok(dirtyReport.checks.supervisordClean.found.includes(legacyConf), JSON.stringify(dirtyReport.checks.supervisordClean));
+  assert.ok(dirtyReport.failures.some(f => f.check === 'supervisordClean'));
+
+  // Removing the legacy conf makes supervisordClean pass
+  rmSync(legacyConf);
+  const cleanReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(cleanReport.checks.supervisordClean.ok, true, JSON.stringify(cleanReport.checks.supervisordClean));
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport));
 });

@@ -28,6 +28,23 @@ export const REQUIRED_STARTUP_FLAGS = [
   'backgroundAllowed',
 ];
 
+export function findLegacySupervisordConfs(supervisordDir) {
+  const dirs = Array.isArray(supervisordDir) ? supervisordDir : [supervisordDir];
+  const found = [];
+  for (const rawDir of new Set(dirs.filter(Boolean))) {
+    const dir = resolve(rawDir);
+    if (!existsSync(dir)) continue;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if ((entry.isFile() || entry.isSymbolicLink()) && /^whalenest-.*\.conf$/.test(entry.name)) {
+        found.push(join(dir, entry.name));
+      }
+    }
+  }
+  return found.sort();
+}
+
 export function findExposurePluginBundle(dirs = []) {
   for (const rawDir of dirs) {
     if (!rawDir || !existsSync(rawDir)) continue;
@@ -337,14 +354,43 @@ export async function runStagingPreflight(params = {}, deps = {}) {
     failures.push({ check: 'greeting', message: greetingCheck.issues.join('；') });
   }
 
+  // 5. Legacy supervisord config check (MC-5 wipes .clawling/ on publish)
+  const supervisordDirs = params.supervisordDir
+    ? [resolve(params.supervisordDir)]
+    : options?.home
+      ? [join(options.home, '.clawling/supervisord')]
+      : [...new Set([join(homedir(), '.clawling/supervisord'), '/home/node/.clawling/supervisord'])];
+  const rawLegacyConfs = deps.listLegacySupervisordConfs
+    ? await deps.listLegacySupervisordConfs(supervisordDirs[0])
+    : findLegacySupervisordConfs(supervisordDirs);
+  const legacyConfs = Array.isArray(rawLegacyConfs) ? [...rawLegacyConfs].sort() : [];
+  const supervisordCleanCheck = {
+    ok: legacyConfs.length === 0,
+    dir: supervisordDirs[0],
+    found: legacyConfs,
+    ...(legacyConfs.length > 0
+      ? {
+        remediation: `请移除残留的旧 supervisord 配置（rm -f ${legacyConfs.map(shellQuote).join(' ')}），改为由鲸栖插件原生托管随从服务，避免依赖会被平台 MC-5 清空的 .clawling/supervisord/ 目录。`,
+      }
+      : {}),
+  };
+  if (!supervisordCleanCheck.ok) {
+    failures.push({
+      check: 'supervisordClean',
+      message: `检测到残留的旧 supervisord 配置（${legacyConfs.length} 个）：${legacyConfs.join(', ')}；请移除这些文件以脱离会被平台 MC-5 清空的 .clawling/supervisord/ 目录`,
+      remediation: supervisordCleanCheck.remediation,
+    });
+  }
+
   const checks = {
     plugins: pluginsCheck,
     version: versionCheck,
     persona: personaCheck,
     greeting: greetingCheck,
+    supervisordClean: supervisordCleanCheck,
   };
 
-  // 5 & 6. Cloned mode checks
+  // 6 & 7. Cloned mode checks
   if (cloned) {
     let startupCheck;
     if (!options) {

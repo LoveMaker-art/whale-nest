@@ -19,6 +19,7 @@ import {sdkProcesses,waitForSdkExit} from '../src/recovery.mjs';
 import {inspectOfficialDeliveryCapabilities} from '../src/official-delivery-preflight.mjs';
 import {pendingOfficialDeliveries} from '../src/official-delivery.mjs';
 import {assertPlatformMinimumSync} from '../src/platform-minimum-update.mjs';
+import {createServiceController} from '../src/native-install.mjs';
 
 const [action,instancePath,sourcePath,projectPath]=process.argv.slice(2);
 const flags=process.argv.slice(6),values={};let recovery=false,enableCall=false;
@@ -46,9 +47,12 @@ function exposurePlan(){
 }
 
 const services=['whalenest-qq','whalenest-call','whalenest-song','dsh-agent'];
-const ctl=(verb,service)=>service==='whalenest-qq'&&verb==='stop'
-  ?execFileSync('/usr/bin/python3',[fileURLToPath(new URL('../deploy/stop-qq-desktop.py',import.meta.url))],{cwd:options.cwd,timeout:60000,stdio:'pipe'})
-  :execFileSync('/opt/clawnest/bin/supervisord',['ctl',verb,service],{cwd:options.cwd,timeout:60000,stdio:'pipe'});
+const supervisordBin=process.env.WHALENEST_SUPERVISORD_BIN||'/opt/clawnest/bin/supervisord';
+const pythonBin=process.env.WHALENEST_PYTHON_BIN||'/usr/bin/python3';
+const ctl=createServiceController({
+  rawCtl:(verb,service)=>execFileSync(supervisordBin,['ctl',verb,service],{cwd:options.cwd,timeout:60000,stdio:'pipe',encoding:'utf8'}),
+  stopQQ:()=>execFileSync(pythonBin,[fileURLToPath(new URL('../deploy/stop-qq-desktop.py',import.meta.url))],{cwd:options.cwd,timeout:60000,stdio:'pipe',encoding:'utf8'}),
+});
 const put=(path,contents,mode=bootstrapMode(path))=>{
   mkdirSync(dirname(path),{recursive:true,mode:0o700});const temporary=path+'.source-switch.tmp';
   writeFileSync(temporary,contents,{flag:'wx',mode});renameSync(temporary,path);

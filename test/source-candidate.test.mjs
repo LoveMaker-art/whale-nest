@@ -172,3 +172,208 @@ test('source-mode rollback does not call programFiles(sourcePath) or throw ENOEN
  assert.doesNotMatch(stderr,/ENOENT|serve-media\.mjs/,'rollback must not call programFiles(sourcePath) on backup directory');
  assert.match(stderr,/A later source selection owns this instance/,'rollback must reach switch.json validation directly');
 });
+
+for (const registeredLegacy of [false, true]) {
+  test(`Stage 2: scripts/source-mode.mjs ${registeredLegacy ? 'keeps legacy whalenest-* stop/start when registered' : 'skips unregistered whalenest-* and switches only dsh-agent'}`, async t => {
+    const f = fixture(t);
+    const { hostname } = await import('node:os');
+    const backup = join(f.root, 'source-backups', '2026-12-11-before-source');
+    const project = join(f.root, 'project');
+    mkdirSync(join(backup, 'launchers'), { recursive: true });
+    mkdirSync(project, { recursive: true });
+
+    // Prepare valid connect config, state-returning CLI, and workspace-instructions assets in installedRoot
+    const state = { userId: 'agent', ownerId: 'owner', conversationId: 'dm', available: true, connected: true, running: 0, queued: 0 };
+    mkdirSync(dirname(f.options.clawchat.delivery.configPath), { recursive: true });
+    writeFileSync(f.options.clawchat.delivery.configPath, JSON.stringify({
+      defaultAgent: 'agent',
+      agents: { agent: { runtime: { pluginId: 'whalenest.runtime.deepseek-harness' } } },
+    }));
+    writeFileSync(f.options.clawchat.delivery.connectBin, '#!' + process.execPath + '\n' + String.raw`
+const args = process.argv.slice(2);
+if (args[0] === '__clawnest-state') {
+  console.log(JSON.stringify(${JSON.stringify(state)}));
+  process.exit(0);
+}
+if (args[0] === 'config') {
+  console.log(JSON.stringify({ defaultAgent: 'agent', agents: { agent: { runtime: { pluginId: 'whalenest.runtime.deepseek-harness' } } } }));
+  process.exit(0);
+}
+process.exit(1);
+`);
+    chmodSync(f.options.clawchat.delivery.connectBin, 0o700);
+    for (const asset of ['src/assets/capabilities.md', 'src/assets/workspace-instructions.json']) {
+      mkdirSync(dirname(join(f.installedRoot, asset)), { recursive: true });
+      copyFileSync(fileURLToPath(new URL('../' + asset, import.meta.url)), join(f.installedRoot, asset));
+    }
+    writeFileSync(join(f.installedRoot, 'package.json'), JSON.stringify({ type: 'module', version: '1.5.1' }));
+
+    const pointer = sourceCandidateFile(f.options);
+    const activatedPointerHash = sha(readFileSync(pointer));
+    writeFileSync(join(backup, 'switch.json'), JSON.stringify({
+      instanceId: f.options.instanceId,
+      projectRoot: realpathSync(project),
+      activatedPointerHash,
+      previousSource: null,
+      files: [],
+    }));
+
+    const logFile = join(f.root, 'supervisord-actions.log');
+    const fakeSupervisord = join(f.root, 'fake-supervisord');
+    const runtimeLockPath = join(f.options.dataDir, 'runtime.lock');
+    writeFileSync(fakeSupervisord, '#!' + process.execPath + '\n' + String.raw`
+const fs = require('node:fs');
+const [, verb, service] = process.argv.slice(2);
+const registeredLegacy = ${JSON.stringify(registeredLegacy)};
+if (verb === 'status') {
+  if (service === 'dsh-agent' || registeredLegacy) {
+    console.log(service + '   Running   pid 100, uptime 0:05:00');
+    process.exit(0);
+  }
+  console.error('fail to get process info: no such process ' + service);
+  process.exit(1);
+}
+if (!registeredLegacy && service !== 'dsh-agent') {
+  console.error('unexpected ctl on unregistered service: ' + verb + ' ' + service);
+  process.exit(2);
+}
+fs.appendFileSync(${JSON.stringify(logFile)}, verb + ' ' + service + '\n');
+if (verb === 'start' && service === 'dsh-agent') {
+  fs.writeFileSync(${JSON.stringify(runtimeLockPath)}, JSON.stringify({
+    pid: process.ppid,
+    hostname: ${JSON.stringify(hostname())},
+    instanceId: ${JSON.stringify(f.options.instanceId)},
+  }));
+}
+process.exit(0);
+`);
+    chmodSync(fakeSupervisord, 0o700);
+
+    const fakePython = join(f.root, 'fake-python');
+    writeFileSync(fakePython, '#!' + process.execPath + '\n' + String.raw`
+const fs = require('node:fs');
+if (!${JSON.stringify(registeredLegacy)}) {
+  console.error('stop-qq-desktop.py must not be invoked when whalenest-qq is unregistered');
+  process.exit(2);
+}
+fs.appendFileSync(${JSON.stringify(logFile)}, 'stop-qq-desktop\n');
+console.log(JSON.stringify({ state: 'stopped' }));
+process.exit(0);
+`);
+    chmodSync(fakePython, 0o700);
+
+    const stdout = execFileSync(process.execPath, [
+      fileURLToPath(new URL('../scripts/source-mode.mjs', import.meta.url)),
+      'rollback', f.config, backup, project,
+    ], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        WHALENEST_SUPERVISORD_BIN: fakeSupervisord,
+        WHALENEST_PYTHON_BIN: fakePython,
+      },
+    });
+    const result = JSON.parse(stdout);
+    assert.equal(result.state, 'restored');
+    const actions = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
+    if (registeredLegacy) {
+      assert.deepEqual(actions, [
+        'stop-qq-desktop',
+        'stop whalenest-call',
+        'stop whalenest-song',
+        'stop dsh-agent',
+        'start dsh-agent',
+        'start whalenest-call',
+        'start whalenest-song',
+        'start whalenest-qq',
+      ]);
+    } else {
+      assert.deepEqual(actions, [
+        'stop dsh-agent',
+        'start dsh-agent',
+      ]);
+    }
+  });
+}
+
+test('Stage 2: deploy/stop-qq-desktop.py degrades cleanly when whalenest-qq is unregistered in supervisord and drains process groups', t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-stop-qq-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const snowDir = join(root, '.local/share/whale-nest/qq-gateways/snowluma-v2.4.2');
+  mkdirSync(snowDir, { recursive: true });
+  const fakeSupervisord = join(root, 'fake-supervisord');
+  writeFileSync(fakeSupervisord, '#!/bin/sh\necho "no such process whalenest-qq" >&2\nexit 1\n');
+  chmodSync(fakeSupervisord, 0o700);
+
+  const script = fileURLToPath(new URL('../deploy/stop-qq-desktop.py', import.meta.url));
+  const out = execFileSync('python3', [script], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      HOME: root,
+      WHALENEST_SUPERVISORD_BIN: fakeSupervisord,
+    },
+  });
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.state, 'stopped');
+  assert.equal(parsed.supervisordManaged, false);
+
+  // Also test stop_qq_desktop() with a simulated guardian + child groups when supervisord ctl returns non-zero
+  const deployDir = fileURLToPath(new URL('../deploy', import.meta.url));
+  const pyCheck = execFileSync('python3', ['-c', `
+import importlib.util, json, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(deployDir)})
+spec = importlib.util.spec_from_file_location('stop_qq_desktop_mod', ${JSON.stringify(script)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Verify is_gateway_cmdline accepts both legacy and bootstrap/deployment paths
+assert mod.is_gateway_cmdline([b'python3', b'/home/node/projects/whale-nest/deploy/serve-qq-gateway.py'])
+assert mod.is_gateway_cmdline([b'/usr/bin/python3', b'/home/node/.local/share/whale-nest/qq-gateways/bootstrap-qq-gateway.py'])
+assert mod.is_gateway_cmdline([b'/usr/bin/python3', b'/home/node/.dsh/companion/aurabot-v1/deployments/1.5.2/deploy/serve-qq-gateway.py'])
+assert not mod.is_gateway_cmdline([b'/bin/sh', b'other.sh'])
+
+# Verify supervisord_stop_succeeded handles non-zero exit & Go supervisord error text on exit 0
+assert not mod.supervisord_stop_succeeded(1, b'', b'no such process')
+assert not mod.supervisord_stop_succeeded(0, b'whalenest-qq: ERROR (no such process)', b'')
+assert mod.supervisord_stop_succeeded(0, b'whalenest-qq: stopped', b'')
+
+# Verify orderly group drain continues even when supervisord ctl stop whalenest-qq fails
+events = []
+class DummyProc:
+    def __init__(self, pid): self.pid = pid
+def fake_stop_desktop(named):
+    events.append(('stop_desktop', list(named.keys())))
+def fake_kill(pid, sig):
+    events.append(('kill', pid, sig.name))
+alive_state = {'guardian': True}
+def fake_leader_alive(pid):
+    if pid == 99999:
+        if alive_state['guardian']:
+            alive_state['guardian'] = False
+            return True
+        return False
+    return False
+result = mod.drain_with_guardian(
+    guardian=99999,
+    named={'qq': DummyProc(1001), 'snowluma': DummyProc(1002), 'dbus': DummyProc(1003), 'xvfb': DummyProc(1004)},
+    ctl=[${JSON.stringify(fakeSupervisord)}, 'ctl', 'stop', 'whalenest-qq'],
+    stop_desktop_fn=fake_stop_desktop,
+    kill_fn=fake_kill,
+    group_alive_fn=lambda pid: False,
+    leader_alive_fn=fake_leader_alive,
+    read_proc_status_fn=lambda pid: '',
+)
+print(json.dumps({'result': result, 'events': events}))
+`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const pyOut = JSON.parse(pyCheck);
+  assert.equal(pyOut.result.state, 'stopped');
+  assert.equal(pyOut.result.legacyOrderCorrected, true);
+  assert.equal(pyOut.result.supervisordManaged, false);
+  assert.deepEqual(pyOut.events[0], ['kill', 99999, 'SIGSTOP']);
+  assert.deepEqual(pyOut.events[1], ['stop_desktop', ['qq', 'snowluma', 'dbus', 'xvfb']]);
+  assert.ok(pyOut.events.some(e => e[0] === 'kill' && e[1] === 99999 && e[2] === 'SIGTERM'), 'must SIGTERM guardian directly when supervisord does not manage whalenest-qq');
+});

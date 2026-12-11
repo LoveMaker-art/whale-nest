@@ -17,6 +17,7 @@ function parseArgs(argv) {
       params.officialPluginsDirs.push(resolve(argv[++i]));
     } else if (arg === '--persona') params.personaPath = resolve(argv[++i]);
     else if (arg === '--greeting') params.greetingPath = resolve(argv[++i]);
+    else if (arg === '--supervisord-dir') params.supervisordDir = resolve(argv[++i]);
     else throw new Error(`Unknown option: ${arg}`);
   }
   return params;

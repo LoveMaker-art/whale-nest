@@ -116,7 +116,9 @@ function buildChildEnv(kind) {
   for (const key of ['BUN_OPTIONS', 'BUN_BE_BUN', 'WHALENEST_SOURCE_INSTANCE', 'NODE_OPTIONS', 'WHALENEST_STDIN_LEASE']) {
     delete env[key];
   }
-  if (kind !== 'qq') {
+  if (kind === 'qq') {
+    env.PYTHONDONTWRITEBYTECODE = '1';
+  } else {
     env.NODE_OPTIONS = '--max-old-space-size=256';
     env.WHALENEST_STDIN_LEASE = '1';
   }
@@ -386,7 +388,7 @@ export function createManagedServices(instancePath, deps = {}) {
       args = [join(serviceRoot, 'src/liveware-service.mjs'), name, resolvedInstancePath];
     } else {
       command = pythonBin;
-      args = [resolveQQGatewayEntry(options, { serviceRoot, homeDir, qqBootstrapPath: deps.qqBootstrapPath })];
+      args = ['-B', resolveQQGatewayEntry(options, { serviceRoot, homeDir, qqBootstrapPath: deps.qqBootstrapPath })];
     }
 
     const usesStdinLease = name === 'call' || name === 'song';

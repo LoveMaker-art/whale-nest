@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scryptSync} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,statSync} from 'node:fs';
+import {copyFileSync,mkdtempSync,mkdirSync,readdirSync,writeFileSync,readFileSync,existsSync,rmSync,statSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn,spawnSync} from 'node:child_process';
@@ -676,4 +676,87 @@ mod.ensure_managed_qq_bootstrap(Path(sys.argv[3]), home_dir=Path(sys.argv[4]))
   webui3.passwordHash,
   scryptSync(presetOpPw,Buffer.from(webui3.passwordSalt,'hex'),64,{N:16384,r:8,p:1}).toString('hex'),
  );
+});
+
+test('QQ gateway Python entrypoints do not generate __pycache__ or *.pyc even when invoked without -B',async t=>{
+ const deploySrc=fileURLToPath(new URL('../deploy',import.meta.url));
+ const root=mkdtempSync(join(tmpdir(),'whalenest-qq-nopyc-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+
+ const tempDeploy=join(root,'deploy');
+ mkdirSync(tempDeploy,{recursive:true});
+ for(const name of readdirSync(deploySrc)){
+  if(name.endsWith('.py')){
+   copyFileSync(join(deploySrc,name),join(tempDeploy,name));
+  }
+ }
+
+ const findBytecode=dir=>{
+  const hits=[];
+  for(const entry of readdirSync(dir,{withFileTypes:true})){
+   const full=join(dir,entry.name);
+   if(entry.isDirectory()){
+    if(entry.name==='__pycache__')hits.push(full);
+    else hits.push(...findBytecode(full));
+   }else if(entry.name.endsWith('.pyc')){
+    hits.push(full);
+   }
+  }
+  return hits;
+ };
+
+ const cleanEnv={...process.env};
+ delete cleanEnv.PYTHONDONTWRITEBYTECODE;
+
+ // 1. Import-level check via runpy.run_path (no -B, no PYTHONDONTWRITEBYTECODE) for serve-qq-gateway.py, stop-qq-desktop.py, qq-pre-stop.py
+ const probeCode=`import runpy, sys
+sys.path.insert(0, sys.argv[1])
+for script in ('serve-qq-gateway.py', 'stop-qq-desktop.py', 'qq-pre-stop.py'):
+    for mod_name in ('qq_gateway_lifecycle', 'qq_login_window', 'qq_gateway_memory'):
+        sys.modules.pop(mod_name, None)
+    sys.dont_write_bytecode = False
+    ns = runpy.run_path(sys.argv[1] + '/' + script, run_name='probe_' + script.replace('-', '_').replace('.py', ''))
+    assert sys.dont_write_bytecode is True, f'{script} did not set sys.dont_write_bytecode = True'
+`;
+ const probeRes=spawnSync('python3',['-c',probeCode,tempDeploy],{encoding:'utf8',env:cleanEnv});
+ assert.equal(probeRes.status,0,probeRes.stdout+probeRes.stderr);
+ assert.deepEqual(findBytecode(tempDeploy),[],'Importing deploy/*.py via runpy without -B must not create __pycache__ or *.pyc');
+
+ // 2. Direct invocation of serve-qq-gateway.py without -B (resource-stop path exits cleanly on SIGTERM after importing all helpers)
+ const home=join(root,'home');
+ const base=join(home,'.local/share/whale-nest/qq-gateways');
+ const snow=join(base,'snowluma-v2.4.2');
+ mkdirSync(snow,{recursive:true});
+ mkdirSync(join(base,'desktop-deps'),{recursive:true});
+ writeFileSync(join(base,'desktop-deps/runtime-library-path.txt'),'');
+ writeFileSync(join(snow,'resource-stop.json'),JSON.stringify({reason:'bytecode-check'}));
+ const gwChild=spawn('python3',[join(tempDeploy,'serve-qq-gateway.py')],{
+  env:{...cleanEnv,HOME:home},
+  stdio:['ignore','pipe','pipe'],
+ });
+ const gwEnded=once(gwChild,'exit');
+ let gwOut='';
+ gwChild.stdout.on('data',b=>gwOut+=b);
+ gwChild.stderr.on('data',b=>gwOut+=b);
+ t.after(async()=>{if(gwChild.exitCode===null){gwChild.kill('SIGKILL');await gwEnded;}});
+ const statusPath=join(snow,'managed-status.json');
+ const deadline=Date.now()+5000;
+ while(!existsSync(statusPath)&&Date.now()<deadline&&gwChild.exitCode===null)await delay(20);
+ assert.ok(existsSync(statusPath),gwOut);
+ gwChild.kill('SIGTERM');
+ const [gwCode]=await gwEnded;
+ assert.equal(gwCode,0,gwOut);
+ assert.deepEqual(findBytecode(tempDeploy),[],'Direct invocation of serve-qq-gateway.py without -B must not create __pycache__ or *.pyc');
+
+ // 3. Direct invocation of stop-qq-desktop.py without -B
+ const fakeSupervisord=join(root,'fake-supervisord');
+ writeFileSync(fakeSupervisord,'#!/bin/sh\necho "no such process whalenest-qq" >&2\nexit 1\n');
+ chmodSync(fakeSupervisord,0o700);
+ const stopRes=spawnSync('python3',[join(tempDeploy,'stop-qq-desktop.py')],{
+  encoding:'utf8',
+  env:{...cleanEnv,HOME:home,WHALENEST_SUPERVISORD_BIN:fakeSupervisord},
+ });
+ assert.equal(stopRes.status,0,stopRes.stdout+stopRes.stderr);
+ assert.equal(JSON.parse(stopRes.stdout).state,'stopped');
+ assert.deepEqual(findBytecode(tempDeploy),[],'Direct invocation of stop-qq-desktop.py without -B must not create __pycache__ or *.pyc');
 });

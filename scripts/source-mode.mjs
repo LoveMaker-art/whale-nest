@@ -51,7 +51,7 @@ const supervisordBin=process.env.WHALENEST_SUPERVISORD_BIN||'/opt/clawnest/bin/s
 const pythonBin=process.env.WHALENEST_PYTHON_BIN||'/usr/bin/python3';
 const ctl=createServiceController({
   rawCtl:(verb,service)=>execFileSync(supervisordBin,['ctl',verb,service],{cwd:options.cwd,timeout:60000,stdio:'pipe',encoding:'utf8'}),
-  stopQQ:()=>execFileSync(pythonBin,[fileURLToPath(new URL('../deploy/stop-qq-desktop.py',import.meta.url))],{cwd:options.cwd,timeout:60000,stdio:'pipe',encoding:'utf8'}),
+  stopQQ:()=>execFileSync(pythonBin,['-B',fileURLToPath(new URL('../deploy/stop-qq-desktop.py',import.meta.url))],{cwd:options.cwd,timeout:60000,stdio:'pipe',encoding:'utf8',env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}}),
 });
 const put=(path,contents,mode=bootstrapMode(path))=>{
   mkdirSync(dirname(path),{recursive:true,mode:0o700});const temporary=path+'.source-switch.tmp';

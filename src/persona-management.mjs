@@ -47,7 +47,10 @@ export function createPersonaManagement(options, reference = defaultWhaleGirlPer
     const existing = readPersona(originalPersonaId);
     if (!existing) {
       savePersona(originalPersonaId, { name: originalPersonaName, tags: ['原始'], body: reference });
-    } else if (isLegacyDefaultPersonaBody(existing.body) && existing.body.trim() !== String(reference).trim()) {
+    } else if (
+      (isLegacyDefaultPersonaBody(existing.body) && existing.body.trim() !== String(reference).trim())
+      || (existing.body.trim() === String(reference).trim() && existing.name === originalPersonaId)
+    ) {
       savePersona(originalPersonaId, {
         name: originalPersonaName,
         tags: existing.tags?.length ? existing.tags : ['原始'],

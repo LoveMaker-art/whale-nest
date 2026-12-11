@@ -2,7 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {startupStatus} from './startup-state.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync, mkdirSync, writeFileSync, existsSync, unlinkSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -40,9 +40,11 @@ const recordDelivery=(login,sent)=>{
 export function createQQConnection(options, {
   configPath, getNative, queueNotification, fetchImpl, now = Date.now,
   mediaSender, requestReload, makeOneBot = createOneBotClient,
+  wakePollIntervalMs = 1000, wakeMaxAttempts = 60,
 } = {}) {
   const file = qqManagementFile(options), ownerRoute = options.clawchat?.route;
   let client, proofClient, proofRetryTimer, timer, closed = false, pollQueued = false, tail = Promise.resolve();
+  const closeController = new AbortController();
   let connectionWatch,connectionSince;
   const initial = {schema: 1, instanceId: options.instanceId};
   const read = () => {
@@ -61,7 +63,35 @@ export function createQQConnection(options, {
   function gateway() {
     const config = options.qq?.gateway;
     assert.ok(config, 'QQ网关尚未由平台配置，当前ClawChat聊天继续可用');
-    return client ??= createQQGateway({...config, token: secret(config, 'token')}, {fetchImpl, now});
+    if (!client) client = createQQGateway({...config, token: secret(config, 'token')}, {fetchImpl, now});
+    return client;
+  }
+  async function tryGatewayStatus() {
+    try { return await gateway().status(); }
+    catch { return null; }
+  }
+  async function ensureGatewayStatus(observed) {
+    let status = observed ?? await tryGatewayStatus();
+    if (status) return status;
+    const loginRequestFile = options.qq?.gateway?.loginRequestFile;
+    if (!loginRequestFile) return null;
+    const startup = startupStatus(options);
+    const canWake = startup.coordinated
+      ? startup.baseReady
+      : readState(join(dirname(resolve(loginRequestFile)), '../managed-status.json'), null)?.reason === 'on-demand-idle';
+    if (!canWake) return null;
+    writeState(resolve(loginRequestFile), {wakeOnly: true, requestedAt: now()});
+    for (let attempt = 0; attempt < wakeMaxAttempts; attempt++) {
+      if (closed) return null;
+      status = await tryGatewayStatus();
+      if (closed) return null;
+      if (status) return status;
+      if (attempt + 1 < wakeMaxAttempts) {
+        try { await delay(wakePollIntervalMs, undefined, {signal: closeController.signal}); }
+        catch { return null; }
+      }
+    }
+    return null;
   }
   function onebot() {
     const value = options.qq?.gateway?.onebot;
@@ -263,15 +293,7 @@ export function createQQConnection(options, {
     // A real owner login request prioritizes the managed desktop's preparation
     // only when the gateway is not already reachable, avoiding a double write
     // to login/request.json that races with gateway().qr().
-    let status = observed ?? await gateway().status().catch(() => null);
-    if(!status&&startupStatus(options).coordinated&&startupStatus(options).baseReady&&options.qq.gateway.loginRequestFile){
-      writeState(resolve(options.qq.gateway.loginRequestFile),{wakeOnly:true,requestedAt:now()});
-      for(let attempt=0;attempt<60;attempt++){
-        status=await gateway().status().catch(()=>null);
-        if(status)break;
-        await delay(1000);
-      }
-    }
+    const status = await ensureGatewayStatus(observed);
     if(!status)return {...view(state),ok:false,errorCode:'gateway-unavailable',detail:'暂时无法核实QQ登录状态，请稍后重试。'};
     const linked=binding(), expected=String(args.botQQ??linked?.account??'');
     assert.ok(!expected||validQQ(expected),'机器人QQ号格式不正确');
@@ -550,7 +572,7 @@ export function createQQConnection(options, {
       await pollBinding();
       const state=reconcileStaleTransition(read()), saved=view(state);
       if(saved.login?.lastKnownState!=='online'||!saved.configured)return saved;
-      const live=await gateway().status().catch(()=>null);
+      const live=await tryGatewayStatus();
       if(live?.state==='online'){
         const nick=cleanNickname(live.name);
         if(nick&&state.login?.botQQ===live.botQQ&&state.login.botNickname!==nick){state.login.botNickname=nick;save(state);}
@@ -617,7 +639,7 @@ export function createQQConnection(options, {
     const linked = binding();
     if (action === 'connect') {
       if(!options.qq?.gateway)return login(actor,args);
-      const online=await gateway().status().catch(()=>null);
+      const online=await ensureGatewayStatus();
       if(!online)return {...view(),ok:false,errorCode:'gateway-unavailable',detail:'暂时无法核实QQ登录状态，请稍后重试。'};
       const state=read(), current=view(state,online);
       const expected=linked?.account??args.botQQ??state.login?.expectedBotQQ;
@@ -718,6 +740,6 @@ export function createQQConnection(options, {
           });
         }});
     },
-    async close() { if (closed) return; closed = true; clearInterval(timer); stopProof(); await tail; },
+    async close() { if (closed) return; closed = true; closeController.abort(); clearInterval(timer); stopProof(); await tail; },
   };
 }

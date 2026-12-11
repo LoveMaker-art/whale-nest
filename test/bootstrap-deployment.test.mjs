@@ -14,7 +14,7 @@ import {runForeground} from '../src/process-handoff.mjs';
 
 test('bootstrap deployment includes startup dependencies, preserves foreign files and is restart-idempotent',t=>{
  const root=fileURLToPath(new URL('../',import.meta.url));
- const files=bootstrapFiles(root);for(const name of ['src/connector-startup.mjs','src/recovery.mjs','src/platform-operation-worker.mjs','src/first-liveware.mjs'])assert.ok(files.includes(name),name);
+ const files=bootstrapFiles(root);for(const name of ['src/connector-startup.mjs','src/recovery.mjs','src/platform-operation-worker.mjs','src/first-liveware.mjs','src/managed-services.mjs','src/managed-services-worker.mjs'])assert.ok(files.includes(name),name);
  const fixture=mkdtempSync(join(tmpdir(),'whalenest-bootstrap-'));t.after(()=>rmSync(fixture,{recursive:true,force:true}));
  const project=join(fixture,'project'),dataDir=join(fixture,'data');mkdirSync(project);mkdirSync(dataDir);
  writeFileSync(join(project,'foreign.json'),'preserve');
@@ -51,7 +51,7 @@ test('legacy-compatible Bili names alone never prove the old independent plugin 
 test('the real distribution input list satisfies installation and bootstrap consumers without building an archive',async()=>{
  const files=await distributionInputs(fileURLToPath(new URL('../',import.meta.url)));
  for(const name of launcherFiles)assert.ok(files.includes(name),'Actual producer omits '+name);
- for(const name of ['deploy/serve-media.mjs','deploy/native-dsh-bridge.sh','scripts/source-preload.mjs','deploy/stop-qq-desktop.py'])assert.ok(files.includes(name));
+ for(const name of ['deploy/serve-media.mjs','deploy/native-dsh-bridge.sh','scripts/source-preload.mjs','deploy/stop-qq-desktop.py','src/managed-services.mjs','src/managed-services-worker.mjs'])assert.ok(files.includes(name));
  assert.equal(files.length,new Set(files).size);assert.ok(!files.some(name=>name.includes('core-extension')||name.endsWith('connector-extension.mjs')));
 });
 

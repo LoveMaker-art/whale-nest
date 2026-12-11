@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync,existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -7,11 +8,108 @@ import { createSpeechClient } from './speech.mjs';
 import {qqManagementFallback} from './qq-management-message.mjs';
 import {withRequiredCommands} from './reply-notice.mjs';
 import { startRuntimeVoiceSession } from './platform-voice-liveware.mjs';
-import {observeCoreBinding} from './startup-state.mjs';
+import {beginStartup,observeCoreBinding,startupFile} from './startup-state.mjs';
 import {requireCurrentInstanceBinding} from './instance-binding.mjs';
 import { fastVoiceModel } from './voice-model.mjs';
 import {createReplyDelivery} from './reply-delivery.mjs';
 import {registerInstallation} from './platform-client.mjs';
+import {recoverBindingTransition} from './binding-transition.mjs';
+import {prepareFirstBinding} from './first-binding.mjs';
+import {syncGreeting} from './greeting.mjs';
+import {readState} from './state.mjs';
+import {workspaceInstructionsSource,planWorkspaceInstructions,applyWorkspaceInstructions} from './workspace-instructions.mjs';
+import {startManagedServicesWorker} from './managed-services-worker.mjs';
+
+const managedWorkerHandles = new Set();
+let managedWorkerHooksRegistered = false;
+
+function releaseManagedWorkers() {
+  const handles = [...managedWorkerHandles];
+  managedWorkerHandles.clear();
+  for (const handle of handles) {
+    void Promise.resolve(handle.release?.()).catch(() => {});
+  }
+}
+
+function trackManagedWorker(handle) {
+  if (!handle?.release) return;
+  managedWorkerHandles.add(handle);
+  handle.stopped?.then?.(() => managedWorkerHandles.delete(handle), () => managedWorkerHandles.delete(handle));
+  if (!managedWorkerHooksRegistered) {
+    managedWorkerHooksRegistered = true;
+    process.once('beforeExit', releaseManagedWorkers);
+    process.once('SIGTERM', releaseManagedWorkers);
+    process.once('SIGINT', releaseManagedWorkers);
+  }
+}
+
+/** Idempotent in-Core bootstrap replacing the legacy serve-media.mjs wrapper.
+ * Runs only under official Connect Core service exec when instance.json exists. */
+export async function bootstrapInCore(context, installation, {
+  startManagedServices = startManagedServicesWorker,
+  argv = process.argv,
+} = {}) {
+  if (!argv.includes('service') || !argv.includes('exec')) return null;
+  const instancePath = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'companion/aurabot-v1/instance.json');
+  if (!existsSync(instancePath)) return null;
+
+  process.env.WHALENEST_CORE_EPOCH ||= randomUUID();
+  process.env.CLAWCHAT_PRESERVE_PUBLICATIONS_ON_SHUTDOWN ||= '1';
+  process.env.WHALENEST_NODE_EXECUTABLE ||= (process.versions.bun ? '/usr/local/bin/node' : process.execPath);
+
+  let instance;
+  try {
+    instance = recoverBindingTransition(instancePath);
+  } catch (error) {
+    console.error('[whalenest-init] binding transition recovery failed:', error?.message ?? error);
+    instance = JSON.parse(readFileSync(instancePath, 'utf8'));
+  }
+
+  if (Number.isSafeInteger(context?.activationGeneration)
+    && (installation || existsSync(join(instance.dataDir, 'installation.json')))) {
+    registerInstallation(instance, context, installation);
+  }
+
+  const existingCore = readState(startupFile(instance, 'binding-core'), null);
+  if (!(existingCore?.coreEpoch === process.env.WHALENEST_CORE_EPOCH
+    && existingCore?.state === 'prepared'
+    && existingCore?.pid === process.pid)) {
+    beginStartup(instance);
+  }
+
+  try {
+    prepareFirstBinding(instance, instancePath);
+    console.error('[whalenest-greeting] ' + syncGreeting(instance).state);
+  } catch (error) {
+    if (error?.code === 'FIRST_BINDING_PENDING') {
+      syncGreeting(instance, undefined, { hold: true });
+      console.error('[whalenest-init] ' + error.code);
+    } else {
+      console.error('[whalenest-init] first-binding preparation failed:', error?.message ?? error);
+    }
+  }
+
+  try {
+    const source = workspaceInstructionsSource(installation?.root ? { installedRoot: installation.root } : undefined);
+    if (source) {
+      const plan = planWorkspaceInstructions(instance, source);
+      if (plan.changed) applyWorkspaceInstructions(plan);
+    }
+  } catch (error) {
+    console.error('[whalenest-instructions] sync skipped:', error?.message ?? error);
+  }
+
+  if (startManagedServices) {
+    try {
+      const handle = await startManagedServices(instancePath);
+      trackManagedWorker(handle);
+    } catch (error) {
+      console.error('[whalenest-managed-services] worker start failed:', error?.message ?? error);
+    }
+  }
+
+  return { instancePath, coreEpoch: process.env.WHALENEST_CORE_EPOCH };
+}
 
 function adaptImages(input, models) {
   if (!input.media?.length) return input;
@@ -30,13 +128,10 @@ function adaptImages(input, models) {
 /** Wrap only the public Runtime Adapter interface. Core continues to own the
  * same transport, account connection, input acknowledgement and session lifecycle.
  */
-export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDelivery,installation}={}) {
+export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDelivery,installation,startManagedServices=startManagedServicesWorker,argv}={}) {
   return {
     async activate(context) {
-      if(Number.isSafeInteger(context.activationGeneration)&&process.argv.includes('service')&&process.argv.includes('exec')){
-        const file=join(process.env.DSH_HOME||homedir()+ '/.dsh','companion/aurabot-v1/instance.json');
-        if(existsSync(file)){const options=JSON.parse(readFileSync(file,'utf8'));if(installation||existsSync(join(options.dataDir,'installation.json')))registerInstallation(options,context,installation);}
-      }
+      await bootstrapInCore(context,installation,{startManagedServices,argv:argv??process.argv});
       const providers = context.hostCapabilities;
       const runtime = providers.get('runtime-provider');
       return await base.activate({ ...context, hostCapabilities: {

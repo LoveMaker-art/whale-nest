@@ -1,0 +1,585 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readState, writeState } from '../src/state.mjs';
+import { startupStatus } from '../src/startup-state.mjs';
+import { createManagedServices, detectExternalServices } from '../src/managed-services.mjs';
+import { startManagedServicesWorker } from '../src/managed-services-worker.mjs';
+import { extendRuntimeEntry } from '../src/runtime-extension.mjs';
+
+function makeTempDir(t, prefix = 'whalenest-managed-svc-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeFakeChild(pid) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.killed = false;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.signals = [];
+  child.kill = sig => {
+    child.signals.push(sig ?? 'SIGTERM');
+    return true;
+  };
+  child.finish = (code = 0, signal = null) => {
+    child.exitCode = code;
+    child.signalCode = signal;
+    child.emit('exit', code, signal);
+    child.emit('close', code, signal);
+  };
+  return child;
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+test('startupStatus handles missing coreEpoch and null liveware records without TypeError, and settles unstarted/idle optional QQ', t => {
+  const dataDir = makeTempDir(t, 'whalenest-startup-null-');
+  const oldId = process.env.CLAWNEST_INSTANCE_ID;
+  process.env.CLAWNEST_INSTANCE_ID = 'fresh-clone';
+  t.after(() => {
+    if (oldId === undefined) delete process.env.CLAWNEST_INSTANCE_ID;
+    else process.env.CLAWNEST_INSTANCE_ID = oldId;
+  });
+  const identity = { account: 'dsh', agent: 'clone-agent', owner: 'owner', conversation: 'clone-dm' };
+  const gatewayDir = join(dataDir, 'qq-gateways', 'snowluma-v2.4.2');
+  const options = {
+    instanceId: 'clone-test',
+    dataDir,
+    cwd: dataDir,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    clawchat: { firstBinding: true, route: { account: 'dsh', sender: 'owner', conversation: 'clone-dm' } },
+    qq: { enabled: false, gateway: { type: 'snowluma', loginQrFile: join(gatewayDir, 'login/qr.json') } },
+  };
+  writeState(join(dataDir, 'first-binding.json'), {
+    identity,
+    platformInstanceId: 'fresh-clone',
+    avatar: { state: 'confirmed' },
+  });
+
+  // binding-core.json, managed-liveware.json and song-liveware.json are all missing (null)
+  const cold = startupStatus(options);
+  assert.equal(cold.coordinated, true);
+  assert.equal(cold.coreEpoch, undefined);
+  assert.equal(cold.baseReady, false);
+  assert.equal(cold.callSettled, false);
+  assert.equal(cold.songSettled, false);
+  assert.equal(cold.qqSettled, true);
+  assert.equal(cold.backgroundAllowed, false);
+
+  // Now bring base + call + song up with QQ disabled and managed-status.json still absent
+  writeState(join(dataDir, 'binding-core.json'), {
+    instanceId: 'clone-test',
+    coreEpoch: 'epoch-1',
+    platformInstanceId: 'fresh-clone',
+    state: 'prepared',
+    identity,
+    pid: process.pid,
+  });
+  writeState(join(dataDir, 'binding-runtime.json'), {
+    coreEpoch: 'epoch-1',
+    identity,
+    pid: process.pid,
+  });
+  writeState(join(dataDir, 'managed-liveware.json'), { legacy: { url: 'stable' }, publication: { url: 'managed' } });
+  writeState(join(dataDir, 'song-liveware.json'), { url: 'https://song.example.test/' });
+
+  const readyNoQQ = startupStatus(options);
+  assert.equal(readyNoQQ.baseReady, true);
+  assert.equal(readyNoQQ.qqSettled, true);
+  assert.equal(readyNoQQ.backgroundAllowed, true);
+
+  // Explicit on-demand-idle marker also settles QQ
+  writeState(join(gatewayDir, 'managed-status.json'), {
+    ready: false,
+    loggedIn: false,
+    reason: 'on-demand-idle',
+    coreEpoch: 'epoch-1',
+    at: Date.now(),
+  });
+  const readyIdleQQ = startupStatus(options);
+  assert.equal(readyIdleQQ.qqSettled, true);
+  assert.equal(readyIdleQQ.backgroundAllowed, true);
+
+  // Enabled QQ without managed-status.json must NOT settle prematurely
+  rmSync(join(gatewayDir, 'managed-status.json'), { force: true });
+  const enabledNoStatus = startupStatus({ ...options, qq: { ...options.qq, enabled: true } });
+  assert.equal(enabledNoStatus.qqSettled, false);
+  assert.equal(enabledNoStatus.backgroundAllowed, false);
+});
+
+test('createManagedServices boots call/song, keeps qq off by default, wakes qq on demand, and reclaims qq when idle', async t => {
+  const root = makeTempDir(t);
+  const dataDir = join(root, 'data');
+  const gatewayBase = join(root, 'qq-gateways');
+  const snowDir = join(gatewayBase, 'snowluma-v2.4.2');
+  const loginDir = join(snowDir, 'login');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(loginDir, { recursive: true });
+  const bootstrapPy = join(gatewayBase, 'bootstrap-qq-gateway.py');
+  writeFileSync(bootstrapPy, '#!/usr/bin/env python3\n');
+
+  const instancePath = join(root, 'instance.json');
+  const loginRequestFile = join(loginDir, 'request.json');
+  const loginQrFile = join(loginDir, 'qr.json');
+  const tokenFile = join(snowDir, 'operator-password');
+  const managedStatusFile = join(snowDir, 'managed-status.json');
+  const options = {
+    instanceId: 'svc-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: {
+      enabled: false,
+      gateway: { type: 'snowluma', tokenFile, loginQrFile, loginRequestFile },
+    },
+  };
+  writeState(instancePath, options);
+
+  let currentTime = 1_700_000_000_000;
+  let nextPid = 41000;
+  const spawned = [];
+  const childrenByPid = new Map();
+  const signals = [];
+
+  const manager = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: join(root, '.clawling/supervisord'),
+    pollIntervalMs: 60_000,
+    now: () => currentTime,
+    spawn(cmd, args, spawnOpts) {
+      const child = makeFakeChild(nextPid++);
+      const entry = { cmd, args, spawnOpts, child };
+      spawned.push(entry);
+      childrenByPid.set(child.pid, child);
+      return child;
+    },
+    killProcess(pid, sig) {
+      signals.push([pid, sig]);
+      const absPid = Math.abs(pid);
+      const child = childrenByPid.get(absPid);
+      if (child && child.exitCode === null && (sig === 'SIGTERM' || sig === 'SIGKILL')) {
+        queueMicrotask(() => {
+          if (child.exitCode === null) child.finish(0, sig);
+        });
+      }
+    },
+    isPidAlive: pid => {
+      if (pid === process.pid) return true;
+      const child = childrenByPid.get(Math.abs(pid));
+      return Boolean(child && child.exitCode === null);
+    },
+    log() {},
+  });
+  t.after(() => manager.stop());
+
+  const started = await manager.start();
+  assert.equal(started.started, true);
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), true);
+
+  // Only call and song started; qq stays off
+  assert.equal(spawned.length, 2);
+  assert.equal(spawned[0].args[1], 'call');
+  assert.equal(spawned[1].args[1], 'song');
+  assert.equal(manager.status().services.call.state, 'running');
+  assert.equal(manager.status().services.song.state, 'running');
+  assert.equal(manager.status().services.qq.state, 'stopped');
+
+  // Single-instance lock blocks a second manager while first is alive
+  const second = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: join(root, '.clawling/supervisord'),
+    spawn() {
+      assert.fail('Locked manager must not spawn services');
+    },
+    log() {},
+  });
+  const secondStart = await second.start();
+  assert.equal(secondStart.started, false);
+  assert.equal(secondStart.reason, 'already-locked');
+
+  // Write a fresh loginRequestFile (wakeOnly: true) -> wakes QQ using bootstrap-qq-gateway.py
+  writeState(loginRequestFile, { wakeOnly: true, requestedAt: currentTime });
+  await manager.reconcile();
+  assert.equal(spawned.length, 3);
+  assert.equal(spawned[2].args[0], bootstrapPy);
+  assert.equal(manager.status().services.qq.state, 'running');
+
+  // While managed-status.json reports loggedIn: true, QQ must NOT be reclaimed even after login window expires
+  writeState(managedStatusFile, { ready: true, loggedIn: true, at: currentTime });
+  currentTime += 20 * 60 * 1000;
+  await manager.reconcile();
+  assert.equal(manager.status().services.qq.state, 'running');
+
+  // After user logs out / disconnects (loggedIn: false) and login request is expired -> reclaim QQ and write on-demand-idle
+  writeState(managedStatusFile, { ready: true, loggedIn: false, at: currentTime });
+  await manager.reconcile();
+  assert.equal(manager.status().services.qq.state, 'stopped');
+  const statusAfterIdle = readState(managedStatusFile, null);
+  assert.equal(statusAfterIdle?.ready, false);
+  assert.equal(statusAfterIdle?.reason, 'on-demand-idle');
+
+  // Remove bootstrap-qq-gateway.py and trigger via qq.enabled=true -> falls back to deploy/serve-qq-gateway.py
+  rmSync(bootstrapPy, { force: true });
+  writeState(instancePath, { ...options, qq: { ...options.qq, enabled: true } });
+  await manager.reconcile();
+  assert.equal(spawned.length, 4);
+  assert.match(spawned[3].args[0], /deploy\/serve-qq-gateway\.py$/);
+
+  await manager.stop();
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false);
+
+  // Stale lock (dead PID) is cleaned up and acquired automatically
+  writeState(join(dataDir, 'managed-services.lock'), { schema: 1, instanceId: 'svc-test', pid: 99999999, token: 'stale' });
+  const recovered = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: join(root, '.clawling/supervisord'),
+    pollIntervalMs: 60_000,
+    isPidAlive: pid => pid === process.pid,
+    spawn() {
+      const child = makeFakeChild(nextPid++);
+      childrenByPid.set(child.pid, child);
+      return child;
+    },
+    killProcess(pid, sig) {
+      const child = childrenByPid.get(Math.abs(pid));
+      if (child && child.exitCode === null) child.finish(0, sig);
+    },
+    log() {},
+  });
+  t.after(() => recovered.stop());
+  const recStart = await recovered.start();
+  assert.equal(recStart.started, true);
+  await recovered.stop();
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false);
+});
+
+test('createManagedServices retries crashed services with exponential backoff and resets after stable run', async t => {
+  const root = makeTempDir(t);
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const instancePath = join(root, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'backoff-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: false } },
+    qq: { enabled: false },
+  });
+
+  let nowMs = 10_000;
+  let nextPid = 51000;
+  const children = [];
+
+  const manager = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: join(root, '.clawling/supervisord'),
+    pollIntervalMs: 60_000,
+    backoffDelaysMs: [2000, 5000, 10000, 30000],
+    stableResetMs: 60_000,
+    now: () => nowMs,
+    spawn() {
+      const child = makeFakeChild(nextPid++);
+      children.push(child);
+      return child;
+    },
+    killProcess(pid, sig) {
+      const child = children.find(c => c.pid === Math.abs(pid));
+      if (child && child.exitCode === null) child.finish(0, sig);
+    },
+    log() {},
+  });
+  t.after(() => manager.stop());
+
+  await manager.start();
+  assert.equal(children.length, 1);
+
+  // Crash #1 -> 2000ms backoff
+  children[0].finish(1);
+  assert.equal(manager.status().services.call.state, 'backoff');
+  assert.equal(manager.status().services.call.nextRetryAt, 12_000);
+  nowMs = 11_999;
+  await manager.reconcile();
+  assert.equal(children.length, 1);
+  nowMs = 12_000;
+  await manager.reconcile();
+  assert.equal(children.length, 2);
+
+  // Crash #2 -> 5000ms backoff
+  children[1].finish(1);
+  assert.equal(manager.status().services.call.nextRetryAt, 17_000);
+  nowMs = 17_000;
+  await manager.reconcile();
+  assert.equal(children.length, 3);
+
+  // Stable run >= 60s -> next crash resets backoff to 2000ms
+  nowMs += 65_000;
+  children[2].finish(1);
+  assert.equal(manager.status().services.call.nextRetryAt, nowMs + 2000);
+});
+
+test('createManagedServices detects and avoids running legacy supervisord services without port conflict', async t => {
+  const root = makeTempDir(t);
+  const dataDir = join(root, 'data');
+  const supDir = join(root, '.clawling/supervisord');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(supDir, { recursive: true });
+  writeFileSync(join(supDir, 'whalenest-call.conf'), '[program:whalenest-call]\n');
+  writeFileSync(join(supDir, 'whalenest-song.conf'), '[program:whalenest-song]\n');
+  writeFileSync(join(supDir, 'whalenest-qq.conf'), '[program:whalenest-qq]\n');
+
+  const statusMap = {
+    'whalenest-call': 'whalenest-call                   Running   pid 101, uptime 0:10:00\n',
+    'whalenest-song': 'whalenest-song                   Stopped   Not started\n',
+    'whalenest-qq': 'whalenest-qq                     STARTING  pid 102\n',
+  };
+  const external = detectExternalServices({
+    supervisordDir: supDir,
+    runStatus: name => statusMap[name] ?? '',
+  });
+  assert.deepEqual(external, { call: true, song: false, qq: true });
+
+  const instancePath = join(root, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'legacy-compat',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: { enabled: true },
+  });
+
+  const spawnedKinds = [];
+  const children = [];
+  let nextPid = 61000;
+  const manager = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: supDir,
+    pollIntervalMs: 60_000,
+    runStatus: name => statusMap[name] ?? '',
+    spawn(_cmd, args) {
+      spawnedKinds.push(args[1] ?? args[0]);
+      const child = makeFakeChild(nextPid++);
+      children.push(child);
+      return child;
+    },
+    killProcess(pid, sig) {
+      const child = children.find(c => c.pid === Math.abs(pid));
+      if (child && child.exitCode === null) child.finish(0, sig);
+    },
+    log() {},
+  });
+  t.after(() => manager.stop());
+
+  await manager.start();
+  // call & qq are running under legacy supervisord -> skipped; song is stopped -> managed by worker
+  assert.deepEqual(spawnedKinds, ['song']);
+  assert.equal(manager.status().services.call.state, 'external');
+  assert.equal(manager.status().services.song.state, 'running');
+  assert.equal(manager.status().services.qq.state, 'external');
+});
+
+test('managed-services-worker cleanly drains all child processes and lock when stdin lease closes', { timeout: 15000 }, async t => {
+  const root = makeTempDir(t, 'whalenest-worker-lease-');
+  const dataDir = join(root, 'data');
+  const stubRoot = join(root, 'stub-pkg');
+  mkdirSync(join(stubRoot, 'src'), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const stubEntry = join(stubRoot, 'entry.mjs');
+  writeFileSync(stubEntry, 'export default {};\n');
+  writeFileSync(
+    join(stubRoot, 'src/liveware-service.mjs'),
+    `import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function serveLiveware(kind, configPath, signal) {
+  const dataDir = JSON.parse(readFileSync(configPath, 'utf8')).dataDir;
+  writeFileSync(join(dataDir, 'child-' + kind + '.pid'), String(process.pid));
+  await new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    const keepAlive = setInterval(() => {}, 10_000);
+    signal.addEventListener('abort', () => { clearInterval(keepAlive); resolve(); }, { once: true });
+  });
+}
+export function createLivewareSelectionCheck() { return async () => true; }
+`
+  );
+
+  writeState(join(dataDir, 'installation.json'), {
+    schema: 1,
+    pluginId: 'whalenest.runtime.deepseek-harness',
+    root: stubRoot,
+    entryPath: stubEntry,
+    version: '1.0.0-fixture',
+    activationGeneration: 1,
+  });
+
+  const instancePath = join(root, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'worker-lease-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: { enabled: false },
+  });
+
+  const worker = await startManagedServicesWorker(instancePath, {
+    singleton: false,
+    nodeExecutable: process.execPath,
+    env: { HOME: root },
+  });
+  t.after(() => worker.release());
+
+  assert.equal(worker.status, 'ready');
+  assert.ok(Number.isSafeInteger(worker.pid) && worker.pid > 0);
+
+  // Wait for both real call and song child processes to write their PIDs
+  const callPidFile = join(dataDir, 'child-call.pid');
+  const songPidFile = join(dataDir, 'child-song.pid');
+  let callPid, songPid;
+  for (let i = 0; i < 80; i++) {
+    if (existsSync(callPidFile) && existsSync(songPidFile)) {
+      callPid = Number(readFileSync(callPidFile, 'utf8').trim());
+      songPid = Number(readFileSync(songPidFile, 'utf8').trim());
+      if (callPid > 0 && songPid > 0) break;
+    }
+    await delay(50);
+  }
+  assert.ok(callPid > 0 && isPidAlive(callPid), 'call child should be running');
+  assert.ok(songPid > 0 && isPidAlive(songPid), 'song child should be running');
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), true);
+
+  // Close stdin lease via release() -> worker must exit cleanly and leave 0 orphan processes
+  await worker.release();
+  assert.equal(isPidAlive(worker.pid), false, 'worker should have exited');
+  assert.equal(isPidAlive(callPid), false, 'call child must not be orphaned');
+  assert.equal(isPidAlive(songPid), false, 'song child must not be orphaned');
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false, 'lock file must be cleaned up');
+});
+
+test('runtime-extension activate() bootstraps core epoch, binding-core, FIRST_BINDING_PENDING greeting hold, AGENTS.md, and worker in service exec mode', async t => {
+  const root = makeTempDir(t, 'whalenest-ext-boot-');
+  const dshHome = join(root, '.dsh');
+  const dataDir = join(dshHome, 'companion/aurabot-v1');
+  const cwd = join(root, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+
+  const instancePath = join(dataDir, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'ext-boot-test',
+    home: dshHome,
+    dataDir,
+    cwd,
+    clawchat: {
+      firstBinding: true,
+      delivery: {
+        connectBin: '/usr/local/bin/clawchat-connect',
+        configPath: join(root, 'missing-connect-config.json'),
+      },
+    },
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: { enabled: false },
+  });
+
+  const savedEnv = {
+    DSH_HOME: process.env.DSH_HOME,
+    WHALENEST_CORE_EPOCH: process.env.WHALENEST_CORE_EPOCH,
+    CLAWCHAT_PRESERVE_PUBLICATIONS_ON_SHUTDOWN: process.env.CLAWCHAT_PRESERVE_PUBLICATIONS_ON_SHUTDOWN,
+    WHALENEST_NODE_EXECUTABLE: process.env.WHALENEST_NODE_EXECUTABLE,
+    CLAWNEST_INSTANCE_ID: process.env.CLAWNEST_INSTANCE_ID,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  process.env.DSH_HOME = dshHome;
+  process.env.CLAWNEST_INSTANCE_ID = 'clone-inst-1';
+  delete process.env.WHALENEST_CORE_EPOCH;
+  delete process.env.CLAWCHAT_PRESERVE_PUBLICATIONS_ON_SHUTDOWN;
+  delete process.env.WHALENEST_NODE_EXECUTABLE;
+
+  const base = {
+    activate(ctx) {
+      ctx.hostCapabilities.get('runtime-provider').register({ create() { return {}; } });
+      return { activated: true };
+    },
+  };
+  const context = {
+    activationGeneration: 1,
+    hostCapabilities: { get: () => ({ register() {} }) },
+  };
+
+  // Non-service CLI mode must NOT run core bootstrap
+  const workerCalls = [];
+  const fakeWorker = async path => {
+    workerCalls.push(path);
+    return { status: 'ready', release: async () => {} };
+  };
+  await extendRuntimeEntry(base, {
+    startManagedServices: fakeWorker,
+    argv: ['node', 'clawchat-connect', 'status'],
+  }).activate(context);
+  assert.equal(process.env.WHALENEST_CORE_EPOCH, undefined);
+  assert.equal(existsSync(join(dataDir, 'binding-core.json')), false);
+  assert.equal(workerCalls.length, 0);
+
+  // Service exec mode without serve-media.mjs -> generates epoch, writes binding-core, holds greeting, syncs AGENTS.md, starts worker
+  const result = await extendRuntimeEntry(base, {
+    startManagedServices: fakeWorker,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+  }).activate(context);
+  assert.deepEqual(result, { activated: true });
+  const generatedEpoch = process.env.WHALENEST_CORE_EPOCH;
+  assert.match(generatedEpoch, /^[0-9a-f-]{36}$/i);
+  assert.equal(process.env.CLAWCHAT_PRESERVE_PUBLICATIONS_ON_SHUTDOWN, '1');
+  assert.ok(process.env.WHALENEST_NODE_EXECUTABLE);
+
+  const bindingCore = readState(join(dataDir, 'binding-core.json'), null);
+  assert.equal(bindingCore?.coreEpoch, generatedEpoch);
+  assert.equal(bindingCore?.state, 'starting');
+  assert.equal(bindingCore?.platformInstanceId, 'clone-inst-1');
+
+  // FIRST_BINDING_PENDING holds greeting.md to empty string without throwing
+  assert.equal(readFileSync(join(cwd, 'clawchat/greeting.md'), 'utf8'), '');
+  // Managed AGENTS.md synced
+  assert.match(readFileSync(join(cwd, 'AGENTS.md'), 'utf8'), /whalenest:capabilities:begin/);
+  assert.deepEqual(workerCalls, [instancePath]);
+
+  // Preset WHALENEST_CORE_EPOCH (legacy serve-media.mjs path) must be preserved
+  process.env.WHALENEST_CORE_EPOCH = 'preset-legacy-epoch';
+  await extendRuntimeEntry(base, {
+    startManagedServices: fakeWorker,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+  }).activate(context);
+  assert.equal(process.env.WHALENEST_CORE_EPOCH, 'preset-legacy-epoch');
+  assert.equal(readState(join(dataDir, 'binding-core.json'), null)?.coreEpoch, 'preset-legacy-epoch');
+
+  // User-edited managed AGENTS.md conflict must be preserved without breaking activation
+  writeFileSync(join(cwd, 'AGENTS.md'), '<!-- whalenest:capabilities:begin -->\nuser custom edit\n<!-- whalenest:capabilities:end -->\n');
+  await extendRuntimeEntry(base, {
+    startManagedServices: fakeWorker,
+    argv: ['node', 'clawchat-connect', 'service', 'exec'],
+  }).activate(context);
+  assert.match(readFileSync(join(cwd, 'AGENTS.md'), 'utf8'), /user custom edit/);
+});

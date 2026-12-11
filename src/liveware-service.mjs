@@ -1,6 +1,6 @@
 import {deferStartupComponent,startupStatus} from './startup-state.mjs';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -95,7 +95,8 @@ export function createLivewareSelectionCheck(configPath, entry, candidate, {
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const selfPath = fileURLToPath(import.meta.url);
+if (process.argv[1] && resolve(process.argv[1]) === selfPath) {
   const controller = new AbortController();
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => controller.abort());
   try {
@@ -107,7 +108,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     assert.ok(entry?.status === 'active' && isAbsolute(entry.activeArtifact));
     const candidate=inspectSourceCandidate(options,entry);
     const source = candidate?join(candidate.root,'src/liveware-service.mjs'):join(ownRoot(options,entry),'src/liveware-service.mjs');
-    const {serveLiveware:run, createLivewareSelectionCheck:makeSelectionCheck} = await import(pathToFileURL(source));
+    const isSelf = resolve(source) === selfPath
+      || (() => { try { return realpathSync(source) === realpathSync(selfPath); } catch { return false; } })();
+    const {serveLiveware:run, createLivewareSelectionCheck:makeSelectionCheck} = isSelf
+      ? {serveLiveware, createLivewareSelectionCheck}
+      : await import(pathToFileURL(source));
     const check = (makeSelectionCheck ?? createLivewareSelectionCheck)(configPath, entry, candidate);
     await run(kind, configPath, controller.signal, 2000, check);
   }

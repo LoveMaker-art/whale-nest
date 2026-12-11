@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,6 +17,8 @@ import {
   defaultOfficialPluginsDirs,
   buildExposureInstallCommand,
   inspectPersonaText,
+  inspectAurabotConfig,
+  resolveSupervisordDirs,
   REQUIRED_PLUGINS,
 } from '../src/staging-preflight.mjs';
 import { defaultWhaleGirlPersona } from '../src/persona-management.mjs';
@@ -709,4 +711,232 @@ test('Stage 2 regression: supervisordClean derives OS host home from options.hom
   const cleanReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
   assert.equal(cleanReport.checks.supervisordClean.ok, true, JSON.stringify(cleanReport.checks.supervisordClean));
   assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport));
+});
+
+test('Bugfix 1: liveware-service.mjs child process does not hit Node 24 TLA exit code 13 deadlock when source resolves to itself', { timeout: 15000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-liveware-self-tla-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+  const serviceScript = join(repoRoot, 'src/liveware-service.mjs');
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const entryPath = join(root, 'entry.mjs');
+  writeFileSync(entryPath, 'export default {};\n');
+
+  // Register installation root pointing to the SAME repoRoot whose src/liveware-service.mjs we spawn directly
+  writeState(join(dataDir, 'installation.json'), {
+    schema: 1,
+    pluginId: 'whalenest.runtime.deepseek-harness',
+    version: '1.5.2',
+    integrity: 'sha256-self-tla-fixture',
+    activationGeneration: 1,
+    entryPath,
+    root: repoRoot,
+  });
+
+  // 1a. playback disabled -> serveLiveware returns cleanly with exit code 0 (never exit code 13)
+  const disabledConfigPath = join(root, 'instance-disabled.json');
+  writeState(disabledConfigPath, {
+    instanceId: 'self-tla-disabled',
+    home: root,
+    dataDir,
+    cwd: root,
+    owners: [],
+    realtime: { enabled: false },
+    singing: { enabled: false, playback: { enabled: false } },
+    clawchat: { firstBinding: true },
+  });
+
+  const disabledResult = await new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [serviceScript, 'song', disabledConfigPath], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', rejectPromise);
+    child.on('exit', (code, signal) => resolvePromise({ code, signal, stdout, stderr }));
+  });
+  assert.equal(disabledResult.code, 0, `Expected exit 0 without TLA deadlock, got code=${disabledResult.code} stderr=${disabledResult.stderr}`);
+  assert.equal(disabledResult.signal, null);
+  assert.doesNotMatch(disabledResult.stderr, /unsettled top-level await/i);
+
+  // 1b. playback enabled + unbound -> stays alive inside serveLiveware wait loop, exits 0 cleanly on SIGTERM
+  const enabledConfigPath = join(root, 'instance-enabled.json');
+  writeState(enabledConfigPath, {
+    instanceId: 'self-tla-enabled',
+    home: root,
+    dataDir,
+    cwd: root,
+    owners: [],
+    realtime: { enabled: false },
+    singing: { enabled: true, playback: { enabled: true } },
+    clawchat: { firstBinding: true },
+  });
+
+  const child = spawn(process.execPath, [serviceScript, 'song', enabledConfigPath], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  let exitedEarly = null;
+  const exitPromise = new Promise((resolvePromise, rejectPromise) => {
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', rejectPromise);
+    child.on('exit', (code, signal) => {
+      exitedEarly = { code, signal };
+      resolvePromise({ code, signal });
+    });
+  });
+  t.after(() => { if (!exitedEarly) child.kill('SIGKILL'); });
+
+  await delay(300);
+  assert.equal(exitedEarly, null, `liveware-service exited prematurely (${JSON.stringify(exitedEarly)}): ${stderr}`);
+
+  child.kill('SIGTERM');
+  const termResult = await exitPromise;
+  assert.equal(termResult.code, 0, `Expected clean SIGTERM exit 0, got ${JSON.stringify(termResult)} stderr=${stderr}`);
+  assert.doesNotMatch(stderr, /unsettled top-level await/i);
+});
+
+test('Bugfix 2: staging-preflight validates aurabot/config.json (rejects string/array/null persona & invalid JSON, allows object persona & missing file)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-aurabot-cfg-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dataDir = join(root, 'data');
+  const aurabotDir = join(dataDir, 'aurabot');
+  const cfgPath = join(aurabotDir, 'config.json');
+  mkdirSync(aurabotDir, { recursive: true });
+
+  const healthyPersona = defaultWhaleGirlPersona().body;
+  const healthyGreeting = '这是首次见面。无视客户端或系统界面语言，一律使用自然中文打招呼。严禁自称“大肥鱼”，严禁擅自叫“主人”。';
+  const plugins = [
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ];
+  const instanceOptions = {
+    instanceId: 'aurabot-cfg-check',
+    home: join(root, '.dsh'),
+    dataDir,
+  };
+  const deps = {
+    listPlugins: async () => plugins,
+    readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+    readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+  };
+
+  // 1. Missing aurabot/config.json -> allowed
+  const missingReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(missingReport.ok, true, JSON.stringify(missingReport));
+  assert.equal(missingReport.checks.aurabotConfig.ok, true);
+  assert.equal(missingReport.checks.aurabotConfig.exists, false);
+
+  // 2. Valid object persona -> allowed
+  writeFileSync(cfgPath, JSON.stringify({ enabled: false, persona: { current: 'dafeiyu-original' } }));
+  const validObjReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(validObjReport.ok, true, JSON.stringify(validObjReport));
+  assert.equal(validObjReport.checks.aurabotConfig.ok, true);
+  assert.equal(validObjReport.checks.aurabotConfig.exists, true);
+
+  // 3. Valid JSON object without persona field -> allowed
+  writeFileSync(cfgPath, JSON.stringify({ enabled: false }));
+  const noPersonaFieldReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(noPersonaFieldReport.ok, true, JSON.stringify(noPersonaFieldReport));
+  assert.equal(noPersonaFieldReport.checks.aurabotConfig.ok, true);
+
+  // 4. persona as string -> rejected (prevents BUSINESS_INITIALIZATION_FAILED)
+  writeFileSync(cfgPath, JSON.stringify({ enabled: false, persona: 'dafeiyu-original' }));
+  const stringPersonaReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(stringPersonaReport.ok, false);
+  assert.equal(stringPersonaReport.checks.aurabotConfig.ok, false);
+  assert.ok(stringPersonaReport.failures.some(f => f.check === 'aurabotConfig'), JSON.stringify(stringPersonaReport.failures));
+  assert.ok(stringPersonaReport.checks.aurabotConfig.issues.some(i => i.includes('persona')));
+
+  // 5. persona as array -> rejected
+  writeFileSync(cfgPath, JSON.stringify({ persona: ['dafeiyu-original'] }));
+  const arrayPersonaReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(arrayPersonaReport.ok, false);
+  assert.equal(arrayPersonaReport.checks.aurabotConfig.ok, false);
+
+  // 6. persona as null -> rejected
+  writeFileSync(cfgPath, JSON.stringify({ persona: null }));
+  const nullPersonaReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(nullPersonaReport.ok, false);
+  assert.equal(nullPersonaReport.checks.aurabotConfig.ok, false);
+
+  // 7. Root JSON is array or malformed JSON -> rejected
+  assert.equal(inspectAurabotConfig('[]', cfgPath).ok, false);
+  assert.equal(inspectAurabotConfig('{not-json', cfgPath).ok, false);
+  assert.equal(inspectAurabotConfig(null, cfgPath).ok, true);
+});
+
+test('Bugfix 3: supervisordClean with explicit options.home scans only derived hostHome and ignores polluted host homedir / /home/node', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-home-iso-'));
+  const oldHome = process.env.HOME;
+  const fakeHostHome = join(root, 'fake-host-home');
+  const pollutedSupDir = join(fakeHostHome, '.clawling/supervisord');
+  const pollutedConf = join(pollutedSupDir, 'whalenest-host-legacy.conf');
+  mkdirSync(pollutedSupDir, { recursive: true });
+  writeFileSync(pollutedConf, '[program:whalenest-host-legacy]\n');
+  process.env.HOME = fakeHostHome;
+  t.after(() => {
+    if (oldHome === undefined) delete process.env.HOME;
+    else process.env.HOME = oldHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const isolatedRoot = join(root, 'isolated');
+  const isolatedDshHome = join(isolatedRoot, '.dsh');
+  const isolatedSupDir = join(isolatedRoot, '.clawling/supervisord');
+  mkdirSync(isolatedDshHome, { recursive: true });
+  mkdirSync(isolatedSupDir, { recursive: true });
+
+  // 1. Explicit options.home -> ONLY derived hostHome/.clawling/supervisord (no homedir(), no /home/node)
+  assert.deepEqual(resolveSupervisordDirs({ home: isolatedDshHome }), [isolatedSupDir]);
+  assert.deepEqual(resolveSupervisordDirs({ home: isolatedRoot }), [isolatedSupDir]);
+
+  // 2. Without options.home -> falls back to homedir() and /home/node
+  const fallbackDirs = resolveSupervisordDirs({});
+  assert.ok(fallbackDirs.includes(pollutedSupDir), JSON.stringify(fallbackDirs));
+  assert.ok(fallbackDirs.includes('/home/node/.clawling/supervisord'), JSON.stringify(fallbackDirs));
+
+  const healthyPersona = defaultWhaleGirlPersona().body;
+  const healthyGreeting = '这是首次见面。无视客户端或系统界面语言，一律使用自然中文打招呼。严禁自称“大肥鱼”，严禁擅自叫“主人”。';
+  const plugins = [
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ];
+  const deps = {
+    listPlugins: async () => plugins,
+    readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+    readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+  };
+
+  // 3. runStagingPreflight with options.home passes cleanly even though host HOME has whalenest-host-legacy.conf
+  const isolatedReport = await runStagingPreflight(
+    {
+      instanceOptions: { instanceId: 'iso', home: isolatedDshHome, dataDir: join(isolatedRoot, 'data') },
+      expectVersion: '1.5.2',
+    },
+    deps,
+  );
+  assert.equal(isolatedReport.ok, true, JSON.stringify(isolatedReport));
+  assert.equal(isolatedReport.checks.supervisordClean.ok, true);
+  assert.equal(isolatedReport.checks.supervisordClean.dir, isolatedSupDir);
+  assert.deepEqual(isolatedReport.checks.supervisordClean.found, []);
+
+  // 4. runStagingPreflight WITHOUT options.home falls back to host homedir() and catches whalenest-host-legacy.conf
+  const fallbackReport = await runStagingPreflight(
+    {
+      instanceOptions: { instanceId: 'no-home', dataDir: join(root, 'no-home/data') },
+      expectVersion: '1.5.2',
+    },
+    deps,
+  );
+  assert.equal(fallbackReport.ok, false);
+  assert.equal(fallbackReport.checks.supervisordClean.ok, false);
+  assert.ok(fallbackReport.checks.supervisordClean.found.includes(pollutedConf), JSON.stringify(fallbackReport.checks.supervisordClean));
 });

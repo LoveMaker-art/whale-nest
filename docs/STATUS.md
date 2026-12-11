@@ -18,7 +18,7 @@
 ### 正式包与恢复点
 
 - 独立干净检出执行 `npm ci`、`npm run check`、`npm run check:vendor`、`test:distribution` 与 `test:deployment` 全部通过；双次构建逐字节一致。
-- `1.5.2` 本地候选包共 522 文件／`10,528,714` 字节，SHA-256 为 `c2f1b4108e9ff6e52ccfa0108efa6ef3a6fcda41fe274eb5fd08af6ec525452e`；清单摘要见[版本说明](releases/1.5.2.md)。
+- `1.5.2` 本地候选包共 522 文件／`10,532,450` 字节，SHA-256 为 `99c90a4b493b3b9959e92c8f06340087091514cc12cddf2d392c25f0b71a0232`；清单摘要见[版本说明](releases/1.5.2.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-10T042759093Z-before-source`（当前源候选 `immersive-first-meeting-20261210` 前最近恢复点）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。

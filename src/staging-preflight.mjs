@@ -130,7 +130,13 @@ export function inspectPersonaText(rawText, source = 'unknown') {
   if (!text) {
     issues.push('默认人格正文为空');
   } else {
-    const body = parsePersona('dafeiyu-original', text).body;
+    const parsed = parsePersona('dafeiyu-original', text);
+    const body = parsed.body;
+    const normalizedSource = typeof source === 'string' ? source.replaceAll('\\', '/') : '';
+    const isOriginalPersonaFile = normalizedSource === 'dafeiyu-original.md' || normalizedSource.endsWith('/dafeiyu-original.md');
+    if (isOriginalPersonaFile && (!parsed.name || parsed.name === 'dafeiyu-original')) {
+      issues.push('默认人格 dafeiyu-original.md 缺少 frontmatter 名称声明（要求 frontmatter 声明 name: 鲸鱼娘），避免显示名泄漏内部 ID');
+    }
     if (body.includes('大肥鱼')) issues.push('默认人格仍包含旧昵称“大肥鱼”');
     if (body.includes('主人')) issues.push('默认人格仍包含硬编码“主人”');
     if (isLegacyDefaultPersonaBody(body)) issues.push('默认人格命中旧版出厂默认哈希，尚未升级为新版温柔鲸鱼娘');

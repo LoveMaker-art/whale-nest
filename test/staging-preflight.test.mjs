@@ -1037,3 +1037,24 @@ test('Bugfix 3: supervisordClean with explicit options.home scans only derived h
   assert.equal(fallbackReport.checks.supervisordClean.ok, false);
   assert.ok(fallbackReport.checks.supervisordClean.found.includes(pollutedConf), JSON.stringify(fallbackReport.checks.supervisordClean));
 });
+
+test('v1.5.2-rc3 fix 3: inspectPersonaText flags dafeiyu-original.md missing frontmatter name while allowing bare whale-girl-persona.md template', () => {
+  const bareBody = defaultWhaleGirlPersona().body;
+
+  // Bare template src/assets/whale-girl-persona.md must stay passing
+  const templateCheck = inspectPersonaText(bareBody, 'src/assets/whale-girl-persona.md');
+  assert.equal(templateCheck.ok, true, JSON.stringify(templateCheck));
+
+  // Instance dafeiyu-original.md without frontmatter -> fails with name: 鲸鱼娘 issue
+  const bareInstanceCheck = inspectPersonaText(bareBody, '/home/node/.dsh/companion/aurabot-v1/aurabot/personas/dafeiyu-original.md');
+  assert.equal(bareInstanceCheck.ok, false, 'dafeiyu-original.md without frontmatter must fail preflight');
+  assert.ok(bareInstanceCheck.issues.some(i => i.includes('frontmatter') && i.includes('鲸鱼娘')), JSON.stringify(bareInstanceCheck.issues));
+
+  // Instance dafeiyu-original.md with frontmatter missing name -> fails
+  const missingNameFmCheck = inspectPersonaText(`---\ntags: [原始]\n---\n\n${bareBody}`, 'dafeiyu-original.md');
+  assert.equal(missingNameFmCheck.ok, false, 'dafeiyu-original.md with frontmatter lacking name must fail preflight');
+
+  // Instance dafeiyu-original.md with valid frontmatter name: 鲸鱼娘 -> passes
+  const validInstanceCheck = inspectPersonaText(`---\nname: 鲸鱼娘\ntags: [原始]\n---\n\n${bareBody}`, '/home/node/.dsh/companion/aurabot-v1/aurabot/personas/dafeiyu-original.md');
+  assert.equal(validInstanceCheck.ok, true, JSON.stringify(validInstanceCheck));
+});

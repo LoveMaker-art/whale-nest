@@ -736,3 +736,212 @@ test('Stage 2 US-003 & US-006: pre-binding prompt/tool/fallback include bot QQ a
   assert.match(qqGuide,/ClawChat/);
   assert.match(qqGuide,/8897.*8898|私有.*链接/);
 });
+
+test('v1.5.2-rc3 fix 1&2: connect wakes on-demand SnowLuma gateway even when tokenFile is initially missing (coordinated & on-demand-idle), avoids double write when reachable, and status handles missing tokenFile',async t=>{
+  // Case 1: Fresh clone (missing tokenFile ENOENT + gateway initially unreachable + coordinated & baseReady=true)
+  {
+    const f=fixture(t);
+    const gwDir=join(f.root,'snowluma-fresh');
+    const loginDir=join(gwDir,'login');
+    const secretDir=join(gwDir,'connection-secrets');
+    mkdirSync(loginDir,{recursive:true});
+    const qrFile=join(loginDir,'qr.json');
+    const reqFile=join(loginDir,'request.json');
+    const tokenFile=join(secretDir,'console-password');
+    const oldEnv=process.env.CLAWNEST_INSTANCE_ID;process.env.CLAWNEST_INSTANCE_ID='inst-fresh-wake';
+    t.after(()=>{if(oldEnv===undefined)delete process.env.CLAWNEST_INSTANCE_ID;else process.env.CLAWNEST_INSTANCE_ID=oldEnv;});
+    const identity={account:'local-agent',agent:'ag',owner:'alice',conversation:'dm-alice'};
+    f.options.clawchat.firstBinding=true;
+    writeState(join(f.options.dataDir,'first-binding.json'),{identity,platformInstanceId:'inst-fresh-wake',avatar:{state:'confirmed'}});
+    writeState(join(f.options.dataDir,'binding-core.json'),{instanceId:f.options.instanceId,coreEpoch:'e-fresh',platformInstanceId:'inst-fresh-wake',state:'prepared',identity,pid:process.pid});
+    writeState(join(f.options.dataDir,'binding-runtime.json'),{coreEpoch:'e-fresh',identity,pid:process.pid});
+    f.options.qq.gateway={type:'snowluma',url:'http://127.0.0.1:5099',tokenFile,loginQrFile:qrFile,loginRequestFile:reqFile};
+
+    let gatewayReady=false,sawWakeOnly=false,loginPassword=null;
+    const qrRequestIds=[];
+    const watcher=setInterval(()=>{
+      if(!existsSync(reqFile))return;
+      const req=readState(reqFile,null);
+      if(req?.wakeOnly===true&&!sawWakeOnly){
+        sawWakeOnly=true;
+        mkdirSync(secretDir,{recursive:true});
+        writeFileSync(tokenFile,'bootstrapped-console-password\n');
+        gatewayReady=true;
+      }else if(req?.id&&!qrRequestIds.includes(req.id)){
+        qrRequestIds.push(req.id);
+        writeState(qrFile,{requestId:req.id,phase:'waiting',url:'https://ssl.ptlogin2.qq.com/login/fresh-wake-qr',updatedAt:Date.now()});
+      }
+    },10);
+    t.after(()=>clearInterval(watcher));
+
+    const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+      wakePollIntervalMs:15,wakeMaxAttempts:40,
+      mediaSender:()=>({send:async()=>({state:'confirmed',messageId:'fresh-wake-qr-msg'})}),
+      fetchImpl:async(url,init)=>{
+        if(!gatewayReady)throw new Error('ECONNREFUSED');
+        const p=new URL(url).pathname;
+        if(p==='/api/login'){
+          loginPassword=JSON.parse(init.body).password;
+          return Response.json({success:true,token:'snow-session-tok'});
+        }
+        return Response.json({list:[]});
+      }});
+    t.after(()=>manager.close());
+
+    assert.equal(existsSync(tokenFile),false,'tokenFile must not exist before first wake');
+    const res=await manager.execute({action:'connect'},f.actor('连接QQ','fresh-clone-connect'));
+    assert.equal(sawWakeOnly,true,'connect must write wakeOnly request.json to wake on-demand gateway');
+    assert.equal(loginPassword,'bootstrapped-console-password','gateway must re-read bootstrapped tokenFile on next poll');
+    assert.equal(qrRequestIds.length,1,'qr() must write a single QR request after wake');
+    assert.equal(res.ok,true,JSON.stringify(res));
+    assert.equal(res.qrDelivery,'delivered');
+    assert.equal(res.login.state,'waiting');
+  }
+
+  // Case 2: Non-coordinated with managed-status.json reason=on-demand-idle -> connect wakes gateway
+  {
+    const f=fixture(t);
+    const gwDir=join(f.root,'snowluma-idle');
+    const loginDir=join(gwDir,'login');
+    const secretDir=join(gwDir,'connection-secrets');
+    mkdirSync(loginDir,{recursive:true});
+    const qrFile=join(loginDir,'qr.json');
+    const reqFile=join(loginDir,'request.json');
+    const tokenFile=join(secretDir,'console-password');
+    writeState(join(gwDir,'managed-status.json'),{ready:false,reason:'on-demand-idle',at:Date.now()});
+    f.options.qq.gateway={type:'snowluma',url:'http://127.0.0.1:5099',tokenFile,loginQrFile:qrFile,loginRequestFile:reqFile};
+
+    let gatewayReady=false,sawWakeOnly=false;
+    const qrRequestIds=[];
+    const watcher=setInterval(()=>{
+      if(!existsSync(reqFile))return;
+      const req=readState(reqFile,null);
+      if(req?.wakeOnly===true&&!sawWakeOnly){
+        sawWakeOnly=true;
+        mkdirSync(secretDir,{recursive:true});
+        writeFileSync(tokenFile,'idle-bootstrapped-password\n');
+        gatewayReady=true;
+      }else if(req?.id&&!qrRequestIds.includes(req.id)){
+        qrRequestIds.push(req.id);
+        writeState(qrFile,{requestId:req.id,phase:'waiting',url:'https://ssl.ptlogin2.qq.com/login/idle-wake-qr',updatedAt:Date.now()});
+      }
+    },10);
+    t.after(()=>clearInterval(watcher));
+
+    const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+      wakePollIntervalMs:15,wakeMaxAttempts:40,
+      mediaSender:()=>({send:async()=>({state:'confirmed',messageId:'idle-wake-qr-msg'})}),
+      fetchImpl:async url=>{
+        if(!gatewayReady)throw new Error('ECONNREFUSED');
+        const p=new URL(url).pathname;
+        return Response.json(p==='/api/login'?{success:true,token:'t'}:{list:[]});
+      }});
+    t.after(()=>manager.close());
+
+    const res=await manager.execute({action:'connect'},f.actor('连接QQ','idle-wake-connect'));
+    assert.equal(sawWakeOnly,true,'non-coordinated on-demand-idle must also trigger wakeOnly');
+    assert.equal(res.ok,true,JSON.stringify(res));
+    assert.equal(res.qrDelivery,'delivered');
+  }
+
+  // Case 3: Gateway already reachable -> connect must NOT write wakeOnly request.json
+  {
+    const f=fixture(t);
+    const gwDir=join(f.root,'snowluma-reachable');
+    const loginDir=join(gwDir,'login');
+    mkdirSync(loginDir,{recursive:true});
+    const qrFile=join(loginDir,'qr.json');
+    const reqFile=join(loginDir,'request.json');
+    const oldEnv=process.env.CLAWNEST_INSTANCE_ID;process.env.CLAWNEST_INSTANCE_ID='inst-reachable';
+    t.after(()=>{if(oldEnv===undefined)delete process.env.CLAWNEST_INSTANCE_ID;else process.env.CLAWNEST_INSTANCE_ID=oldEnv;});
+    const identity={account:'local-agent',agent:'ag',owner:'alice',conversation:'dm-alice'};
+    f.options.clawchat.firstBinding=true;
+    writeState(join(f.options.dataDir,'first-binding.json'),{identity,platformInstanceId:'inst-reachable',avatar:{state:'confirmed'}});
+    writeState(join(f.options.dataDir,'binding-core.json'),{instanceId:f.options.instanceId,coreEpoch:'e-reach',platformInstanceId:'inst-reachable',state:'prepared',identity,pid:process.pid});
+    writeState(join(f.options.dataDir,'binding-runtime.json'),{coreEpoch:'e-reach',identity,pid:process.pid});
+    f.options.qq.gateway={type:'snowluma',url:'http://127.0.0.1:5099',token:'already-ready-password',loginQrFile:qrFile,loginRequestFile:reqFile};
+
+    let statusSawRequestFile=false,sawWakeOnly=false;
+    const qrRequestIds=[];
+    const watcher=setInterval(()=>{
+      if(!existsSync(reqFile))return;
+      const req=readState(reqFile,null);
+      if(req?.wakeOnly)sawWakeOnly=true;
+      if(req?.id&&!qrRequestIds.includes(req.id)){
+        qrRequestIds.push(req.id);
+        writeState(qrFile,{requestId:req.id,phase:'waiting',url:'https://ssl.ptlogin2.qq.com/login/reachable-qr',updatedAt:Date.now()});
+      }
+    },10);
+    t.after(()=>clearInterval(watcher));
+
+    const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,
+      wakePollIntervalMs:15,wakeMaxAttempts:20,
+      mediaSender:()=>({send:async()=>({state:'confirmed',messageId:'reachable-qr-msg'})}),
+      fetchImpl:async url=>{
+        const p=new URL(url).pathname;
+        if(p==='/api/qq-list')statusSawRequestFile||=existsSync(reqFile);
+        return Response.json(p==='/api/login'?{success:true,token:'t'}:{list:[]});
+      }});
+    t.after(()=>manager.close());
+
+    const res=await manager.execute({action:'connect'},f.actor('连接QQ','reachable-connect'));
+    assert.equal(res.ok,true,JSON.stringify(res));
+    assert.equal(res.qrDelivery,'delivered');
+    assert.equal(statusSawRequestFile,false,'connect must not write request.json before probing reachable gateway');
+    assert.equal(sawWakeOnly,false,'reachable gateway must never receive wakeOnly request.json');
+    assert.equal(qrRequestIds.length,1);
+  }
+
+  // Case 4: Missing tokenFile -> action=status does not throw uncaught ENOENT and does not wake gateway
+  {
+    const f=fixture(t);
+    const gwDir=join(f.root,'snowluma-status-enoent');
+    const loginDir=join(gwDir,'login');
+    mkdirSync(loginDir,{recursive:true});
+    const reqFile=join(loginDir,'request.json');
+    const missingTokenFile=join(gwDir,'connection-secrets/console-password');
+    writeState(join(gwDir,'managed-status.json'),{ready:false,reason:'on-demand-idle',at:Date.now()});
+    f.options.owners.push({channel:'qq',account:'20000002',sender:'30000003'});
+    f.options.qq={enabled:false,gateway:{type:'snowluma',url:'http://127.0.0.1:5099',tokenFile:missingTokenFile,loginRequestFile:reqFile}};
+    writeState(qqManagementFile(f.options),{schema:1,instanceId:f.options.instanceId,
+      login:{id:'hist-login-1',state:'online',botQQ:'20000002',expiresAt:Date.now()}});
+
+    const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native});
+    t.after(()=>manager.close());
+
+    const res=await manager.execute({action:'status'},f.actor('查状态','status-enoent'));
+    assert.equal(res.ok,true,JSON.stringify(res));
+    assert.equal(res.login.state,'unverified');
+    assert.equal(res.login.lastKnownState,'online');
+    assert.equal(existsSync(reqFile),false,'status must not write wakeOnly request.json');
+  }
+
+  // Case 5: Non-coordinated without on-demand-idle does not wake; close() aborts in-flight wake polling immediately
+  {
+    const f=fixture(t);
+    const gwDir=join(f.root,'snowluma-no-wake');
+    const loginDir=join(gwDir,'login');
+    mkdirSync(loginDir,{recursive:true});
+    const reqFile=join(loginDir,'request.json');
+    const missingTokenFile=join(gwDir,'connection-secrets/console-password');
+    f.options.qq.gateway={type:'snowluma',url:'http://127.0.0.1:5099',tokenFile:missingTokenFile,loginRequestFile:reqFile};
+
+    const manager=createQQConnection(f.options,{configPath:f.configPath,getNative:()=>f.native,wakePollIntervalMs:5000,wakeMaxAttempts:10});
+    t.after(()=>manager.close());
+    const unavail=await manager.execute({action:'connect'},f.actor('连接QQ','no-wake-connect'));
+    assert.equal(unavail.ok,false);
+    assert.equal(unavail.errorCode,'gateway-unavailable');
+    assert.equal(existsSync(reqFile),false,'non-coordinated non-idle must not write wakeOnly request.json');
+
+    // Now set on-demand-idle and verify close() aborts the wake delay immediately
+    writeState(join(gwDir,'managed-status.json'),{ready:false,reason:'on-demand-idle',at:Date.now()});
+    const startedAt=Date.now();
+    const pending=manager.execute({action:'connect'},f.actor('连接QQ','abort-wake-connect'));
+    await delay(25);
+    await manager.close();
+    const aborted=await pending;
+    assert.equal(aborted.ok,false);
+    assert.equal(aborted.errorCode,'gateway-unavailable');
+    assert.ok(Date.now()-startedAt<1000,'close() must abort wake polling immediately instead of waiting wakePollIntervalMs');
+  }
+});

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -310,4 +310,60 @@ test('US-002: P0 (main@427158d) default persona upgrades smoothly to relaxed wha
   writeState(join(customDir, 'persona-state.json'), { schema: 1, instanceId: 'mig-p0-custom', currentId: originalPersonaId });
   const customManager = createPersonaManagement({ instanceId: 'mig-p0-custom', dataDir: customDir, cwd: customDir }, def.body);
   assert.equal(customManager.current().body, customBody);
+});
+
+test('v1.5.2-rc3 fix 3: default dafeiyu-original.md missing frontmatter auto-repairs to name=鲸鱼娘 without touching custom personas or custom names', t => {
+  const def = defaultWhaleGirlPersona();
+  const old = process.env.AURABOT_DATA_DIR;
+  t.after(() => { if (old === undefined) delete process.env.AURABOT_DATA_DIR; else process.env.AURABOT_DATA_DIR = old; });
+
+  // Case 1: Bare dafeiyu-original.md (matches default body, missing frontmatter -> name leaks as dafeiyu-original) -> auto-repaired
+  {
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-nofm-'));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+    const personaDir = join(dataDir, 'aurabot/personas');
+    mkdirSync(personaDir, { recursive: true });
+    writeFileSync(join(personaDir, 'dafeiyu-original.md'), def.body + '\n', 'utf8');
+    writeState(join(dataDir, 'persona-state.json'), { schema: 1, instanceId: 'nofm-default', currentId: originalPersonaId });
+    assert.equal(readPersona(originalPersonaId).name, originalPersonaId, 'Precondition: bare file leaks internal ID as name');
+
+    const manager = createPersonaManagement({ instanceId: 'nofm-default', dataDir, cwd: dataDir }, def.body);
+    assert.equal(manager.current().name, originalPersonaName);
+    assert.equal(manager.status().name, originalPersonaName);
+    assert.equal(readPersona(originalPersonaId).name, '鲸鱼娘');
+    assert.deepEqual(readPersona(originalPersonaId).tags, ['原始']);
+    assert.equal(readPersona(originalPersonaId).body, def.body);
+    const rawOnDisk = readFileSync(join(personaDir, 'dafeiyu-original.md'), 'utf8');
+    assert.match(rawOnDisk, /^---\nname: 鲸鱼娘\ntags: \[原始\]\n---/);
+  }
+
+  // Case 2: Default body with user-customized display name -> preserved untouched
+  {
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-customname-'));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+    savePersona(originalPersonaId, { name: '小蓝鲸', tags: ['自定义'], body: def.body });
+    writeState(join(dataDir, 'persona-state.json'), { schema: 1, instanceId: 'custom-name', currentId: originalPersonaId });
+
+    const manager = createPersonaManagement({ instanceId: 'custom-name', dataDir, cwd: dataDir }, def.body);
+    assert.equal(manager.current().name, '小蓝鲸');
+    assert.deepEqual(manager.current().tags, ['自定义']);
+  }
+
+  // Case 3: Custom body without frontmatter -> never overwritten
+  {
+    const dataDir = mkdtempSync(join(tmpdir(), 'whalenest-persona-custombody-'));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+    const personaDir = join(dataDir, 'aurabot/personas');
+    mkdirSync(personaDir, { recursive: true });
+    const customBody = '这是用户自己写的裸正文人格，不要动它。';
+    writeFileSync(join(personaDir, 'dafeiyu-original.md'), customBody + '\n', 'utf8');
+    writeState(join(dataDir, 'persona-state.json'), { schema: 1, instanceId: 'custom-body-nofm', currentId: originalPersonaId });
+
+    const manager = createPersonaManagement({ instanceId: 'custom-body-nofm', dataDir, cwd: dataDir }, def.body);
+    assert.equal(manager.current().name, originalPersonaId);
+    assert.equal(manager.current().body, customBody);
+  }
 });

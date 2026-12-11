@@ -83,7 +83,7 @@ const callNegation = /(?:别|不要|不想|不用|不必|没想|不打算|别再
 const songIntent = /唱吧|唱出来|开始唱|直接唱|开始生歌|确认生歌|生歌吧|生成这首歌|生成歌曲|(?:唱|写|作|来)(?!了)(?:一)?(?:首|支)(?:新)?歌|〔(?:旋律|版本):/;
 const songNegation = /(?:别|不要|不想|不用|不必|别再|不要再)[^，。！？\n]{0,4}(?:唱|写.{0,2}歌|生.{0,2}歌|生成.{0,4}歌)/;
 const hasActiveIntent = (text, intent, negation) =>
-  String(text ?? '').split(/[，。！？\n；;]+/).some(clause => intent.test(clause) && !negation.test(clause));
+  String(text ?? '').split(/[，。！？\n；;,?!]+/).some(clause => intent.test(clause) && !negation.test(clause));
 
 export const requestedSticker = text => !noMedia.test(text) && /(?:发|给|来|贴)(?!了).{0,16}(?:表情|动图)|(?:表情|动图).{0,8}(?:发给|发我|发一)/.test(text);
 export const blocksAutomaticSticker = text =>

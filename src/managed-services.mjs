@@ -113,11 +113,12 @@ export function resolveQQGatewayEntry(options, {
 
 function buildChildEnv(kind) {
   const env = { ...process.env };
-  for (const key of ['BUN_OPTIONS', 'BUN_BE_BUN', 'WHALENEST_SOURCE_INSTANCE', 'NODE_OPTIONS']) {
+  for (const key of ['BUN_OPTIONS', 'BUN_BE_BUN', 'WHALENEST_SOURCE_INSTANCE', 'NODE_OPTIONS', 'WHALENEST_STDIN_LEASE']) {
     delete env[key];
   }
   if (kind !== 'qq') {
     env.NODE_OPTIONS = '--max-old-space-size=256';
+    env.WHALENEST_STDIN_LEASE = '1';
   }
   return env;
 }
@@ -318,6 +319,11 @@ export function createManagedServices(instancePath, deps = {}) {
 
     const task = (async () => {
       try {
+        try {
+          child.stdin?.end?.();
+        } catch {
+          // Ignore already-closed stdin.
+        }
         if (name === 'qq' && deps.stopQQDesktop) {
           await deps.stopQQDesktop({ pid, child, options, idle });
         }
@@ -383,11 +389,12 @@ export function createManagedServices(instancePath, deps = {}) {
       args = [resolveQQGatewayEntry(options, { serviceRoot, homeDir, qqBootstrapPath: deps.qqBootstrapPath })];
     }
 
+    const usesStdinLease = name === 'call' || name === 'song';
     const spawnOpts = {
       cwd: options?.cwd || undefined,
       env: buildChildEnv(name),
       detached: true,
-      stdio: ['ignore', 'ignore', 'inherit'],
+      stdio: [usesStdinLease ? 'pipe' : 'ignore', 'ignore', 'inherit'],
     };
 
     let child;
@@ -398,6 +405,8 @@ export function createManagedServices(instancePath, deps = {}) {
       scheduleBackoff(slot);
       return;
     }
+
+    child.stdin?.on?.('error', () => {});
 
     slot.child = child;
     slot.pid = child.pid ?? null;

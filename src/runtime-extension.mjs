@@ -94,21 +94,30 @@ export async function bootstrapInCore(context, installation, {
     }
   }
 
-  try {
-    if (instance?.home && instance?.dataDir) {
-      const profileFile = join(instance.home, 'profiles/sdk/cordis.patch.yml');
-      if (existsSync(profileFile)) {
+  if (instance?.home && instance?.dataDir) {
+    const profileFile = join(instance.home, 'profiles/sdk/cordis.patch.yml');
+    let recoveredLease = false;
+    if (existsSync(profileFile)) {
+      try {
         const prepared = prepareConnectorStartup(instance, { migrateProfile: true, processRoot });
-        if (prepared.lease?.recovered) {
+        recoveredLease = Boolean(prepared.lease?.recovered);
+        if (recoveredLease) {
           console.error('[whalenest-init] recovered stale runtime.lock');
         }
-      } else if (existsSync(join(instance.dataDir, 'runtime.lock')) && sdkProcesses(instance.home, processRoot).length === 0) {
-        recoverLease(instance);
-        console.error('[whalenest-init] recovered stale runtime.lock');
+      } catch (error) {
+        console.error('[whalenest-init] connector startup recovery skipped:', error?.message ?? error);
       }
     }
-  } catch (error) {
-    console.error('[whalenest-init] connector startup recovery skipped:', error?.message ?? error);
+    if (!recoveredLease && existsSync(join(instance.dataDir, 'runtime.lock'))) {
+      try {
+        if (sdkProcesses(instance.home, processRoot).length === 0) {
+          recoverLease(instance);
+          console.error('[whalenest-init] recovered stale runtime.lock');
+        }
+      } catch (error) {
+        console.error('[whalenest-init] stale runtime.lock recovery skipped:', error?.message ?? error);
+      }
+    }
   }
 
   try {

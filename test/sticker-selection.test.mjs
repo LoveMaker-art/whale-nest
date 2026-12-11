@@ -107,6 +107,9 @@ test('blocksAutomaticSticker blocks realtime call and explicit song confirmation
     '开通话吧',
     '打语音聊会儿',
     '不要聊工作了，我们打个电话吧',
+    '不要聊工作了, 我们打个电话吧',
+    '不忙了吧? 我们打个电话吧',
+    '别打电话, 打个语音电话吧',
   ]) {
     assert.equal(blocksAutomaticSticker(input), true, `Expected call intent to block automatic sticker: ${input}`);
   }
@@ -132,6 +135,8 @@ test('blocksAutomaticSticker blocks realtime call and explicit song confirmation
     '不想打语音电话',
     '不要连麦',
     '别开通话',
+    '别打电话! 今天不想聊',
+    '别打电话? 好的不打',
     '别唱吧',
     '不要写歌',
     '普通话讲得真标准',

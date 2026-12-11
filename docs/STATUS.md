@@ -2,23 +2,24 @@
 
 ## 当前交付与待验
 
-截至 2026-12-10 14:00（北京时间），鲸栖正准备发布 **1.5.0** 正式发行包（GitHub 标签 `v1.5.0`），合入前 72 小时破冰与 4 幕不刻意游戏化初遇序章、新版温柔《鲸鱼娘》默认人格（0“主人”/0“大肥鱼”/留“本鱼”）、自然称呼全端闭环与 QQ 群防社死隔离、英文回合跳过中文短语音护栏、新克隆机 `liveware-service.mjs` 首次配对热重读修复、`scripts/verify-staging.mjs` 商店镜像/克隆体检门禁，以及 QQ 关联纯 Bug 止血四批（共 36 项）。测试源机 `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`）底层安装 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3`，当前激活 `immersive-first-meeting-20261210` 源码候选，8 服务全 `Running`、`oom=0`，且 `verify-staging.mjs --cloned --skip-http` 在真实容器环境返回 `exit 0 / ok: true`。ClawNest 线上商店当前展示 `v1.4.4`（`img-3ce0-009b0634-e3469712`，商品 `prd_161884190d0e4f96858fa2aa920ab72b`），待 `v1.5.0` 发布后按 `staging` 体检 + 干净克隆真机实测通过再提交商店更新。
+截至 2026-12-11 11:30（北京时间），鲸栖已完成 **1.5.1** 正式发行包构建准备（GitHub 标签待推送 `v1.5.1`），在 `1.5.0` 基础上合入 ClawChat × QQ 双端协同优化、对话表达底座降噪与全链路纯中文锁定、ClawChat 私聊去引用与闲聊自然拆气泡、以及松弛新版《鲸鱼娘》默认人格精修。测试实例 `鲸鱼娘v150实测`（`cas-886fee2643ee3415b2836788852f9101`）底层安装 `1.5.0` 并激活对应源码候选 `clawchat-natural-bubbles-20261210` 完成实机验收；源机 `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`）底层安装 `1.4.3` + 官方连接器 `0.3.3`、运行上一批候选 `companion-expression-engine-20261210`。ClawNest 线上商店当前在售 `v1.4.4`（`img-3ce0-009b0634-e3469712`）、待审队列为 `v1.5.0`（`img-2e9a-b74bb3d4-25f6ed90`），待 `v1.5.1` 公开推送后重建 staging 镜像并补充分类与新简介替换提交灰度上架。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.5.0`；本机 `main` 已合入 `first-72h-icebreak`、QQ 止血四批（`A1`/`A2`/`B`/`tail`）与 `immersive-first-meeting`（含克隆 Liveware 修复与 `verify-staging.mjs`） | [package.json](../package.json)；本机 `main` `npm run check`、`check:vendor` 与定向/全量回归通过 |
-| GitHub 发行 | `1.5.0`／`v1.5.0` 已公开，三份资产与本地构建逐字节一致 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.5.0)、[版本说明](releases/1.5.0.md)，12 月 10 日 |
-| 源实例 | `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，激活源码候选 `immersive-first-meeting-20261210` | 12 月 10 日完成健康检查、老用户零破坏、Linux Node 24 隔离新克隆模拟及 `verify-staging.mjs --cloned --skip-http` 全绿；8 服务全 `Running`、`8897`/`8898` 健康、`oom=0` |
-| ClawNest 镜像／商品 | 线上商品 `prd_161884190d0e4f96858fa2aa920ab72b` 当前版本 `v1.4.4`（`img-3ce0-009b0634-e3469712`），待 `v1.5.0` 发布后重建 `staging` 并完成干净克隆实测后更新上架 | `v1.4.4` 实测检出缺少 `clawling.exposure.liveware` 激活与旧人设/歌曲启动缓存缺陷，均已在 `1.5.0` 修复并纳入 `verify-staging.mjs` 硬门禁 |
-| 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，但称呼与邀约措辞仍是 1.3.0 修复前行为，此后未连接 |
+| 本地源码 | package 版本 `1.5.1`；本机 `main` 已合入 `dual-channel-synergy`、`companion-expression-engine` 与 `clawchat-natural-bubbles` | [package.json](../package.json)；独立干净检出 `npm run check`、`check:vendor`、`test:distribution` 与 `test:deployment` 全部通过 |
+| GitHub 发行 | 公开最新为 `1.5.0`／`v1.5.0`；`1.5.1` 本地三份资产已双次构建逐字节一致，待获准公开发行推送 | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.5.0)、[版本说明](releases/1.5.1.md)，12 月 11 日 |
+| 测试实测机 | `cas-886fee2643ee3415b2836788852f9101`（`鲸鱼娘v150实测`），底层 `1.5.0`，激活 `clawchat-natural-bubbles-20261210`（与 `1.5.1` 源码一致） | 已通过私聊去引用、表情空行修复、2–3 气泡拆分、松弛人设及 `deepseek-v4.1-flash` 实机验收 |
+| 源实例 | `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，激活 `companion-expression-engine-20261210` | 8 服务全 `Running`、`8897`/`8898` 健康、`oom=0` |
+| ClawNest 镜像／商品 | 线上商品 `prd_161884190d0e4f96858fa2aa920ab72b` 在售 `v1.4.4`、待审 `v1.5.0`；待 `v1.5.1` 发行后重建 staging 补 `home-life` 分类与修订简介提交灰度上架 | `v1.4.4` 缺少 Liveware 激活、`v1.5.0` 简介仍含已废弃“自动跟语种”文案，均将在 `v1.5.1` 统一修正 |
+| 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，此后未连接 |
 | 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已完整适配 `0.3.3` 缺失会话恢复与回执核对 `missing: true` 协议）、仓库 DSH 依赖 `0.2.2-rc.1`；测试源机运行原版官方 Core `0.3.3`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 已升至 `0.3.3` |
 
 ### 正式包与恢复点
 
-- 独立干净检出执行 `npm ci`、`npm run check`、`npm run check:vendor`、分发回归 1/1 与部署回归 19/19（macOS 跳过 4 项 Linux 离线安装夹具）通过；双次构建逐字节一致。
-- 正式包共 518 文件／`10,449,430` 字节，SHA-256 为 `20c06b8f5b15665fd6c2d78830922ec9f2da45785e792ebe89620bbac12a982a`；清单摘要见[版本说明](releases/1.5.0.md)。
+- 独立干净检出执行 `npm ci`、`npm run check`、`npm run check:vendor`、`test:distribution` 与 `test:deployment` 全部通过；双次构建逐字节一致。
+- `1.5.1` 正式包共 520 文件／`10,478,351` 字节，SHA-256 为 `b2ce8ab5ef5d3e99a3c5fbd48ef14a4324f1981b481a302d2ef7899748893df3`；清单摘要见[版本说明](releases/1.5.1.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-10T042759093Z-before-source`（当前源候选 `immersive-first-meeting-20261210` 前最近恢复点）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。

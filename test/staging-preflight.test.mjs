@@ -666,3 +666,47 @@ process.exit(1);
   assert.equal(okReport.ok, true);
   assert.equal(okReport.checks.supervisordClean.ok, true);
 });
+
+test('Stage 2 regression: supervisordClean derives OS host home from options.home (.dsh) without explicit supervisordDir', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-staging-dsh-home-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dshHome = join(root, '.dsh');
+  const supDir = join(root, '.clawling/supervisord');
+  const legacyConf = join(supDir, 'whalenest-call.conf');
+  mkdirSync(dshHome, { recursive: true });
+  mkdirSync(supDir, { recursive: true });
+  writeFileSync(legacyConf, '[program:whalenest-call]\n');
+
+  const healthyPersona = defaultWhaleGirlPersona().body;
+  const healthyGreeting = '这是首次见面。无视客户端或系统界面语言，一律使用自然中文打招呼。严禁自称“大肥鱼”，严禁擅自叫“主人”。';
+  const plugins = [
+    { pluginId: 'clawling.runtime.deepseek-harness', version: '0.2.27', status: 'active' },
+    { pluginId: 'clawling.exposure.liveware', version: '0.2.27', status: 'active' },
+    { pluginId: 'whalenest.runtime.deepseek-harness', version: '1.5.2', status: 'active' },
+  ];
+  const instanceOptions = {
+    instanceId: 'staging-dsh',
+    home: dshHome,
+    dataDir: join(root, 'data'),
+  };
+  const deps = {
+    listPlugins: async () => plugins,
+    readPersona: () => ({ text: healthyPersona, source: 'fixture-persona' }),
+    readGreeting: () => ({ text: healthyGreeting, source: 'fixture-greeting' }),
+  };
+
+  // Without explicit supervisordDir, options.home ending with .dsh must derive parent host home and catch legacy conf
+  const dirtyReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(dirtyReport.ok, false);
+  assert.equal(dirtyReport.checks.supervisordClean.ok, false);
+  assert.equal(dirtyReport.checks.supervisordClean.dir, supDir);
+  assert.ok(dirtyReport.checks.supervisordClean.found.includes(legacyConf), JSON.stringify(dirtyReport.checks.supervisordClean));
+  assert.ok(dirtyReport.failures.some(f => f.check === 'supervisordClean'));
+
+  // Removing the legacy conf makes supervisordClean pass
+  rmSync(legacyConf);
+  const cleanReport = await runStagingPreflight({ instanceOptions, expectVersion: '1.5.2' }, deps);
+  assert.equal(cleanReport.checks.supervisordClean.ok, true, JSON.stringify(cleanReport.checks.supervisordClean));
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport));
+});

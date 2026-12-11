@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { queryPlatformPlugins } from './platform-query.mjs';
@@ -355,11 +355,14 @@ export async function runStagingPreflight(params = {}, deps = {}) {
   }
 
   // 5. Legacy supervisord config check (MC-5 wipes .clawling/ on publish)
-  const supervisordDirs = params.supervisordDir
-    ? [resolve(params.supervisordDir)]
-    : options?.home
-      ? [join(options.home, '.clawling/supervisord')]
-      : [...new Set([join(homedir(), '.clawling/supervisord'), '/home/node/.clawling/supervisord'])];
+  const supervisordDirs = (() => {
+    if (params.supervisordDir) return [resolve(params.supervisordDir)];
+    const fallbackDirs = [join(homedir(), '.clawling/supervisord'), '/home/node/.clawling/supervisord'];
+    if (!options?.home) return [...new Set(fallbackDirs)];
+    const resolvedHome = resolve(options.home);
+    const hostHome = basename(resolvedHome) === '.dsh' ? dirname(resolvedHome) : resolvedHome;
+    return [...new Set([join(hostHome, '.clawling/supervisord'), ...fallbackDirs])];
+  })();
   const rawLegacyConfs = deps.listLegacySupervisordConfs
     ? await deps.listLegacySupervisordConfs(supervisordDirs[0])
     : findLegacySupervisordConfs(supervisordDirs);

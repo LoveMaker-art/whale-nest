@@ -2,29 +2,32 @@
 
 ## 当前交付与待验
 
-截至 2026-12-11 14:15（北京时间），鲸栖已完成 **1.5.2** 本地候选包构建（**暂未推送 GitHub 与商店提审**，按“先本地包完成干净克隆机实测、通过后再公开发布”流程推进），彻底移除对 `.clawling/supervisord/whalenest-*.conf` 的外挂依赖、改由插件通过 stdin 管道租约原生托管 `call`/`song` 与按需懒启动 `qq`、修复 `src/startup-state.mjs` 空指针缺陷并新增 `verify-staging.mjs` `supervisordClean` 门禁。源机 `cas-370049818e3ce92cc8e072b6f614ca81`（老实例保留旧 supervisord）已完成源码候选实测（worker 自动避让、0 端口冲突、8 服务全 `Running`、`startupStatus` 全 9 项 `true`、`oom=0`）。ClawNest 线上商店当前在售 `v1.4.4`（`v1.5.1` 已撤审），正通过本地包构建零 `.clawling/supervisord/` 测试镜像做全新干净克隆机终验。
+截至 2026-12-12（北京时间），鲸栖已完成 **1.5.2** 全部真实云端终验（含线上商店 `v1.4.4 → v1.5.2` 原地平滑升级与 `v1.5.2-rc4` 零替换全新干净克隆 6/6 真实 ClawChat 全链路 E2E 及重启 8/8 体检）并获准推送 GitHub `v1.5.2` 正式发行（`ClawNest` 商店上架更新仍留待单独确认）。本版彻底脱离 `.clawling/supervisord/whalenest-*.conf` 外挂依赖、改由插件通过独立进程组与 `WHALENEST_STDIN_LEASE=1` 原生托管 `call`/`song` 与按需懒启动 `qq`、实现全新克隆首次唤醒 QQ 自动自举独立凭据与 Python `-B` 禁写插件目录 `__pycache__`、修复 `companion_qq(connect)` 跳过按需唤醒与缺 `tokenFile` 同步 `ENOENT`、补齐默认人格 `name: 鲸鱼娘` frontmatter 自动修复并消除通话回合自动配图抢跑。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.5.2`；本机 `main` 已合入 `native-service-supervision`（插件原生自托管 + QQ 按需启动） | [package.json](../package.json)；独立干净检出 `npm run check`、`check:vendor`、`test:distribution` 与 `test:deployment` 全绿 |
-| GitHub 发行 | 公开最新为 `1.5.1`／`v1.5.1`；`1.5.2` 本地三份资产已双次构建逐字节一致，**待全新干净克隆机验穿后再决定是否公开推送** | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.5.1)、[版本说明](releases/1.5.2.md)，12 月 11 日 |
-| 源实例 | `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，激活 `native-service-supervision-20261211` | 12 月 11 日老实例兼容实测通过：worker 自动避让旧 supervisord、8 服务 `Running`、`startupStatus` 9/9 `true`、`oom=0` |
-| ClawNest 镜像／商品 | 线上商品 `prd_161884190d0e4f96858fa2aa920ab72b` 在售 `v1.4.4`（`v1.5.1` 已撤审）；正使用 `1.5.2` 本地包在免费 staging 建私有测试克隆做无 `.clawling/supervisord/` 终验 | 待干净克隆机验穿后再公开推 GitHub `v1.5.2` 与商店正式提审 |
+| 本地源码 | package 版本 `1.5.2`；`main` 已合入插件原生自托管、0 孤儿租约、QQ 按需唤醒与自举、防 `__pycache__` 及通话/人格加固 | [package.json](../package.json)；独立干净检出 `npm run check`、`check:vendor`、`test:distribution` 与 `test:deployment` 全绿 |
+| GitHub 发行 | `1.5.2`／`v1.5.2` 已发布（三份资产已校验逐字节一致） | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.5.2)、[版本说明](releases/1.5.2.md)，12 月 12 日 |
+| 源实例 | `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，全程未破坏性改动 | 12 月 11 日老实例兼容实测通过；`v1.4.4 → v1.5.2` 原地平滑升级已在独立一次性克隆验穿 |
+| ClawNest 镜像／商品 | 线上商品 `prd_161884190d0e4f96858fa2aa920ab72b` 当前在售 `v1.4.4`；私有终验镜像 `v1.5.2-rc4`（`img-3892-79fad56d-62245445`）零替换干净克隆已全绿通过，两台临时测试克隆已删除 | 商店公开上架更新待用户单独确认后提交 |
 | 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，此后未连接 |
 | 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已完整适配 `0.3.3` 缺失会话恢复与回执核对 `missing: true` 协议）、仓库 DSH 依赖 `0.2.2-rc.1`；测试源机运行原版官方 Core `0.3.3`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 已升至 `0.3.3` |
 
 ### 正式包与恢复点
 
 - 独立干净检出执行 `npm ci`、`npm run check`、`npm run check:vendor`、`test:distribution` 与 `test:deployment` 全部通过；双次构建逐字节一致。
-- `1.5.2` 本地候选包共 522 文件／`10,532,450` 字节，SHA-256 为 `99c90a4b493b3b9959e92c8f06340087091514cc12cddf2d392c25f0b71a0232`；清单摘要见[版本说明](releases/1.5.2.md)。
+- `1.5.2` 正式发行包共 522 文件／`10,554,710` 字节，SHA-256 为 `e06f0d0d192497db1b845576120bc2c5bda3bceab2042a05cb645a2b4f657da0`；清单摘要见[版本说明](releases/1.5.2.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-10T042759093Z-before-source`（当前源候选 `immersive-first-meeting-20261210` 前最近恢复点）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。
 
 ### 已完成的实机验收
 
+- 12 月 12 日 `1.5.2` 真实云端全链路终验与老用户原地升级验收：
+  - **线上商店 `v1.4.4 → v1.5.2` 原地平滑升级**：基于线上在售 `v1.4.4` 克隆（保留旧 `.clawling/supervisord/whalenest-{call,song,qq}.conf`）通过 `clawchat-connect plugin replace` 原地升级至 `1.5.2`，`managed-services-worker` 自动避让（0 重复进程、0 端口冲突），默认人格平滑升级且原会话保留，重启 12s 全 4 端口恢复、`oom=0`。
+  - **零替换干净克隆 `v1.5.2-rc4`（`img-3892-79fad56d-62245445` / `cas-e44e30cf5f8c3fe4a35aec1d50e5838b`，测后已删除）**：冷启零干预 4 端口（`8896/8897/8898/47822`）自启、`NO external supervisord dir`、`oom=0`、`ffmpeg 5.1.9`、`dafeiyu-original.md` 出厂含 `name: 鲸鱼娘` frontmatter、`runStagingPreflight` 8/8 PASS；同一会话 6 轮真实 ClawChat 模型 E2E（56.0s 全通过）：称呼 `阿豆` 与记忆写入、回忆与防误画图（0 误触）、真实画画（1.0 MiB PNG）、真实实时通话（0 `<whalenest-sticker>`、真实 Liveware URL）、真实唱歌（歌曲页 + 1.0 MiB MP3）、全新未唤醒态 `companion_qq(action="connect")` 自动容错初始 `ENOENT` 并唤醒按需 QQ 网关自举全套 `0600` 凭据/配置，抓取 `18,584 B` 真实 `qr.png` 并获 ClawChat 平台确认回执（`msg-01M9K4GD2K6XB290B91XCJA7K0`，0 处 `dafeiyu-original` 泄漏）；插件安装目录 `PYC_COUNT=0`，`dsh-agent` 重启 5s 拉齐 4 端口、`whalenest@1.5.2 [active]` 无完整性告警、8/8 体检复通。
 - 12 月 10 日 QQ 关联纯 Bug 止血四批（`A1` `78bb334` + `A2` `70618a6` + `B` `028d559` + `tail` `88544c5`，共 36 项纯缺陷，含 `Live-1~4`、全量 `P0-1~10`、`P1-2~13`、`P2-1/2/3/4/5/6/8/11(qqRemove)/12/14` 与 `scripts/source-mode.mjs` `rollback` 修复）源机（`30961`）源码候选实机验收：依次激活 `qq-bugfix-a1-20261210`、`qq-bugfix-a2-20261210`、`qq-bugfix-b-20261210`、`qq-bugfix-tail-20261210`；实测 `supervisord ctl restart whalenest-qq` 全程 6.67s（低于 20s `qq-pre-stop.py` 预算）、旧进程清零且 `dsh-agent` 无抖动；真实 Debian Linux x64 + Node 24.22.2 + `UTC+0000` 容器直跑四批专项回归全绿（A1 106/106、A2 98/98、B 151/151、tail 92/92 + 1 项 macOS 专属跳过）；真实模型（`deepseek-v4.1-flash`）`probe-live` 运维自测实证 `memoryMaintenance.timezone: "Asia/Shanghai"`（消除 UTC 容器记忆整理错位）、ClawChat `companion_songs` 保留 `8898` 链接、新版 `whalenest-qq-management` 准确告知 QQ 私聊原生能力边界与双端共享长期记忆/实时对话独立；8 服务全 `Running`、`8897`/`8898` 健康、`startupStatus.backgroundAllowed: true`、`oom=0`。
 - 12 月 9 日 Issue #2（歌曲默认 MP3 与 50 MiB 上限）`44982` 实机验收及 `1.4.5` GitHub 发行：`44982` 真实 Linux + 真实 `ffmpeg` 6/6 隔离场景 E2E 验通（`mp3_status` 等待与 `503 Retry-After`、旧 WAV 缓存无重复付费恢复、老实例 `32 MiB` 自动升 `50 MiB` 与 33/50/50+1 MiB 边界、伪装 WAV/编码失败/404 兜底、新 MP3 与历史 WAV 共存播放、33 MiB 发送链路）；随后使用真实线上 MusicHub（`job_f7d845cc123243f3bb97d3808033800e`）完成全链路实测，零重复计费恢复下载 982 KiB 真实 MP3（`ffmpeg` 全流解码 41.83s / 192 kb/s 零错误）、`8898` 206 Range/下载正常、`dsh-agent` 投递 ClawChat 确认（`msg-01M9D2P7V9R00Y3T2WHHDNJHCQ`）；`1.4.5`（`v1.4.5` / `924028f`，`immutable = true`）三份资产匿名回下载与匿名更新路径解析全绿。
 - 12 月 9 日 `0.3.3` 适配、全仓去 `@主人`/系统腔与错峰更新 `44982` 实机验收及 `1.4.3` GitHub 发行：`44982` 官方连接器由 `0.3.1` 升至 `0.3.3`（重启后 `inbound-recovery-gave-up` 为 0）；先后激活源码候选 `connect-033-20261209` 与 `natural-update-20261209`（519 文件），Linux 真实持久化模块 E2E 验通 `history() → session-not-found → reconcileInput(missing: true)`，实发 ClawChat 私聊直连消息（回执 `msg-01M9CGGBYE8WK29DN5NRV588S4`）无 `@主人`，Node 24 隔离 E2E 验通错峰预约（`idle/night`）、夜间静默持有与早醒先开口放行、主进程 `handover` 交接及 0 条连接器独立提醒；`1.4.3`（`v1.4.3` / `98e9c09`，`immutable = true`）三份公开资产匿名回下载逐字节一致，远端匿名更新路径解析（`1.0.0 → 1.1.0 → 1.4.3`、`1.1.0..1.4.2 → 1.4.3`、同版去重、`stable`/`beta`、最低平台 `0.3.3`）全绿。
@@ -86,7 +89,7 @@
 
 ### 后续交付规则
 
-当前测试源机 `cas-370049818e3ce92cc8e072b6f614ca81`（当前 SSH 端口 `30961`，原 `44982`）底层运行正式版 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3` 并激活 `qq-bugfix-tail-20261210` 源码候选（含 `first-72h-icebreak + A1 + A2 + B + tail`），GitHub 最新正式版仍为 `1.4.5`，ClawNest `v1.4.4` 镜像 `img-3ce0-009b0634-e3469712` 已发布并提交商店审核（`apr_01M9CRT9VVARR1H204ARNF6SB7`）。本机 `main` 尚未推送与打包。
+当前测试源机 `cas-370049818e3ce92cc8e072b6f614ca81`（当前 SSH 端口 `30961`，原 `44982`）底层保持原正式版 `1.4.3`（代际 `118`）+ 官方连接器 `0.3.3`；GitHub 最新正式版已发布 `1.5.2`（`v1.5.2`），ClawNest 线上商店当前仍在售 `v1.4.4`（商店版本更新待单独确认）。
 后续新功能仍按“本地修改与回归 → 测试机源码验收 → 获准打包与公开发行”推进，沿用[开发说明](DEVELOPMENT.md)。
 现行架构见[架构设计](ARCHITECTURE.md)，能力与技术入口见[规格索引](technical/README.md)。
 

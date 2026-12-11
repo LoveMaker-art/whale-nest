@@ -73,6 +73,12 @@ export function qqChannelGuidancePrompt() {
   return '【QQ 私聊双端指路】当主人聊到想打实时语音电话/实时语音通话，或想用歌曲网页工作台哼唱、画线、精修歌曲时，用你当前的人格自然口语清晰指路请主人回 ClawChat 找你操作；严禁在 QQ 回复中输出任何 8897、8898 或其他私有网页链接。';
 }
 
+export function callEntryPrompt(options) {
+  return options?.realtime?.sessionEnabled === false
+    ? '实时通话维护中，如实告知；普通语音条仍用 send_voice。'
+    : '主人要语音通话时必须先调用 open_realtime_call，将返回的完整 URL 原样单独放一行显示卡片（点开后开始），严禁编造或猜写任何通话链接（如 clawchat.app/call/...）；只要语音条仍用 send_voice。';
+}
+
 export function onboardingPrologueHintText(stage, channel = 'clawchat') {
   if (stage === 'naming') {
     return '【初遇序章 · 自然认人，仅本轮轻参考，不是对方发言】你们刚认识不久且尚未约定专属称呼。如果本轮气氛轻松、话题自然，可以顺着对方的话自然报出自己叫“鲸鱼娘”，并随口问一句平时怎么称呼对方；若对方直接说出想被怎么叫，调用 companion_addressing(action=\'set\', name=...) 持久记住。如果对方一上来就在聊正事、提问或吐苦水，立刻顺着接住眼前话题，绝不打断查户口。';
@@ -161,7 +167,7 @@ export async function createCompanion(ctx, options, ports = {}) {
   writeFileSync(fd, JSON.stringify({ pid: process.pid, hostname: hostname(), instanceId: options.instanceId, startedAt: new Date().toISOString() }));
   closeSync(fd);
   active = true;
-  let modules, expressions, native, speakup,biliAdapter,diaryAdapter,singing,qqConnection,workspaceInstructions;
+  let modules, expressions, native, speakup,biliAdapter,diaryAdapter,singing,qqConnection,workspaceInstructions,callSummary;
   const handles = new Map();
   const voiceSessions = new Set();
   const voicePlayback = new Map();
@@ -260,7 +266,6 @@ export async function createCompanion(ctx, options, ports = {}) {
     const stickers=createStickers(options,{getConfig,getNative:()=>native,selection:stickerSelection});
     const nowFn = () => (ports.now ?? Date.now)();
     const lifeEvents = createLifeEvents(options, { now: nowFn });
-    let callSummary;
     const image=createImageAdapter(ctx,options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,getRoute(sessionId,chat){
       if(state.externalRoutes?.[sessionId])return state.externalRoutes[sessionId];
       const id=native?.hub.chatOfSession(sessionId)??chat?.chatId;if(!id)return null;const [kind,conversation]=id.split(':');
@@ -450,8 +455,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         }
         if(owner&&input.route.channel==='clawchat'&&options.realtime?.enabled) {
           scope.tools.register(realtimeCallTool(options,input.route,sessionId));
-          scope.systemPrompt.context({name:'whalenest-call-entry',order:908,text:()=>options.realtime?.sessionEnabled===false?'实时通话维护中，如实告知；普通语音条仍用 send_voice。':
-            '主人要语音通话时调 open_realtime_call，将返回的完整 URL 单独放一行显示卡片（点开后开始）；只要语音条仍用 send_voice。'});
+          scope.systemPrompt.context({name:'whalenest-call-entry',order:908,text:()=>callEntryPrompt(options)});
         }
         if(owner&&input.route.channel==='clawchat'&&options.clawchat?.delivery?.mediaEnabled) {
           for(const tool of mediaTools(options,input.route,sessionId))scope.tools.register(tool);

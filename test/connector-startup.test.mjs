@@ -5,6 +5,7 @@ import {join,dirname} from 'node:path';
 import {tmpdir,hostname} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {nativeSdkProfile,inspectConnectorStartup,prepareConnectorStartup,restoreConnectorStartup} from '../src/connector-startup.mjs';
+import {createCompanion} from '../src/companion.mjs';
 
 const historical='- id: sandbox-policy\n  config:\n    mode: danger-full-access\n    workspaceRoot: !!js process.cwd()\n- id: system-prompt\n  config:\n    personaSuffix: |\n      fixture persona\n- id: sdk-jsonrpc-server\n  disabled: true\n';
 function fixture(t) {
@@ -79,4 +80,56 @@ test('old connector startup leaves its global profile unchanged and richer overr
   assert.equal(readFileSync(f.profileFile,'utf8'),historical);
   assert.throws(()=>nativeSdkProfile(historical+'  config:\n    enabled: false\n'),/additional settings/);
   assert.equal(nativeSdkProfile(historical.replaceAll('\n','\r\n')),historical.replace('- id: sdk-jsonrpc-server\n  disabled: true\n','').replaceAll('\n','\r\n'));
+});
+
+test('createCompanion init failure surfaces original error without ReferenceError and releases runtime.lock', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-companion-init-err-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  const aurabotDir = join(dataDir, 'aurabot');
+  const cwd = join(root, 'workspace');
+  mkdirSync(aurabotDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  // Trigger initialization failure inside createCompanion try block (empty ownerQQ fails /^\d+$/)
+  writeFileSync(join(aurabotDir, 'config.json'), JSON.stringify({ enabled: false, ownerQQ: '' }));
+
+  const savedAurabotDir = process.env.AURABOT_DATA_DIR;
+  t.after(() => {
+    if (savedAurabotDir === undefined) delete process.env.AURABOT_DATA_DIR;
+    else process.env.AURABOT_DATA_DIR = savedAurabotDir;
+  });
+  process.env.AURABOT_DATA_DIR = aurabotDir;
+
+  const route = { channel: 'clawchat', account: 'agent', sender: 'owner', kind: 'private', conversation: 'dm-owner' };
+  const makeOptions = () => ({
+    instanceId: 'init-err-test',
+    dataDir,
+    cwd,
+    model: { provider: 'fixture', model: 'fixture-model' },
+    owners: [route],
+    clawchat: { route },
+    expressions: { enabled: false, stickerChance: 0 },
+  });
+  const leasePath = join(dataDir, 'runtime.lock');
+
+  await assert.rejects(
+    createCompanion({}, makeOptions()),
+    error => {
+      assert.notEqual(error.name, 'ReferenceError', `catch block must not mask original error with ReferenceError: ${error.message}`);
+      assert.match(error.message, /owner identity is required/);
+      return true;
+    },
+  );
+  assert.equal(existsSync(leasePath), false, 'runtime.lock must be unlinked when createCompanion init throws');
+
+  // Verify active flag was also reset so a second call is not blocked by "Only one companion instance"
+  await assert.rejects(
+    createCompanion({}, makeOptions()),
+    error => {
+      assert.notEqual(error.name, 'ReferenceError');
+      assert.match(error.message, /owner identity is required/);
+      return true;
+    },
+  );
+  assert.equal(existsSync(leasePath), false);
 });

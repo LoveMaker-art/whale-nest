@@ -19,6 +19,10 @@ import {syncGreeting} from './greeting.mjs';
 import {readState} from './state.mjs';
 import {workspaceInstructionsSource,planWorkspaceInstructions,applyWorkspaceInstructions} from './workspace-instructions.mjs';
 import {startManagedServicesWorker} from './managed-services-worker.mjs';
+import {prepareConnectorStartup} from './connector-startup.mjs';
+import {recoverLease,sdkProcesses} from './recovery.mjs';
+
+const DEFAULT_VOICE_RETRY_DELAYS = [1000, 2000, 4000];
 
 const managedWorkerHandles = new Set();
 let managedWorkerHooksRegistered = false;
@@ -48,6 +52,7 @@ function trackManagedWorker(handle) {
 export async function bootstrapInCore(context, installation, {
   startManagedServices = startManagedServicesWorker,
   argv = process.argv,
+  processRoot = '/proc',
 } = {}) {
   if (!argv.includes('service') || !argv.includes('exec')) return null;
   const instancePath = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'companion/aurabot-v1/instance.json');
@@ -90,6 +95,23 @@ export async function bootstrapInCore(context, installation, {
   }
 
   try {
+    if (instance?.home && instance?.dataDir) {
+      const profileFile = join(instance.home, 'profiles/sdk/cordis.patch.yml');
+      if (existsSync(profileFile)) {
+        const prepared = prepareConnectorStartup(instance, { migrateProfile: true, processRoot });
+        if (prepared.lease?.recovered) {
+          console.error('[whalenest-init] recovered stale runtime.lock');
+        }
+      } else if (existsSync(join(instance.dataDir, 'runtime.lock')) && sdkProcesses(instance.home, processRoot).length === 0) {
+        recoverLease(instance);
+        console.error('[whalenest-init] recovered stale runtime.lock');
+      }
+    }
+  } catch (error) {
+    console.error('[whalenest-init] connector startup recovery skipped:', error?.message ?? error);
+  }
+
+  try {
     const source = workspaceInstructionsSource(installation?.root ? { installedRoot: installation.root } : undefined);
     if (source) {
       const plan = planWorkspaceInstructions(instance, source);
@@ -128,10 +150,18 @@ function adaptImages(input, models) {
 /** Wrap only the public Runtime Adapter interface. Core continues to own the
  * same transport, account connection, input acknowledgement and session lifecycle.
  */
-export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDelivery,installation,startManagedServices=startManagedServicesWorker,argv}={}) {
+export function extendRuntimeEntry(base,{
+  replyDeliveryFactory=createReplyDelivery,
+  installation,
+  startManagedServices=startManagedServicesWorker,
+  argv,
+  processRoot,
+  startVoiceSession:startVoiceSessionImpl=startRuntimeVoiceSession,
+  voiceSessionRetryDelays=DEFAULT_VOICE_RETRY_DELAYS,
+}={}) {
   return {
     async activate(context) {
-      await bootstrapInCore(context,installation,{startManagedServices,argv:argv??process.argv});
+      await bootstrapInCore(context,installation,{startManagedServices,argv:argv??process.argv,processRoot});
       const providers = context.hostCapabilities;
       const runtime = providers.get('runtime-provider');
       return await base.activate({ ...context, hostCapabilities: {
@@ -149,24 +179,55 @@ export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDeliver
               const optionalOptions = () => {
                 try { return readOptions(); } catch { return {}; }
               };
-              let voiceSession, voiceRoute, closing=false;
-              function startVoiceSession(options = optionalOptions()) {
+              let voiceSession, voiceRoute, voiceRetryTimer, voiceGeneration=0, closing=false;
+              function clearVoiceRetry() {
+                if (voiceRetryTimer) {
+                  clearTimeout(voiceRetryTimer);
+                  voiceRetryTimer=undefined;
+                }
+              }
+              function startVoiceSession(options = optionalOptions(), attempt = 0) {
                 if (closing || voiceSession || adapter.directVoiceBridge?.() || !options.realtime?.enabled || options.realtime?.sessionEnabled===false || !options.clawchat?.route) return;
+                if (attempt===0) {
+                  clearVoiceRetry();
+                  voiceGeneration++;
+                }
+                const generation=voiceGeneration;
                 voiceRoute=JSON.stringify(options.clawchat.route);
-                voiceSession = startRuntimeVoiceSession(options, {
+                const pending = Promise.resolve().then(() => startVoiceSessionImpl(options, {
                   withCallSession:(...args)=>adapter.withCallSession(...args),
                   listModels:()=>adapter.listModels?.()??[],
+                })).then(async session=>{
+                  if (closing || generation!==voiceGeneration) {
+                    try { await session?.close?.(); } catch {}
+                    return null;
+                  }
+                  return session;
                 }).catch(error=>{
-                  console.error('[whalenest-call] session endpoint unavailable: '+error.message);
-                  voiceSession=undefined;
+                  console.error('[whalenest-call] session endpoint unavailable: '+(error?.message??error));
+                  if (voiceSession===pending) voiceSession=undefined;
+                  if (!closing && generation===voiceGeneration && attempt<voiceSessionRetryDelays.length) {
+                    const delayMs=voiceSessionRetryDelays[attempt];
+                    clearVoiceRetry();
+                    voiceRetryTimer=setTimeout(()=>{
+                      voiceRetryTimer=undefined;
+                      if (closing || generation!==voiceGeneration || voiceSession) return;
+                      const latest=optionalOptions();
+                      startVoiceSession(latest?.realtime ? latest : options, attempt+1);
+                    }, delayMs);
+                    voiceRetryTimer.unref?.();
+                  }
                   return null;
                 });
+                voiceSession = pending;
               }
               // The adapter's preparation starts and verifies the SDK first.
               // Never capture a copied route before that preparation completes.
               return new Proxy(adapter, { get(target, key) {
                 if(key==='close')return async()=>{
                   closing=true;
+                  voiceGeneration++;
+                  clearVoiceRetry();
                   try { await (await voiceSession)?.close(); }
                   finally { await target.close?.(); }
                 };
@@ -175,6 +236,8 @@ export function extendRuntimeEntry(base,{replyDeliveryFactory=createReplyDeliver
                   let options;try{options=readOptions();}catch(error){if(error.code==='ENOENT')return result;throw error;}
                   requireCurrentInstanceBinding(options);
                   if(voiceSession&&voiceRoute!==JSON.stringify(options.clawchat?.route)){
+                    voiceGeneration++;
+                    clearVoiceRetry();
                     await (await voiceSession)?.close();voiceSession=undefined;
                   }
                   startVoiceSession(options);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {scryptSync} from 'node:crypto';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn,spawnSync} from 'node:child_process';
@@ -357,7 +358,7 @@ from qq_gateway_lifecycle import stop_desktop
 source=ast.parse(Path(sys.argv[1]).read_text())
 nodes=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in ['save','stop']]
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'gateway-cleanup','exec'))
-final=next(n.finalbody for n in source.body if isinstance(n,ast.Try) and n.finalbody)
+final=next(n.finalbody for stmt in source.body for n in (stmt.body if isinstance(stmt,ast.If) else [stmt]) if isinstance(n,ast.Try) and n.finalbody)
 with TemporaryDirectory() as tmp:
  snow=Path(tmp);login=snow/'login';login.mkdir();startup={'coreEpoch':'current'}
  for expected,sig in [('startup-deferred',None),('stopped',signal.SIGTERM),('resource-stop',None)]:
@@ -531,4 +532,148 @@ assert worst_case<20, f'Worst-case desktop shutdown {worst_case}s exceeds 20s pr
 `;
  const result=spawnSync('python3',['-B','-c',code,path,helper],{encoding:'utf8',timeout:20000});
  assert.equal(result.status,0,result.stdout+result.stderr);
+});
+
+test('fresh clone QQ gateway bootstrap generates 0600 credentials, SnowLuma scrypt webui.json, runtime.json, onebot.json and is idempotent',t=>{
+ const scriptPath=fileURLToPath(new URL('../deploy/serve-qq-gateway.py',import.meta.url));
+ const helperDir=fileURLToPath(new URL('../deploy',import.meta.url));
+ const root=mkdtempSync(join(tmpdir(),'whalenest-qq-bootstrap-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+
+ const homeDir=join(root,'home');
+ const snowDir=join(homeDir,'.local/share/whale-nest/qq-gateways/snowluma-v2.4.2');
+ mkdirSync(snowDir,{recursive:true});
+
+ const pyRunBootstrap=`import importlib.util, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+spec = importlib.util.spec_from_file_location('serve_qq_gateway', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.ensure_managed_qq_bootstrap(Path(sys.argv[3]), home_dir=Path(sys.argv[4]))
+`;
+
+ // 1. Run bootstrap on completely empty snowluma directory (direct module import must not execute __main__)
+ const first=spawnSync('python3',['-B','-c',pyRunBootstrap,scriptPath,helperDir,snowDir,homeDir],{
+  encoding:'utf8',
+  env:{...process.env,HOME:homeDir},
+ });
+ assert.equal(first.status,0,first.stdout+first.stderr);
+
+ // Verify directories 0700
+ assert.equal(statSync(join(snowDir,'connection-secrets')).mode&0o777,0o700);
+ assert.equal(statSync(join(snowDir,'config')).mode&0o777,0o700);
+
+ // Verify all generated files exist with 0600 permissions
+ const expectedFiles=[
+  'managed-desktop.json',
+  'operator-credentials.json',
+  'connection-secrets/console-password',
+  'connection-secrets/http-token',
+  'connection-secrets/ws-token',
+  'config/webui.json',
+  'config/runtime.json',
+  'config/onebot.json',
+ ];
+ for(const rel of expectedFiles){
+  const full=join(snowDir,rel);
+  assert.ok(existsSync(full),`missing ${rel}`);
+  assert.equal(statSync(full).mode&0o777,0o600,`${rel} must be mode 0600`);
+ }
+
+ // a) managed-desktop.json
+ const desktop=JSON.parse(readFileSync(join(snowDir,'managed-desktop.json'),'utf8'));
+ assert.deepEqual(desktop,{profile:join(homeDir,'.config/QQ')});
+
+ // b) credentials consistency & entropy
+ const opCreds=JSON.parse(readFileSync(join(snowDir,'operator-credentials.json'),'utf8'));
+ const consolePw=readFileSync(join(snowDir,'connection-secrets/console-password'),'utf8').trim();
+ const httpToken=readFileSync(join(snowDir,'connection-secrets/http-token'),'utf8').trim();
+ const wsToken=readFileSync(join(snowDir,'connection-secrets/ws-token'),'utf8').trim();
+ assert.equal(opCreds.webuiPassword,consolePw);
+ assert.ok(consolePw.length>=28&&consolePw.endsWith('Aa1!'));
+ assert.ok(httpToken.length>=32);
+ assert.ok(wsToken.length>=32);
+ assert.notEqual(httpToken,wsToken);
+
+ // c) config/webui.json verified with exact Node crypto.scryptSync parameters
+ const webui=JSON.parse(readFileSync(join(snowDir,'config/webui.json'),'utf8'));
+ assert.match(webui.passwordHash,/^[0-9a-f]{128}$/);
+ assert.match(webui.passwordSalt,/^[0-9a-f]{32}$/);
+ assert.equal(webui.mustChangePassword,false);
+ assert.match(webui.generatedAt,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+ assert.match(webui.updatedAt,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+ const expectedHash=scryptSync(consolePw,Buffer.from(webui.passwordSalt,'hex'),64,{N:16384,r:8,p:1}).toString('hex');
+ assert.equal(webui.passwordHash,expectedHash);
+
+ // d) config/runtime.json
+ const runtime=JSON.parse(readFileSync(join(snowDir,'config/runtime.json'),'utf8'));
+ assert.deepEqual(runtime,{
+  webuiPort:5099,
+  hookAutoLoad:false,
+  webuiHost:'127.0.0.1',
+  webuiTls:{enabled:false},
+  trustProxy:'',
+  logMaxTotalMb:1024,
+  logRetainDays:7,
+  logPerUin:false,
+ });
+
+ // e) config/onebot.json matches connection-secrets tokens
+ const onebot=JSON.parse(readFileSync(join(snowDir,'config/onebot.json'),'utf8'));
+ assert.equal(onebot.networks.httpServers[0].host,'127.0.0.1');
+ assert.equal(onebot.networks.httpServers[0].port,3000);
+ assert.equal(onebot.networks.httpServers[0].accessToken,httpToken);
+ assert.equal(onebot.networks.wsServers[0].host,'127.0.0.1');
+ assert.equal(onebot.networks.wsServers[0].port,3001);
+ assert.equal(onebot.networks.wsServers[0].role,'Universal');
+ assert.equal(onebot.networks.wsServers[0].accessToken,wsToken);
+ assert.equal(typeof onebot.statusCommand,'object');
+ assert.equal(typeof onebot.historySync,'object');
+ assert.equal(typeof onebot.notifications,'object');
+
+ // 2. Idempotency: second call does not overwrite any existing credentials or configs
+ const snapshot=Object.fromEntries(expectedFiles.map(rel=>[rel,readFileSync(join(snowDir,rel),'utf8')]));
+ const second=spawnSync('python3',['-B','-c',pyRunBootstrap,scriptPath,helperDir,snowDir,homeDir],{
+  encoding:'utf8',
+  env:{...process.env,HOME:homeDir},
+ });
+ assert.equal(second.status,0,second.stdout+second.stderr);
+ for(const rel of expectedFiles){
+  assert.equal(readFileSync(join(snowDir,rel),'utf8'),snapshot[rel],`${rel} must not be overwritten on repeat call`);
+ }
+
+ // 3. Partial existing credential reuse: existing console-password is reused for missing operator-credentials.json & webui.json
+ const snowDir2=join(root,'snow-partial');
+ mkdirSync(join(snowDir2,'connection-secrets'),{recursive:true});
+ const presetPw='PresetClonePassword99Aa1!';
+ writeFileSync(join(snowDir2,'connection-secrets/console-password'),presetPw,{mode:0o600});
+ const partial=spawnSync('python3',['-B','-c',pyRunBootstrap,scriptPath,helperDir,snowDir2,homeDir],{
+  encoding:'utf8',
+  env:{...process.env,HOME:homeDir},
+ });
+ assert.equal(partial.status,0,partial.stdout+partial.stderr);
+ assert.equal(JSON.parse(readFileSync(join(snowDir2,'operator-credentials.json'),'utf8')).webuiPassword,presetPw);
+ const webui2=JSON.parse(readFileSync(join(snowDir2,'config/webui.json'),'utf8'));
+ assert.equal(
+  webui2.passwordHash,
+  scryptSync(presetPw,Buffer.from(webui2.passwordSalt,'hex'),64,{N:16384,r:8,p:1}).toString('hex'),
+ );
+
+ // 4. Partial existing credential reuse (reverse): existing operator-credentials.json is reused for missing console-password
+ const snowDir3=join(root,'snow-partial-op');
+ mkdirSync(snowDir3,{recursive:true});
+ const presetOpPw='OperatorOnlySecret88Aa1!';
+ writeFileSync(join(snowDir3,'operator-credentials.json'),JSON.stringify({webuiPassword:presetOpPw}),{mode:0o600});
+ const partialOp=spawnSync('python3',['-B','-c',pyRunBootstrap,scriptPath,helperDir,snowDir3,homeDir],{
+  encoding:'utf8',
+  env:{...process.env,HOME:homeDir},
+ });
+ assert.equal(partialOp.status,0,partialOp.stdout+partialOp.stderr);
+ assert.equal(readFileSync(join(snowDir3,'connection-secrets/console-password'),'utf8').trim(),presetOpPw);
+ const webui3=JSON.parse(readFileSync(join(snowDir3,'config/webui.json'),'utf8'));
+ assert.equal(
+  webui3.passwordHash,
+  scryptSync(presetOpPw,Buffer.from(webui3.passwordSalt,'hex'),64,{N:16384,r:8,p:1}).toString('hex'),
+ );
 });

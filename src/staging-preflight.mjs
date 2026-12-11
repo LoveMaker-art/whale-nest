@@ -172,7 +172,14 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function inspectAurabotConfig(rawText, source = null) {
+export function inspectAurabotConfig(rawText, sourceOrOpts = null, maybeOpts = null) {
+  const opts = isPlainObject(sourceOrOpts)
+    ? sourceOrOpts
+    : isPlainObject(maybeOpts)
+      ? maybeOpts
+      : {};
+  const source = isPlainObject(sourceOrOpts) ? (sourceOrOpts.source ?? null) : (sourceOrOpts ?? null);
+  const qqEnabled = opts.qqEnabled === true;
   if (rawText === null || rawText === undefined) {
     return { ok: true, exists: false, source, issues: [] };
   }
@@ -199,6 +206,9 @@ export function inspectAurabotConfig(rawText, source = null) {
           ? JSON.stringify(parsed.ownerQQ)
           : `${parsed.ownerQQ === null ? 'null' : Array.isArray(parsed.ownerQQ) ? 'array' : typeof parsed.ownerQQ}`;
       issues.push(`aurabot/config.json 的 ownerQQ 字段必须存在且为纯数字字符串（例如 "1"），当前为 ${actualDesc}，否则会导致启动失败`);
+    }
+    if (qqEnabled !== true && parsed.enabled === true) {
+      issues.push('aurabot/config.json 的 enabled 在未启用 QQ 通道时必须为 false，否则新克隆首启会触发 QQ requires explicit channel configuration 失败');
     }
   }
   return {
@@ -419,9 +429,10 @@ export async function runStagingPreflight(params = {}, deps = {}) {
         return { source: file, error: error?.message ?? String(error) };
       }
     })();
+  const qqEnabled = options?.qq?.enabled === true;
   const aurabotConfigCheck = aurabotConfigInput?.error
     ? { ok: false, exists: true, source: aurabotConfigInput.source ?? null, issues: [`读取 aurabot/config.json 失败：${aurabotConfigInput.error}`] }
-    : inspectAurabotConfig(aurabotConfigInput?.text ?? null, aurabotConfigInput?.source ?? null);
+    : inspectAurabotConfig(aurabotConfigInput?.text ?? null, aurabotConfigInput?.source ?? null, { qqEnabled });
   if (!aurabotConfigCheck.ok) {
     failures.push({ check: 'aurabotConfig', message: aurabotConfigCheck.issues.join('；') });
   }

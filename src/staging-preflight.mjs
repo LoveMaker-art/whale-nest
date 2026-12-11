@@ -168,6 +168,48 @@ export function inspectGreetingTemplate(rawText, source = 'unknown') {
   };
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function inspectAurabotConfig(rawText, source = null) {
+  if (rawText === null || rawText === undefined) {
+    return { ok: true, exists: false, source, issues: [] };
+  }
+  const issues = [];
+  let parsed;
+  try {
+    parsed = JSON.parse(String(rawText));
+  } catch (error) {
+    issues.push(`aurabot/config.json 不是合法 JSON：${error?.message ?? String(error)}`);
+    return { ok: false, exists: true, source, issues };
+  }
+  if (!isPlainObject(parsed)) {
+    const actualType = parsed === null ? 'null' : Array.isArray(parsed) ? 'array' : typeof parsed;
+    issues.push(`aurabot/config.json 根节点必须为普通 JSON 对象，当前为 ${actualType}`);
+  } else if (Object.hasOwn(parsed, 'persona') && !isPlainObject(parsed.persona)) {
+    const actualType = parsed.persona === null ? 'null' : Array.isArray(parsed.persona) ? 'array' : typeof parsed.persona;
+    issues.push(`aurabot/config.json 的 persona 字段必须为普通对象（例如 {"current":"dafeiyu-original"}），当前为 ${actualType}，否则会导致 BUSINESS_INITIALIZATION_FAILED`);
+  }
+  return {
+    ok: issues.length === 0,
+    exists: true,
+    source,
+    issues,
+  };
+}
+
+export function resolveSupervisordDirs({ supervisordDir, home, fallbackHome = homedir() } = {}) {
+  if (supervisordDir) return [resolve(supervisordDir)];
+  const explicitHome = typeof home === 'string' && home.trim() ? home.trim() : null;
+  if (explicitHome) {
+    const resolvedHome = resolve(explicitHome);
+    const hostHome = basename(resolvedHome) === '.dsh' ? dirname(resolvedHome) : resolvedHome;
+    return [join(hostHome, '.clawling/supervisord')];
+  }
+  return [...new Set([join(fallbackHome, '.clawling/supervisord'), '/home/node/.clawling/supervisord'])];
+}
+
 function releaseOfficialPluginDirs(homeDir) {
   if (!homeDir) return [];
   const releasesRoot = join(homeDir, '.clawnest-integrations/deepseek-harness/releases');
@@ -354,17 +396,33 @@ export async function runStagingPreflight(params = {}, deps = {}) {
     failures.push({ check: 'greeting', message: greetingCheck.issues.join('；') });
   }
 
-  // 5. Legacy supervisord config check (MC-5 wipes .clawling/ on publish)
-  const supervisordDirs = (() => {
-    if (params.supervisordDir) return [resolve(params.supervisordDir)];
-    const fallbackDirs = [join(homedir(), '.clawling/supervisord'), '/home/node/.clawling/supervisord'];
-    if (!options?.home) return [...new Set(fallbackDirs)];
-    const resolvedHome = resolve(options.home);
-    const hostHome = basename(resolvedHome) === '.dsh' ? dirname(resolvedHome) : resolvedHome;
-    return [...new Set([join(hostHome, '.clawling/supervisord'), ...fallbackDirs])];
-  })();
+  // 5. Aurabot config format guard (if aurabot/config.json exists)
+  const aurabotConfigInput = deps.readAurabotConfig
+    ? deps.readAurabotConfig()
+    : (() => {
+      const file = params.aurabotConfigPath
+        ?? (options?.dataDir ? join(options.dataDir, 'aurabot/config.json') : null);
+      if (!file || !existsSync(file)) return { source: file, text: null };
+      try {
+        return { source: file, text: readFileSync(file, 'utf8') };
+      } catch (error) {
+        return { source: file, error: error?.message ?? String(error) };
+      }
+    })();
+  const aurabotConfigCheck = aurabotConfigInput?.error
+    ? { ok: false, exists: true, source: aurabotConfigInput.source ?? null, issues: [`读取 aurabot/config.json 失败：${aurabotConfigInput.error}`] }
+    : inspectAurabotConfig(aurabotConfigInput?.text ?? null, aurabotConfigInput?.source ?? null);
+  if (!aurabotConfigCheck.ok) {
+    failures.push({ check: 'aurabotConfig', message: aurabotConfigCheck.issues.join('；') });
+  }
+
+  // 6. Legacy supervisord config check (MC-5 wipes .clawling/ on publish)
+  const supervisordDirs = resolveSupervisordDirs({
+    supervisordDir: params.supervisordDir,
+    home: options?.home,
+  });
   const rawLegacyConfs = deps.listLegacySupervisordConfs
-    ? await deps.listLegacySupervisordConfs(supervisordDirs[0])
+    ? await deps.listLegacySupervisordConfs(supervisordDirs[0], supervisordDirs)
     : findLegacySupervisordConfs(supervisordDirs);
   const legacyConfs = Array.isArray(rawLegacyConfs) ? [...rawLegacyConfs].sort() : [];
   const supervisordCleanCheck = {
@@ -390,6 +448,7 @@ export async function runStagingPreflight(params = {}, deps = {}) {
     version: versionCheck,
     persona: personaCheck,
     greeting: greetingCheck,
+    aurabotConfig: aurabotConfigCheck,
     supervisordClean: supervisordCleanCheck,
   };
 

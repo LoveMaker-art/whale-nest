@@ -6,7 +6,7 @@ import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {startRuntimeBridge,scopedRuntimeBridge} from '../src/runtime-bridge-client.mjs';
+import {DEFAULT_START_TIMEOUT_MS,startRuntimeBridge,scopedRuntimeBridge} from '../src/runtime-bridge-client.mjs';
 import {readBridgeHistory} from '../src/bridge-history.mjs';
 import {pageHistoryEvents} from '../integration/clawchat/base/deepseek-harness-history.mjs';
 
@@ -26,6 +26,15 @@ async function cleaned(f){
  await assert.rejects(stat(dirname(start.overlay)),{code:'ENOENT'});
  assert.throws(()=>process.kill(start.pid,0),{code:'ESRCH'});
 }
+
+test('DEFAULT_START_TIMEOUT_MS is 90000 while explicit startTimeoutMs overrides remain fast',async t=>{
+ assert.equal(DEFAULT_START_TIMEOUT_MS,90000);
+ const f=await fixture(t,'silent',{startTimeoutMs:120});
+ const startedAt=Date.now();
+ await assert.rejects(startRuntimeBridge(f.options),/Whale DSH bridge handshake timed out/);
+ assert.ok(Date.now()-startedAt<5000,'Explicit startTimeoutMs override must still time out promptly');
+ await cleaned(f);
+});
 
 test('real FD bridge validates fragmented UTF-8 hello, multiplexes frames, and removes its process directory',async t=>{
  const f=await fixture(t),client=await startRuntimeBridge(f.options);t.after(()=>client.close());

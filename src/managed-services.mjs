@@ -113,7 +113,7 @@ export function resolveQQGatewayEntry(options, {
 
 function buildChildEnv(kind) {
   const env = { ...process.env };
-  for (const key of ['BUN_OPTIONS', 'BUN_BE_BUN', 'WHALENEST_SOURCE_INSTANCE', 'NODE_OPTIONS', 'WHALENEST_STDIN_LEASE']) {
+  for (const key of ['BUN_OPTIONS', 'BUN_BE_BUN', 'WHALENEST_SOURCE_INSTANCE', 'NODE_OPTIONS', 'WHALENEST_STDIN_LEASE', 'WHALENEST_MANAGED_INITIAL_DELAY_MS']) {
     delete env[key];
   }
   if (kind === 'qq') {
@@ -141,6 +141,9 @@ export function createManagedServices(instancePath, deps = {}) {
     ?? (process.versions.bun ? '/usr/local/bin/node' : process.execPath);
   const pythonBin = deps.pythonBin ?? (existsSync('/usr/bin/python3') ? '/usr/bin/python3' : 'python3');
   const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const initialReconcileDelayMs = Number.isFinite(deps.initialReconcileDelayMs) && deps.initialReconcileDelayMs > 0
+    ? Math.floor(deps.initialReconcileDelayMs)
+    : 0;
   const loginWindowMs = deps.loginWindowMs ?? DEFAULT_LOGIN_WINDOW_MS;
   const backoffDelaysMs = deps.backoffDelaysMs ?? DEFAULT_BACKOFF_DELAYS_MS;
   const stableResetMs = deps.stableResetMs ?? DEFAULT_STABLE_RESET_MS;
@@ -168,6 +171,7 @@ export function createManagedServices(instancePath, deps = {}) {
   let running = false;
   let stopping = false;
   let stopAllPromise = null;
+  let initialDelayTimer = null;
   let pollTimer = null;
   let lockPath = null;
   let lockToken = null;
@@ -556,6 +560,14 @@ export function createManagedServices(instancePath, deps = {}) {
     return await reconcileInFlight;
   }
 
+  function startPolling() {
+    if (stopping || !running || pollTimer) return;
+    pollTimer = setInterval(() => {
+      if (!stopping && running) void reconcile();
+    }, pollIntervalMs);
+    pollTimer.unref?.();
+  }
+
   async function start() {
     if (running) return { started: true };
     stopping = false;
@@ -565,11 +577,21 @@ export function createManagedServices(instancePath, deps = {}) {
       return { started: false, reason: 'already-locked', ownerPid: lock.ownerPid };
     }
     running = true;
-    await reconcile();
-    pollTimer = setInterval(() => {
-      if (!stopping && running) void reconcile();
-    }, pollIntervalMs);
-    pollTimer.unref?.();
+    if (initialReconcileDelayMs > 0) {
+      initialDelayTimer = setTimeout(() => {
+        initialDelayTimer = null;
+        if (stopping || !running) return;
+        void reconcile()
+          .catch(error => log('initial reconcile failed:', error?.message ?? error))
+          .finally(() => {
+            startPolling();
+          });
+      }, initialReconcileDelayMs);
+      initialDelayTimer.unref?.();
+    } else {
+      await reconcile();
+      startPolling();
+    }
     return { started: true };
   }
 
@@ -577,6 +599,10 @@ export function createManagedServices(instancePath, deps = {}) {
     if (stopAllPromise) return await stopAllPromise;
     stopping = true;
     running = false;
+    if (initialDelayTimer) {
+      clearTimeout(initialDelayTimer);
+      initialDelayTimer = null;
+    }
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

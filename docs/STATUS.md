@@ -2,28 +2,31 @@
 
 ## 当前交付与待验
 
-截至 2026-12-12（北京时间），鲸栖已完成 **1.5.2** 全部真实云端终验（含线上商店 `v1.4.4 → v1.5.2` 原地平滑升级与 `v1.5.2-rc4` 零替换全新干净克隆 6/6 真实 ClawChat 全链路 E2E 及重启 8/8 体检）并获准推送 GitHub `v1.5.2` 正式发行（`ClawNest` 商店上架更新仍留待单独确认）。本版彻底脱离 `.clawling/supervisord/whalenest-*.conf` 外挂依赖、改由插件通过独立进程组与 `WHALENEST_STDIN_LEASE=1` 原生托管 `call`/`song` 与按需懒启动 `qq`、实现全新克隆首次唤醒 QQ 自动自举独立凭据与 Python `-B` 禁写插件目录 `__pycache__`、修复 `companion_qq(connect)` 跳过按需唤醒与缺 `tokenFile` 同步 `ENOENT`、补齐默认人格 `name: 鲸鱼娘` frontmatter 自动修复并消除通话回合自动配图抢跑。
+截至 2026-12-14（北京时间），鲸栖已完成 **1.5.3** 全量本地验证及 `normal`（2 核 / 2 GiB）零替换干净克隆零干预首启终验并发布 GitHub `v1.5.3` 正式发行（ClawNest 商店仍保持当前在售版本，未提交商店更新）。本版根治全新克隆机首启因 2 核 CPU 与磁盘并发导致 DSH 业务桥超过 30 秒触发 `Whale DSH bridge handshake timed out` 而停在 `runtime: disconnected` 的缺陷：将默认握手超时放宽至 90 秒、100 张默认表情包首次导入免重复读盘哈希并将 `seed.json` 101 次原子写盘合并为 1 次、首次冷启对 `call`/`song` 随从服务施加 5 秒错峰拉起（热重启无延迟）。
 
 ### 渠道与运行版本
 
 | 渠道／对象 | 最近确认的版本与状态 | 证据与边界 |
 | --- | --- | --- |
-| 本地源码 | package 版本 `1.5.2`；`main` 已合入插件原生自托管、0 孤儿租约、QQ 按需唤醒与自举、防 `__pycache__` 及通话/人格加固 | [package.json](../package.json)；独立干净检出 `npm run check`、`check:vendor`、`test:distribution` 与 `test:deployment` 全绿 |
-| GitHub 发行 | `1.5.2`／`v1.5.2` 已发布（三份资产已校验逐字节一致） | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.5.2)、[版本说明](releases/1.5.2.md)，12 月 12 日 |
+| 本地源码 | package 版本 `1.5.3`；`main` 已合入首启 90s 握手超时、默认表情包单次落盘与免重复哈希、冷启随从服务 5s 错峰 | [package.json](../package.json)；`npm run check`、`check:vendor`、`test:distribution`、`test:deployment` 与全量测试集（866/866）全绿 |
+| GitHub 发行 | `1.5.3`／`v1.5.3` 已发布（三份资产已校验逐字节一致） | [发行页](https://github.com/LoveMaker-art/whale-nest/releases/tag/v1.5.3)、[版本说明](releases/1.5.3.md)，12 月 14 日 |
 | 源实例 | `cas-370049818e3ce92cc8e072b6f614ca81`（原 `44982`），安装层 `1.4.3`／代际 `118` + 官方连接器 `0.3.3`，全程未破坏性改动 | 12 月 11 日老实例兼容实测通过；`v1.4.4 → v1.5.2` 原地平滑升级已在独立一次性克隆验穿 |
-| ClawNest 镜像／商品 | 线上商品 `prd_161884190d0e4f96858fa2aa920ab72b` 当前在售 `v1.4.4`；私有终验镜像 `v1.5.2-rc4`（`img-3892-79fad56d-62245445`）零替换干净克隆已全绿通过，两台临时测试克隆已删除 | 商店公开上架更新待用户单独确认后提交 |
+| ClawNest 镜像／商品 | 线上商品 `prd_161884190d0e4f96858fa2aa920ab72b` 当前在售 `v1.5.2`（`img-044b-0dec4123-dbd73075`）；`v1.5.3-rc1` 私有测试镜像（`img-505f-6e2be35d-1667d98e`）已在全新 `normal` 2G 克隆机零干预首启全绿通过，临时测试克隆已删除 | 本次仅发 GitHub `v1.5.3`，商店版本保持不变 |
 | 用户克隆 | 最近核验 `15028` 为 1.2.3／代际 1，`39269` 为 1.2.4／代际 2 | 12 月 2 日；后者自动首条已送达，此后未连接 |
 | 固定库／底座 | 随包 Runtime 库 `0.2.26`（业务桥与 `runtime-provider` 已完整适配 `0.3.3` 缺失会话恢复与回执核对 `missing: true` 协议）、仓库 DSH 依赖 `0.2.2-rc.1`；测试源机运行原版官方 Core `0.3.3`／DSH `0.2.2-rc.5` | [固定来源](../integration/clawchat/SOURCE.json)与实例运行版本分开核对；`minimumVersion` 已升至 `0.3.3` |
 
 ### 正式包与恢复点
 
-- 独立干净检出执行 `npm ci`、`npm run check`、`npm run check:vendor`、`test:distribution` 与 `test:deployment` 全部通过；双次构建逐字节一致。
-- `1.5.2` 正式发行包共 522 文件／`10,554,710` 字节，SHA-256 为 `e06f0d0d192497db1b845576120bc2c5bda3bceab2042a05cb645a2b4f657da0`；清单摘要见[版本说明](releases/1.5.2.md)。
+- 全量本地检查执行 `npm run check`、`npm run check:vendor`、`test:distribution`、`test:deployment` 与完整测试集全部通过；双次构建逐字节一致。
+- `1.5.3` 正式发行包共 522 文件／`10,558,094` 字节，SHA-256 为 `f192b228a10516eb26eb2db9f82c79961636694755e563c626057e1610befdf0`；清单摘要见[版本说明](releases/1.5.3.md)。
 - 源实例数据根为 `/home/node/.dsh/companion/aurabot-v1`。
 - 安装回退点：数据根下 `source-backups/2026-12-10T042759093Z-before-source`（当前源候选 `immersive-first-meeting-20261210` 前最近恢复点）。
 - 配对、默认人格、模型接线、100 张默认表情包、受保护配置及 `8897`/`8898` Liveware 注册保持；测试源机用户会话、记忆、日记、经历、时间线与媒体记录已重置为干净初始态。
 
 ### 已完成的实机验收
+
+- 12 月 14 日 `1.5.3` 全新 `normal`（2 核 / 2 GiB）零替换干净克隆首启终验：
+  - 基于私有候选镜像 `v1.5.3-rc1`（`img-505f-6e2be35d-1667d98e`）新建 `normal`（2C/2GiB）克隆机 `cas-92af6bd61a1059b065975920bbc72694`（测后已删除）：首次启动**零手动重启**一次连通 ClawChat（`runtime: connected`、`behavior: known (succeeded)`、`app instance: ready`、`publication: active`、0 超时错误）；`runStagingPreflight({ cloned: true, expectVersion: "1.5.3" })` 8/8 PASS；100/100 默认表情包单次落盘导入；真机模型对话正常回复；`SIGTERM` 热重启 23s 自愈复通、0 孤儿进程、插件目录 `__pycache__` 为 0；内存 `1,089–1,287 MiB / 2,048 MiB`、`oom=0`、`oom_kill=0`。
 
 - 12 月 12 日 `1.5.2` 真实云端全链路终验与老用户原地升级验收：
   - **线上商店 `v1.4.4 → v1.5.2` 原地平滑升级**：基于线上在售 `v1.4.4` 克隆（保留旧 `.clawling/supervisord/whalenest-{call,song,qq}.conf`）通过 `clawchat-connect plugin replace` 原地升级至 `1.5.2`，`managed-services-worker` 自动避让（0 重复进程、0 端口冲突），默认人格平滑升级且原会话保留，重启 12s 全 4 端口恢复、`oom=0`。

@@ -19,11 +19,12 @@ export function readVerifiedSticker(entry) {
   return bytes;
 }
 
-export function verifyStickerCatalog(catalog) {
+export function verifyStickerCatalog(catalog, { includeBytes = false } = {}) {
   const manifest=readFileSync(catalog);
   const {version,items}=JSON.parse(manifest);
   assert.ok(version===1&&Array.isArray(items)&&items.length>0&&items.length<=300,'Invalid sticker catalog');
   const seen=new Set();
+  const bytesBySha256=includeBytes?new Map():null;
   const entries=items.map(({name,primaryScene,tags,direction,suggestedAutomatic,media})=>{
     assert.ok(typeof name==='string'&&name.trim()&&name.length<=12,'Invalid sticker name');
     assert.ok(stickerScenes.includes(primaryScene)&&tags?.[0]===primaryScene&&stickerDirections.includes(direction)
@@ -36,10 +37,16 @@ export function verifyStickerCatalog(catalog) {
     assert.ok(!seen.has(sha256)&&formats[format]&&Number.isInteger(size)&&size>0&&size<=imageLimit,'Invalid or repeated sticker image');
     seen.add(sha256);
     const entry={name,tags:reviewed,sha256,mime:formats[format],size,file:join(dirname(catalog),'images',sha256)};
-    readVerifiedSticker(entry);
+    const verified=readVerifiedSticker(entry);
+    if(bytesBySha256)bytesBySha256.set(sha256,verified);
     return entry;
   });
-  return {manifestSha256:digest(manifest),entries,bytes:entries.reduce((total,entry)=>total+entry.size,0)};
+  return {
+    manifestSha256:digest(manifest),
+    entries,
+    bytes:entries.reduce((total,entry)=>total+entry.size,0),
+    ...(bytesBySha256?{bytesBySha256}:{}),
+  };
 }
 
 export async function importStickerCatalog(catalog,dataDir) {
@@ -48,7 +55,8 @@ export async function importStickerCatalog(catalog,dataDir) {
   try {
     let added=0,existing=0;
     for(const entry of catalog.entries){
-      const result=await store.addFromBuffer(readVerifiedSticker(entry),{name:entry.name,tags:entry.tags,from:'manual',toQQ:false});
+      const bytes=catalog.bytesBySha256?.get(entry.sha256)??readVerifiedSticker(entry);
+      const result=await store.addFromBuffer(bytes,{name:entry.name,tags:entry.tags,from:'manual',toQQ:false});
       assert.ok(result.ok,result.reason);
       if(result.existed)existing++;
       else added++;

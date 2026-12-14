@@ -964,3 +964,185 @@ test('startVoiceSession retries with bounded backoff on transient startup failur
   assert.equal(boundedAttempts, 4, 'Should stop after initial attempt + 3 bounded retries');
   await adapter3.close();
 });
+
+test('createManagedServices defers first reconcile and polling when initialReconcileDelayMs > 0 and clears timer on stop()', async t => {
+  const root = makeTempDir(t, 'whalenest-managed-delay-');
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const instancePath = join(root, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'delay-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: false } },
+    qq: { enabled: false },
+  });
+
+  // 1. Delayed start: returns { started: true } with lock held, does not spawn immediately, then reconciles and starts polling
+  let nextPid = 71000;
+  const spawned = [];
+  const childrenByPid = new Map();
+  const manager = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: join(root, '.clawling/supervisord'),
+    initialReconcileDelayMs: 90,
+    pollIntervalMs: 50,
+    spawn(cmd, args) {
+      const child = makeFakeChild(nextPid++);
+      spawned.push({ cmd, args, child });
+      childrenByPid.set(child.pid, child);
+      return child;
+    },
+    killProcess(pid, sig) {
+      const child = childrenByPid.get(Math.abs(pid));
+      if (child && child.exitCode === null) child.finish(0, sig);
+    },
+    log() {},
+  });
+  t.after(() => manager.stop());
+
+  const started = await manager.start();
+  assert.equal(started.started, true);
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), true);
+  assert.equal(spawned.length, 0, 'Must not spawn services synchronously when initialReconcileDelayMs > 0');
+  assert.equal(manager.status().services.call.state, 'stopped');
+
+  await delay(40);
+  assert.equal(spawned.length, 0, 'Must still defer before initialReconcileDelayMs elapses');
+
+  await delay(90);
+  assert.equal(spawned.length, 1, 'First reconcile must fire after initialReconcileDelayMs');
+  assert.equal(spawned[0].args[1], 'call');
+  assert.equal(manager.status().services.call.state, 'running');
+
+  // Regular polling must be active after the delayed first reconcile
+  writeState(instancePath, {
+    instanceId: 'delay-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: { enabled: false },
+  });
+  await delay(110);
+  assert.equal(spawned.length, 2, 'Regular poll interval must run after delayed initial reconcile');
+  assert.equal(spawned[1].args[1], 'song');
+  await manager.stop();
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false);
+
+  // 2. stop() before initialReconcileDelayMs elapses must clear the delay timer without leaking or spawning later
+  const cancelledSpawns = [];
+  const cancelled = createManagedServices(instancePath, {
+    homeDir: root,
+    supervisordDir: join(root, '.clawling/supervisord'),
+    initialReconcileDelayMs: 80,
+    pollIntervalMs: 50,
+    spawn(cmd, args) {
+      const child = makeFakeChild(nextPid++);
+      cancelledSpawns.push({ cmd, args, child });
+      return child;
+    },
+    log() {},
+  });
+  const cancelledStart = await cancelled.start();
+  assert.equal(cancelledStart.started, true);
+  assert.equal(cancelledSpawns.length, 0);
+  await cancelled.stop();
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false);
+  await delay(140);
+  assert.equal(cancelledSpawns.length, 0, 'stop() must clear pending initialReconcileDelayMs timer');
+});
+
+test('startManagedServicesWorker forwards initialReconcileDelayMs via WHALENEST_MANAGED_INITIAL_DELAY_MS and cancels cleanly on early release', { timeout: 15000 }, async t => {
+  const root = makeTempDir(t, 'whalenest-worker-delay-');
+  const dataDir = join(root, 'data');
+  const stubRoot = join(root, 'stub-pkg');
+  mkdirSync(join(stubRoot, 'src'), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const stubEntry = join(stubRoot, 'entry.mjs');
+  writeFileSync(stubEntry, 'export default {};\n');
+  writeFileSync(
+    join(stubRoot, 'src/liveware-service.mjs'),
+    `import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function serveLiveware(kind, configPath, signal) {
+  const dataDir = JSON.parse(readFileSync(configPath, 'utf8')).dataDir;
+  writeFileSync(join(dataDir, 'child-' + kind + '.pid'), String(process.pid));
+  await new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    const keepAlive = setInterval(() => {}, 10_000);
+    signal.addEventListener('abort', () => { clearInterval(keepAlive); resolve(); }, { once: true });
+  });
+}
+export function createLivewareSelectionCheck() { return async () => true; }
+`
+  );
+  writeState(join(dataDir, 'installation.json'), {
+    schema: 1,
+    pluginId: 'whalenest.runtime.deepseek-harness',
+    root: stubRoot,
+    entryPath: stubEntry,
+    version: '1.0.0-fixture',
+    activationGeneration: 1,
+  });
+
+  const instancePath = join(root, 'instance.json');
+  writeState(instancePath, {
+    instanceId: 'worker-delay-test',
+    dataDir,
+    cwd: root,
+    realtime: { enabled: true },
+    singing: { playback: { enabled: true } },
+    qq: { enabled: false },
+  });
+
+  const callPidFile = join(dataDir, 'child-call.pid');
+  const songPidFile = join(dataDir, 'child-song.pid');
+
+  // 1. Worker becomes ready immediately, defers spawning children until initialReconcileDelayMs elapses
+  const worker = await startManagedServicesWorker(instancePath, {
+    singleton: false,
+    nodeExecutable: process.execPath,
+    initialReconcileDelayMs: 350,
+    env: { HOME: root },
+  });
+  t.after(() => worker.release());
+  assert.equal(worker.status, 'ready');
+  await delay(80);
+  assert.equal(existsSync(callPidFile), false, 'call must not spawn before initialReconcileDelayMs');
+  assert.equal(existsSync(songPidFile), false, 'song must not spawn before initialReconcileDelayMs');
+
+  let callPid, songPid;
+  for (let i = 0; i < 80; i++) {
+    if (existsSync(callPidFile) && existsSync(songPidFile)) {
+      callPid = Number(readFileSync(callPidFile, 'utf8').trim());
+      songPid = Number(readFileSync(songPidFile, 'utf8').trim());
+      if (callPid > 0 && songPid > 0) break;
+    }
+    await delay(50);
+  }
+  assert.ok(callPid > 0 && isPidAlive(callPid), 'call child should start after initialReconcileDelayMs');
+  assert.ok(songPid > 0 && isPidAlive(songPid), 'song child should start after initialReconcileDelayMs');
+  await worker.release();
+  assert.equal(isPidAlive(callPid), false);
+  assert.equal(isPidAlive(songPid), false);
+
+  // 2. Releasing before a long initialReconcileDelayMs exits promptly without spawning children
+  rmSync(callPidFile, { force: true });
+  rmSync(songPidFile, { force: true });
+  const earlyWorker = await startManagedServicesWorker(instancePath, {
+    singleton: false,
+    nodeExecutable: process.execPath,
+    initialReconcileDelayMs: 5000,
+    env: { HOME: root },
+  });
+  t.after(() => earlyWorker.release());
+  const releaseStart = Date.now();
+  await earlyWorker.release();
+  assert.ok(Date.now() - releaseStart < 2000, 'Releasing worker before initial delay must exit promptly');
+  assert.equal(existsSync(callPidFile), false);
+  assert.equal(existsSync(songPidFile), false);
+  assert.equal(existsSync(join(dataDir, 'managed-services.lock')), false);
+});

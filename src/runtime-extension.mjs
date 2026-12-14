@@ -23,6 +23,7 @@ import {prepareConnectorStartup} from './connector-startup.mjs';
 import {recoverLease,sdkProcesses} from './recovery.mjs';
 
 const DEFAULT_VOICE_RETRY_DELAYS = [1000, 2000, 4000];
+const COLD_START_MANAGED_SERVICES_DELAY_MS = 5000;
 
 const managedWorkerHandles = new Set();
 let managedWorkerHooksRegistered = false;
@@ -132,7 +133,12 @@ export async function bootstrapInCore(context, installation, {
 
   if (startManagedServices) {
     try {
-      const handle = await startManagedServices(instancePath);
+      const coldStart = Boolean(instance?.dataDir)
+        && (!existsSync(join(instance.dataDir, 'runtime.json'))
+          || !existsSync(join(instance.dataDir, 'expressions/seed.json')));
+      const handle = coldStart
+        ? await startManagedServices(instancePath, { initialReconcileDelayMs: COLD_START_MANAGED_SERVICES_DELAY_MS })
+        : await startManagedServices(instancePath);
       trackManagedWorker(handle);
     } catch (error) {
       console.error('[whalenest-managed-services] worker start failed:', error?.message ?? error);

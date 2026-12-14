@@ -8,6 +8,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {voiceModelOverlay} from './voice-model.mjs';
 import {visibleChatEvents} from './voice-history.mjs';
 
+export const DEFAULT_START_TIMEOUT_MS = 90000;
 const limit=16*1024*1024;
 const quiet=new Set(['model/selection','compaction/summary','compaction/prune']);
 const capabilities=['promptQueue','promptSteer','cancel','durableReceipt','history','approvals','questions','models','presets','permissionPresets','skills','commands','imageInput','localProducedFilePresentation','portableArtifactOutput','archive','restore','delete','crossProcessSessionOwnership'];
@@ -103,7 +104,7 @@ export async function startRuntimeBridge(options) {
       }
       if(Buffer.byteLength(buffered)>limit)abort(Error('Whale DSH bridge frame exceeds limit'));
     });
-    await deadline(hello,options.startTimeoutMs??30000,'Whale DSH bridge handshake timed out');
+    await deadline(hello,options.startTimeoutMs??DEFAULT_START_TIMEOUT_MS,'Whale DSH bridge handshake timed out');
     const subscribe=(set,listener)=>{set.add(listener);return()=>set.delete(listener);};
     client={
       hello:helloFrame,

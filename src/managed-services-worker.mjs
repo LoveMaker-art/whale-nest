@@ -26,6 +26,11 @@ export async function startManagedServicesWorker(instancePath, opts = {}) {
     delete env[name];
   }
   env.NODE_OPTIONS = '--max-old-space-size=256';
+  if (Number.isSafeInteger(opts.initialReconcileDelayMs) && opts.initialReconcileDelayMs >= 0) {
+    env.WHALENEST_MANAGED_INITIAL_DELAY_MS = String(opts.initialReconcileDelayMs);
+  } else if (!Object.hasOwn(opts.env ?? {}, 'WHALENEST_MANAGED_INITIAL_DELAY_MS')) {
+    delete env.WHALENEST_MANAGED_INITIAL_DELAY_MS;
+  }
 
   const startupTimeoutMs = opts.startupTimeoutMs ?? 8000;
   const releaseTimeoutMs = opts.releaseTimeoutMs ?? 25_000;
@@ -147,7 +152,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   assert.ok(instancePath, 'Instance configuration path is required');
   assert.ok(!process.versions.bun, 'The managed services worker requires Node');
 
-  const manager = createManagedServices(instancePath);
+  const rawInitialDelay = process.env.WHALENEST_MANAGED_INITIAL_DELAY_MS;
+  const parsedInitialDelay = rawInitialDelay !== undefined && /^\d+$/.test(rawInitialDelay.trim())
+    ? Number(rawInitialDelay.trim())
+    : 0;
+  const initialReconcileDelayMs = Number.isSafeInteger(parsedInitialDelay) && parsedInitialDelay > 0
+    ? parsedInitialDelay
+    : 0;
+  const manager = createManagedServices(instancePath, { initialReconcileDelayMs });
   const started = await manager.start();
   const notify = value => process.stdout.write(JSON.stringify(value) + '\n');
 

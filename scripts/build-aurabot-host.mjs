@@ -391,8 +391,14 @@ async function buildBackgroundSources(provenance) {
     "      self_id: Number(self), user_id: Number(poker), ...(group ? { group_id: Number(group) } : {}), message_id: group ? 0 : 'poke:' + (ev.time ?? '') + ':' + Date.now() + ':' + (++pokeSeq),");
   hub = replace(hub, "    onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })",
     "    background?.ownerInput?.({ kind: msg.kind, chatId: msg.chatId, userId: msg.userId, id: String(msg.messageId), text })\n    onActivity?.({ kind: 'in', chatId: msg.chatId, userId: msg.userId, nickname: msg.nickname, text, direct: msg.kind === 'private' || msg.mentioned || mode === 'must', owner: isOwner(cfg, msg.userId) })");
+  hub = replace(hub, "    const sources = outputScope.getStore()?.chatId === chatId ? outputScope.getStore().sources : active || outputSources.get(chatId)",
+    "    const sources = outputScope.getStore()?.chatId === chatId ? outputScope.getStore().sources : (active?.chatId === chatId ? active : outputSources.get(chatId))");
+  hub = replace(hub, "      promptSources: [...(sources?.system.size ? sources.system.values() : hooks?.secrets?.({ chatId }) || []), sources?.context || '', ...(sources?.memory || [])],",
+    "      promptSources: sanitizePromptSourcesForGuard([...(sources?.system.size ? sources.system.values() : hooks?.secrets?.({ chatId }) || []), sources?.context || '', ...(sources?.memory || [])]),");
+  hub = replace(hub, "    const current = active || outputSources.get(chatId)",
+    "    const current = active?.chatId === chatId ? active : outputSources.get(chatId)");
   hub = hub.replaceAll('import.meta.url', 'new URL("../vendor/aurabot/src/chat/hub.js", import.meta.url).href');
-  await writeFile(new URL('src/aurabot-hub.generated.mjs', root), '// Generated from pinned QQ Hub; trusted background identity and receipts.\n' + "import {selectReplyItems} from './aurabot-expression.generated.mjs'\nimport {quoteInConversation} from './qq-quote-scope.mjs'\n" + relocate(hub, 'chat'));
+  await writeFile(new URL('src/aurabot-hub.generated.mjs', root), '// Generated from pinned QQ Hub; trusted background identity and receipts.\n' + "import {selectReplyItems} from './aurabot-expression.generated.mjs'\nimport {quoteInConversation} from './qq-quote-scope.mjs'\nimport {sanitizePromptSourcesForGuard} from './qq-output-guard.mjs'\n" + relocate(hub, 'chat'));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await buildAurabotHost();

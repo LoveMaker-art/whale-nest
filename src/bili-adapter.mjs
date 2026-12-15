@@ -10,12 +10,15 @@ import {senderKey} from './routing.mjs';
 import {localClock} from './companion-policy.mjs';
 import {readState,writeState} from './state.mjs';
 import {avatarSource} from '../vendor/aurabot/src/modules/profile/index.js';
+import {defineTool,str,int} from '../vendor/aurabot/src/tools/tools.js';
 import {readBiliVideo,biliReadingGuide} from './bili-subtitles.mjs';
 import {isControlledBiliLoginQr} from './bili-account.mjs';
 import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 
 export const biliCallContext=new AsyncLocalStorage();
 const log={debug(){},info(){},warn(){}};
+const validBvid=value=>typeof value==='string'&&/^BV[a-zA-Z0-9]{10}$/.test(value);
+const cleanField=(value,max)=>String(value??'').replace(/<[^>]*>/g,'').slice(0,max);
 export const isBiliTool=name=>name.startsWith('bili_')||['qq_send_shot','qq_list_shots','companion_experiences'].includes(name);
 
 /** One original module, one vault/ledger; per-call context only selects transport. */
@@ -92,6 +95,7 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
    every(ms,fn,label){if(label!=='刷B站')host.every(ms,fn,label);},
    tool(factory){originalRegister(where=>{
     const values=factory(where),items=(Array.isArray(values)?values:values?[values]:[]);
+    if(where.chat.kind==='group')return items.filter(t=>t.name==='bili_watch').map(t=>withTool(t,where,true));
     const linkedOwner=where.chat.kind==='private'&&String(where.chat.userId)===getConfig().ownerQQ;
     const common=linkedOwner?new Set([...activityTools(activities,where.sessionId),...features.tools(where.sessionId)].map(t=>t.name)):new Set();
     return items.filter(t=>!common.has(t.name)).map(t=>withTool(t,where,true));
@@ -127,6 +131,54 @@ export function createBiliAdapter(ctx,options,{policy,account,http,activities,fe
     }
    };
    return [...activityTools(activities,where.sessionId,{backgroundJob:exec=>policy.nativeJob(exec.agent.session),getRoute:routeForWhere}),...features.tools(where.sessionId,{deliverLoginQr,getRoute:routeForWhere})].map(t=>withTool(t,where,false));
+  });
+  originalRegister(where=>{
+   if(!(config().bili.enabled&&where.chat.kind==='group'))return [];
+   return [withTool(defineTool({
+    name:'bili_search',
+    description:'在群聊里免登录公开搜索 B 站视频（纯只读，不涉及主人账号与私密经历）。返回标题、作者、播放量、BV 号和真实视频链接。搜索不代表已看过视频详情，需读内容再用 bili_watch。',
+    properties:{
+     query:str('搜索关键词，与keyword二选一'),
+     keyword:str('旧搜索词参数，与query二选一'),
+     limit:int('结果数量1—20，默认5'),
+     num:int('旧结果数量参数1—20'),
+     order:str('totalrank/click/pubdate/dm，默认totalrank'),
+    },
+    execute:async args=>{
+     assert.ok(!args.query||!args.keyword||args.query===args.keyword,'搜索词冲突');
+     const rawQuery=args.query??args.keyword;
+     assert.ok(typeof rawQuery==='string'&&rawQuery.trim()&&rawQuery.trim().length<=200,'搜索词需为 1—200 字符');
+     const query=rawQuery.trim();
+     const limit=args.limit??args.num??5;
+     assert.ok(Number.isInteger(limit)&&limit>=1&&limit<=20,'搜索数量需为 1—20');
+     const order=args.order??'totalrank';
+     assert.ok(['totalrank','click','pubdate','dm'].includes(order),'搜索排序无效');
+     const found=await http.search(query,{limit,order,anonymous:true,signal:biliCallContext.getStore()?.signal});
+     assert.ok(Array.isArray(found),'B 站搜索返回格式不正确');
+     const results=found.filter(v=>validBvid(v.bvid)).slice(0,limit).map(v=>({
+      bvid:v.bvid,
+      title:cleanField(v.title,200),
+      author:cleanField(v.author,100),
+      description:cleanField(v.desc,400),
+      play:Number(v.play)||0,
+      publishedAt:v.pubdate??null,
+      duration:v.duration??null,
+      url:'https://www.bilibili.com/video/'+v.bvid,
+     }));
+     return {
+      ok:true,
+      query,
+      results,
+      message:results.length
+       ? '以下是 B 站公开搜索结果（尚未读取视频详情）：\n'+results.map(v=>`《${v.title}》 UP：${v.author}（播放 ${v.play}，${v.bvid}）\n${v.url}`).join('\n')
+       : '这次未找到可用的 B 站公开视频搜索结果。',
+     };
+    },
+   }),where,false)];
+  });
+  host.rule?.(kind=>{
+   if(!config().bili.enabled||kind!=='social')return [];
+   return ['- 群聊里有人想找 B 站视频时，可以用公开只读的 bili_search 搜视频并分享真实标题和链接（不要编链接）；也可以用 bili_watch 看别人发的链接。群聊不做登录、评论、三连等账号操作，也不透露主人私密经历。'];
   });
   host.context(({chat})=>chat.kind==='private'&&String(chat.userId)===getConfig().ownerQQ?[biliReadingGuide,activities.context(),features.inbox.context()].filter(Boolean).join('\n'):'');
   return backend;

@@ -33,7 +33,7 @@ import {songGuideCompact} from './song-guidance.mjs';
 import {installPromptHygiene, personaEchoText} from './prompt-hygiene.mjs';
 import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
 import {canInviteCall,formatCallInviteMessage,parseCallInviteReply,proactiveCallContextHint,stripCallInviteMarkers,supersedeCallInviteByText} from './proactive-call.mjs';
-import {enableQQNativeModules,createQQNative} from './qq-native.mjs';
+import {enableQQNativeModules,createQQNative,qqApiModule} from './qq-native.mjs';
 import {createBiliAccount} from './bili-account.mjs';
 import {createBiliFeatures} from './bili-tools.mjs';
 import {createBiliHttp} from './bili-http.mjs';
@@ -354,7 +354,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       },
       queueDelivery:queueGenerated,
     });
-    native = await createNativeAurabot(ctx, {config:cfg, saveConfig,narrateReply,replyFactsGuide,onQQEvent:event=>qqConnection?.handleEvent(event),background:speakup.background,speech:voice.ports,stickerDelivery:stickers.ports, adaptHub(hub) {
+    native = await createNativeAurabot(ctx, {config:cfg, saveConfig,narrateReply,replyFactsGuide,onQQEvent:event=>{if(qqConnection?.handleEvent(event))return true;qqNative.observeGroupEvent(event);return false;},background:speakup.background,speech:voice.ports,stickerDelivery:stickers.ports, adaptHub(hub) {
       // ClawChat Sessions supply external-owner facts. QQ Sessions retain
       // the original Hub's state, tool scope and sender/owner checks.
       for(const key of ['turnSenders','speakersOf','turnSendersAllOwner','chatOfSession']) {
@@ -371,6 +371,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       if(def.id==='imagegen')return image.module();
       if(def.id==='song')return singing.module();
       if(def.id==='qq-tools')return voice.wrapTools(def);
+      if(def.id==='qq-api')return qqApiModule(def);
       if(def.id==='qzone-social')return qqNative.module();
       if(def.id==='memory')return memoryAdapter.wrapModule(def);
       if(def.id==='mood')return {...def,setup(api,...args){

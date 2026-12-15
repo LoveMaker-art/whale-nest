@@ -135,3 +135,37 @@ test('original automatic QQ social uses the shared budget in real SDK, persists 
  await ask(9303,'运维自测：关闭QQ空间自动互动。',{action:'update',enabled:false});assert.equal((await bridge.control('qqSocialTick')).reason,'social-disabled');
  const trace=(await readFile(join(directory.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse),automatic=trace.filter(r=>String(r.messages.findLast(m=>m.role==='user'&&['user','schedule','aurabot'].includes(m.source?.kind))?.source?.taskId??'').startsWith('whalenest-qq-social-auto-'));assert.equal(automatic.length,2);assert.ok(automatic.every(r=>(r.tools??[]).length===0));assert.ok(automatic.every(r=>!JSON.stringify(r).includes('CC_RAW_QZONE_PRIVATE_01')&&!JSON.stringify(r).includes('PRIVATE_MEMORY_QZONE_02')),'Public QQ social drafts exclude private ClawChat conversation and owner memory');
 });
+
+test('QQ group chat exposes anonymous read-only bili_search, hides all account write/private tools, and never pollutes owner experiences',{timeout:60000},async t=>{
+ const {mock,directory,bridge}=await linkedFixture(t,{bili:true,inbox:true,limit:0,loginDelayMs:0});
+ await until(()=>mock.calls.some(r=>r.action==='get_login_info'));
+ await bridge.control('nativeConfigure',{allow:{private:[],groups:['904830926']}});
+ const groupSent=()=>mock.calls.filter(r=>r.action==='send_group_msg');
+ mock.push({
+  post_type:'message',message_type:'group',self_id:20000002,user_id:10000003,group_id:904830926,message_id:9401,
+  time:Math.floor(Date.now()/1000),
+  message:[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:'帮我搜一个海洋科普视频 '+call('bili_search',{query:'海洋',limit:5})}}],
+  sender:{user_id:10000003,nickname:'群友',role:'member'},
+ });
+ await until(()=>groupSent().length>=1);
+ const trace=(await readFile(join(directory.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+ const groupTurn=trace.findLast(r=>r.messages.some(m=>m.source?.kind==='aurabot'&&m.source?.speaker?.chat==='group'));
+ assert.ok(groupTurn,'group turn should be recorded in trace');
+ const toolNames=new Set((groupTurn.tools??[]).map(tool=>tool.name));
+ assert.ok(toolNames.has('bili_search'),'QQ group chat must expose public read-only bili_search');
+ assert.ok(toolNames.has('bili_watch'),'QQ group chat retains public read-only bili_watch');
+ for(const forbidden of [
+  'bili_login_start','bili_login_poll','bili_comment','bili_reply','bili_triple',
+  'bili_send_message','bili_send_dynamic','bili_set_avatar','bili_set_sign','bili_danmaku',
+  'qq_send_shot','qq_list_shots','companion_experiences',
+ ]){
+  assert.equal(toolNames.has(forbidden),false,`QQ group chat must strictly hide ${forbidden}`);
+ }
+ assert.match(JSON.stringify(groupTurn.messages),/TEST_OCEAN/,'group bili_search must return public video title');
+ assert.match(JSON.stringify(groupTurn.messages),/https:\/\/www\.bilibili\.com\/video\/BV1xx411c7mD/,'group bili_search must return real video URL');
+ const activityFiles=(await readdir(join(directory.options.dataDir,'activities'))).filter(n=>n.startsWith('whalenest-activity-'));
+ assert.equal(activityFiles.length,0,'group bili_search must not write into owner activities');
+ const lifeFile=join(directory.options.dataDir,'life-events.json');
+ const lifeRaw=await readFile(lifeFile,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+ assert.equal(lifeRaw?JSON.parse(lifeRaw).items.length:0,0,'group bili_search must not pollute life-events.json');
+});

@@ -94,11 +94,17 @@ export function apply(ctx, adapters = {}) {
   const variable = (n, fn) => ctx.effect(() => ctx.systemPrompt.variable(n, (...args) => captureSystemPrompt(n, cleanText(fn(...args)))), `aurabot: 变量 ${n}`)
   const rulesOpts = (kind) => (mods ? { off: mods.builtinOff(), extra: mods.rules(kind) } : {})
   // 扩展模块能整段改写人格和规则（同步：提示词变量不能等）
+  const directReplyRule = '你的整段回复会被直接发到 QQ。只写你要说的话本身，不要写「回复：」之类的前缀，不要用 Markdown。'
+  const stickerRuleAllowance = '（若本轮上下文抽中自动配表情，须按要求在正文最后另起一行附带隐藏标签 <whalenest-sticker>...</whalenest-sticker>，系统会自动剥离不会发成文字）'
   const sanitizeRules = (kind, text) => String(text || '').split('\n').filter((line) => {
     if (line.includes('qq_song_cover')) return false
+    if (line.includes('<sticker:标签>')) return false
     if (kind !== 'private' && line.includes('qq_edit_sticker')) return false
     return true
-  }).join('\n')
+  }).map((line) => line.includes(directReplyRule) && !line.includes('<whalenest-sticker>')
+    ? line.replace(directReplyRule, directReplyRule + stickerRuleAllowance)
+    : line
+  ).join('\n')
   const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; const out = typeof r === 'string' ? r : r === null ? '' : text; return event === 'rules' ? sanitizeRules(args[0], out) : out }
   variable('aurabot_persona', () => rewrite('persona', currentPersonaText(cfg.persona.current)))
   variable('aurabot_rules_private', () => {

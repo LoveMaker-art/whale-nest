@@ -33,11 +33,17 @@ export async function buildAurabotHost() {
   once('cfg = saveConfig(next)', 'cfg = adapters.saveConfig ? adapters.saveConfig(next) : saveConfig(next)');
   assert.equal(text.split('ctx.webServer.register({').length, 4);
   text = text.replaceAll('ctx.webServer.register({', "ctx.get('webServer')?.register({");
-  once("  const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; return typeof r === 'string' ? r : r === null ? '' : text }", `  const sanitizeRules = (kind, text) => String(text || '').split('\\n').filter((line) => {
+  once("  const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; return typeof r === 'string' ? r : r === null ? '' : text }", `  const directReplyRule = '你的整段回复会被直接发到 QQ。只写你要说的话本身，不要写「回复：」之类的前缀，不要用 Markdown。'
+  const stickerRuleAllowance = '（若本轮上下文抽中自动配表情，须按要求在正文最后另起一行附带隐藏标签 <whalenest-sticker>...</whalenest-sticker>，系统会自动剥离不会发成文字）'
+  const sanitizeRules = (kind, text) => String(text || '').split('\\n').filter((line) => {
     if (line.includes('qq_song_cover')) return false
+    if (line.includes('<sticker:标签>')) return false
     if (kind !== 'private' && line.includes('qq_edit_sticker')) return false
     return true
-  }).join('\\n')
+  }).map((line) => line.includes(directReplyRule) && !line.includes('<whalenest-sticker>')
+    ? line.replace(directReplyRule, directReplyRule + stickerRuleAllowance)
+    : line
+  ).join('\\n')
   const rewrite = (event, text, ...args) => { const r = mods ? mods.filterSync(event, text, ...args) : text; const out = typeof r === 'string' ? r : r === null ? '' : text; return event === 'rules' ? sanitizeRules(args[0], out) : out }`);
   once('  const core = {\n    hub,', '  adapters.adaptHub?.(hub)\n  const core = {\n    hub,');
   once('  hub = createHub({', '  hub = createHub({\n    background: adapters.background,\n    speech: adapters.speech,\n    stickerDelivery: adapters.stickerDelivery,\n    narrateReply: adapters.narrateReply,');

@@ -27,6 +27,21 @@ test('a dynamic topic is loaded from platform metadata, rather than guessed from
 test('sorted search preserves the original 50-result limit with bounded real API pagination',async()=>{const f=fixture(url=>{assert.equal(url.searchParams.get('order'),'pubdate');const page=Number(url.searchParams.get('page'));return Response.json({code:0,data:{result:Array.from({length:20},(_,n)=>({bvid:'BV'+String((page-1)*20+n).padStart(10,'0'),title:'<em>实际</em>标题',author:'作者',play:10,pubdate:1700000000}))}});});
  const rows=await f.api.search('鲸鱼',{limit:50,order:'pubdate'});assert.equal(rows.length,50);assert.equal(rows[0].title,'实际标题');assert.equal(f.calls.filter(c=>c.url.pathname.endsWith('/search/type')).length,3);await assert.rejects(f.api.search('鲸鱼',{limit:51}),/搜索数量/);
 });
+test('anonymous search never transmits owner SESSDATA or bili_jct cookies',async()=>{
+ const f=fixture(url=>{
+  if(url.pathname.endsWith('/spi'))return Response.json({code:0,data:{b_3:'anon-buvid'}});
+  return Response.json({code:0,data:{result:[{bvid:'BV1xx411c7mD',aid:123,title:'<em>公开</em>视频',author:'UP主',play:99,pubdate:1700000000}]}});
+ });
+ const rows=await f.api.search('猫猫',{limit:5,anonymous:true});
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].bvid,'BV1xx411c7mD');
+ assert.ok(f.calls.length>=2);
+ for(const call of f.calls){
+  const sentCookie=String(call.options?.headers?.cookie??'');
+  assert.ok(!sentCookie.includes('SESSDATA'),'anonymous search must not send SESSDATA: '+sentCookie);
+  assert.ok(!sentCookie.includes('bili_jct'),'anonymous search must not send bili_jct: '+sentCookie);
+ }
+});
 
 const inboxFixture=handler=>fixture(handler,{readOnly:true});
 const session={talker_id:'456',session_type:1,system_msg_type:0,session_ts:'9223372036854775807',max_seqno:'200',unread_count:2,account_info:{name:'合成来信人'}};

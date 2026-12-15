@@ -1,6 +1,7 @@
 // Generated from pinned QQ Hub; trusted background identity and receipts.
 import {selectReplyItems} from './aurabot-expression.generated.mjs'
 import {quoteInConversation} from './qq-quote-scope.mjs'
+import {sanitizePromptSourcesForGuard} from './qq-output-guard.mjs'
 // 消息中枢：QQ 会话 ↔ DSH 会话。
 //   收：OneBot 事件 → 白名单 / 群聊策略 → 拼好文案（带发言人、群上下文、图片、语音转写）→ 喂进对应 DSH 会话
 //   发：DSH 会话一轮结束 → 取最终正文 → 拆条 / 语音 / 表情 → 发回原来的 QQ 会话
@@ -186,7 +187,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   }
   function cleaningFor(chatId) {
     const active = currentPromptSources()
-    const sources = outputScope.getStore()?.chatId === chatId ? outputScope.getStore().sources : active || outputSources.get(chatId)
+    const sources = outputScope.getStore()?.chatId === chatId ? outputScope.getStore().sources : (active?.chatId === chatId ? active : outputSources.get(chatId))
     return {
       warn: (message) => {
         log.warn(`${chatId}：${message}`)
@@ -194,7 +195,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
         if (scope?.chatId === chatId) scope.blocked = true
       },
       allowPromptEcho: outputScope.getStore()?.chatId === chatId && outputScope.getStore().allowPromptEcho,
-      promptSources: [...(sources?.system.size ? sources.system.values() : hooks?.secrets?.({ chatId }) || []), sources?.context || '', ...(sources?.memory || [])],
+      promptSources: sanitizePromptSourcesForGuard([...(sources?.system.size ? sources.system.values() : hooks?.secrets?.({ chatId }) || []), sources?.context || '', ...(sources?.memory || [])]),
       userText: sources?.userText || '',
       ownerPrivate: chatId === `private:${getConfig().ownerQQ}`,
     }
@@ -962,7 +963,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
   /** 一轮回复落地：拆条、语音、表情。 */
   function deliver(chatId, text, opts = {}) {
     const active = currentPromptSources()
-    const current = active || outputSources.get(chatId)
+    const current = active?.chatId === chatId ? active : outputSources.get(chatId)
     const sources = current && { ...current, system: new Map(current.system), memory: [...current.memory] }
     const run = () => outputScope.run({ chatId, sources, backgroundJob: opts.backgroundJob, sent: 0, blocked: false, allowPromptEcho: false }, () => deliverTurn(chatId, text, opts))
     return speech ? speech.runDelivery(chatId, opts, run) : run()
@@ -1047,7 +1048,7 @@ export function createHub({ dsh, getConfig, log, onebot, stickers, tts, buildToo
     if (outputScope.getStore().blocked && !outputScope.getStore().sent) return silenceTurn(chatId)
     if (opts.simulate) return items
     if (opts.stickerScene && !opts.manualMedia && !opts.backgroundJob && normalReplyConfirmed && !failures.length &&
-        !(inGroup && items.length >= 2) && items.every(item => item.kind === 'text' || item.kind === 'voice')) {
+        items.every(item => item.kind === 'text' || item.kind === 'voice')) {
       const sticker = stickerDelivery?.pickAuto(chatId, opts.stickerScene)
       const result = sticker && await sendSticker(chatId, sticker, undefined, undefined, { operationId: opts.operationId, automatic: true })
       if (result?.state === 'confirmed') items = [...items, { kind: 'sticker', value: sticker }]

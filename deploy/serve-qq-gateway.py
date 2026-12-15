@@ -28,6 +28,10 @@ API_FAILURE_THRESHOLD = 5
 API_BACKOFF_BASE = 1.0
 API_BACKOFF_MAX = 8.0
 STARTUP_REFRESH_INTERVAL = 30.0
+QQ_DISCOVERY_TIMEOUT = 20.0
+QQ_DISCOVERY_INTERVAL = 0.5
+QQ_LOAD_ATTEMPTS = 4
+QQ_LOAD_RETRY_DELAY = 1.5
 
 base = Path.home() / '.local/share/whale-nest/qq-gateways'
 snow = base / 'snowluma-v2.4.2'
@@ -303,11 +307,11 @@ def command(args):
                           check=True).stdout
 
 
-def api(route, data=None, token=None, timeout=10):
+def api(route, data=None, token=None, timeout=10, base_url='http://127.0.0.1:5099/api/'):
     headers = {'content-type': 'application/json'}
     if token:
         headers['x-snowluma-token'] = token
-    request = urllib.request.Request('http://127.0.0.1:5099/api/' + route,
+    request = urllib.request.Request(base_url + route,
                                      data=None if data is None else json.dumps(data).encode(),
                                      headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -315,6 +319,70 @@ def api(route, data=None, token=None, timeout=10):
     if value.get('success') is False:
         raise RuntimeError('SnowLuma operation failed: ' + route.split('/')[0])
     return value
+
+
+def attach_managed_qq(
+    qq_proc,
+    snow_proc,
+    token,
+    call_api=api,
+    discovery_timeout=QQ_DISCOVERY_TIMEOUT,
+    discovery_interval=QQ_DISCOVERY_INTERVAL,
+    load_attempts=QQ_LOAD_ATTEMPTS,
+    load_retry_delay=QQ_LOAD_RETRY_DELAY,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Wait for SnowLuma to discover the freshly started QQ PID, then load its hook with bounded retries."""
+    qq_pid = qq_proc.pid
+
+    def check_alive():
+        if stopping:
+            raise StopRequested()
+        if qq_proc.poll() is not None:
+            raise RuntimeError('Managed QQ exited before hook injection')
+        if snow_proc is not None and snow_proc.poll() is not None:
+            raise RuntimeError('SnowLuma exited before hook injection')
+
+    deadline = monotonic_fn() + discovery_timeout
+    discovered = False
+    while True:
+        check_alive()
+        try:
+            processes = call_api('processes', token=token).get('list', [])
+            if any(isinstance(p, dict) and p.get('pid') == qq_pid for p in processes):
+                discovered = True
+                break
+        except StopRequested:
+            raise
+        except Exception:
+            pass
+        remaining = deadline - monotonic_fn()
+        if remaining <= 0:
+            break
+        sleep_fn(min(discovery_interval, remaining))
+
+    if not discovered:
+        check_alive()
+        raise RuntimeError('SnowLuma did not discover managed QQ process in time')
+
+    last_error = None
+    attempts = max(1, int(load_attempts))
+    for attempt in range(attempts):
+        check_alive()
+        try:
+            return call_api('processes/' + str(qq_pid) + '/load', {}, token, timeout=35)
+        except StopRequested:
+            raise
+        except Exception as error:
+            last_error = error
+            if attempt + 1 >= attempts:
+                break
+            check_alive()
+            sleep_fn(load_retry_delay)
+
+    check_alive()
+    raise RuntimeError('SnowLuma hook load failed after retries') from last_error
 
 
 def refresh_startup_info(startup_probe, current=None, cmd=None):
@@ -539,7 +607,7 @@ if __name__ == '__main__':
             raise RuntimeError('SnowLuma console unavailable')
         save(snow / 'session.json', {'token': token})
         # Attach only the freshly started managed QQ process, never all user QQs.
-        api('processes/' + str(qq.pid) + '/load', {}, token, timeout=35)
+        attach_managed_qq(qq, snow_proc, token)
         for _ in range(60):
             own = next((p for p in api('processes', token=token).get('list', []) if p['pid'] == qq.pid), {})
             if own.get('connected'):

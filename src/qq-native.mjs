@@ -9,6 +9,66 @@ import {hash} from './routing.mjs';
 import {readState,writeState} from './state.mjs';
 
 export const QQ_NATIVE_MODULES=['qq-tools','qq-api','profile','contacts','qzone-social'];
+export const GROUP_BLOCKED_QQ_API_ACTIONS=new Set(['get_status','get_online_clients','get_version_info']);
+export const UNWHITELISTED_GROUP_HINT_COOLDOWN_MS=10*60_000;
+const POSITIVE_QQ_RE=/^[1-9]\d*$/;
+
+export function qqApiModule(def){
+ return {
+  ...def,
+  setup(api){
+   return def.setup({
+    ...api,
+    tool(factory){
+     return api.tool(where=>{
+      const raw=factory(where);
+      const items=Array.isArray(raw)?raw:raw?[raw]:[];
+      if(where?.chat?.kind!=='group')return items;
+      return items.map(tool=>{
+       if(tool.name==='qq_api_find'){
+        return {
+         ...tool,
+         async execute(args,exec){
+          const result=await tool.execute(args,exec);
+          if(!result?.ok||typeof result.message!=='string')return result;
+          const lines=result.message.split('\n').filter(line=>!GROUP_BLOCKED_QQ_API_ACTIONS.has(line.split('(')[0]?.trim()));
+          if(!lines.length){
+           return {ok:true,message:'群聊无需查询系统诊断接口；仅在明确需要查群公告、精华、群文件或主人明确要求群管理时再使用 qq_api。'};
+          }
+          return {...result,message:lines.join('\n')};
+         },
+        };
+       }
+       if(tool.name==='qq_api_call'){
+        return {
+         ...tool,
+         async execute(args,exec){
+          const action=String(args?.action??'').trim();
+          if(GROUP_BLOCKED_QQ_API_ACTIONS.has(action)){
+           return {ok:false,message:`群聊不支持调用系统诊断接口 ${action}，普通群聊无需检查系统或网关状态。`};
+          }
+          return tool.execute(args,exec);
+         },
+        };
+       }
+       return tool;
+      });
+     });
+    },
+    rule(ruleFn){
+     return api.rule((kind,cfg)=>{
+      const base=typeof ruleFn==='function'?ruleFn(kind,cfg):ruleFn;
+      const lines=Array.isArray(base)?base.filter(Boolean):base?[base]:[];
+      if(kind==='social'&&cfg?.qqApi?.enabled!==false){
+       lines.push('- 普通群聊闲聊和打招呼禁止顺手调用 qq_api_find 或 qq_api_call，也不要查系统/网关状态诊断接口；仅在明确需要查群公告、精华、群文件或主人明确要求群管理动作时再调用。');
+      }
+      return lines;
+     });
+    },
+   });
+  },
+ };
+}
 
 /** Select the original modules. Loading a module must not opt into its timer. */
 export function enableQQNativeModules(config){
@@ -31,8 +91,49 @@ const dayInZone = (at, zone = 'Asia/Shanghai') => {
 };
 
 /** The only additional QQ entry replaces the absent original manual web route. */
-export function createQQNative(options,getNative,{policy,now=Date.now}={}){
- const active=new AsyncLocalStorage(),contexts=new Map(),automaticFile=join(options.dataDir,'qq-native/automatic-social.json');let backend,busy=false;
+export function createQQNative(options,getNative,{policy,now=Date.now,groupHintCooldownMs=UNWHITELISTED_GROUP_HINT_COOLDOWN_MS}={}){
+ const active=new AsyncLocalStorage(),contexts=new Map(),unwhitelistedGroupHints=new Map(),automaticFile=join(options.dataDir,'qq-native/automatic-social.json');let backend,busy=false;
+ function observeGroupEvent(ev){
+  if(!ev||ev.post_type!=='message'||ev.message_type!=='group')return false;
+  const native=getNative?.(),cfg=native?.getConfig?.();
+  if(options.qq?.enabled!==true||!cfg?.enabled||cfg.dryRun)return false;
+  if(native.onebot?.state!=='connected')return false;
+  const conn=native.qqConnectionState?.();
+  if(conn&&conn.verified!==true)return false;
+  if(policy?.status?.()?.settings?.paused===true)return false;
+  const ownerQQ=String(cfg.ownerQQ??'').trim();
+  const botQQ=String(cfg.botQQ??'').trim();
+  const groupId=String(ev.group_id??'').trim();
+  const senderId=String(ev.user_id??'').trim();
+  if(!POSITIVE_QQ_RE.test(ownerQQ)||!POSITIVE_QQ_RE.test(botQQ)||!POSITIVE_QQ_RE.test(groupId)||!senderId)return false;
+  if(senderId!==ownerQQ||senderId===botQQ)return false;
+  if(!options.owners?.some(o=>o.channel==='qq'&&String(o.sender)===ownerQQ&&String(o.account)===botQQ))return false;
+  if((cfg.allow?.groups||[]).map(String).includes(groupId))return false;
+  const mentionedBot=Array.isArray(ev.message)
+   ? ev.message.some(seg=>seg?.type==='at'&&String(seg?.data?.qq??'')===botQQ)
+   : typeof ev.message==='string'&&new RegExp(`\\[CQ:at,[^\\]]*\\bqq=${botQQ}\\b[^\\]]*\\]`).test(ev.message);
+  if(!mentionedBot)return false;
+  const at=now();
+  const lastAt=unwhitelistedGroupHints.get(groupId)??0;
+  if(lastAt&&at-lastAt<groupHintCooldownMs)return false;
+  unwhitelistedGroupHints.set(groupId,at);
+  if(unwhitelistedGroupHints.size>200)unwhitelistedGroupHints.delete(unwhitelistedGroupHints.keys().next().value);
+  void (async()=>{
+   try{
+    let name=String(ev.group_name??'').trim();
+    if(!name&&typeof native.hub?.groupName==='function'){
+     try{name=String(await native.hub.groupName(groupId)??'').trim();}catch{}
+    }
+    const label=name&&name!==groupId?`群「${name}」（${groupId}）`:`群 ${groupId}`;
+    const text=`刚才在${label}看到你@我啦～不过这个群还没开白名单，所以我先没在群里出声。要不要我把这个群加进白名单呀？`;
+    const sent=await native.hub.sendText(`private:${ownerQQ}`,text);
+    if(sent)native.hub.noteSaid?.(`private:${ownerQQ}`,text);
+   }catch(error){
+    native.logger?.child?.('qq-native')?.warn?.(`未加白名单群 ${groupId} 主人私聊轻提示发送失败：`,error?.message??String(error));
+   }
+  })();
+  return false;
+ }
  const todayOf=(at=now())=>dayInZone(at,policy?.status?.().settings?.timezone??'Asia/Shanghai');
  function settleExpiredAutomatic(record,{persist=false}={}){
   if(!record||!['running','held'].includes(record.state))return record;
@@ -120,5 +221,5 @@ export function createQQNative(options,getNative,{policy,now=Date.now}={}){
    try{const result={...await social.run({force:true}),operationId:id};writeState(file,{operationId:id,state:'completed',result});return result;}
    catch(error){return {ok:false,operationId:id,state:'uncertain',message:'原空间互动未确认：'+error.message};}
   }});}
- return {status,socialTool,module:()=>qqSocialModule(originalSocial,ports),modelContext,tick:()=>backend.tick()};
+ return {status,socialTool,module:()=>qqSocialModule(originalSocial,ports),modelContext,tick:()=>backend.tick(),observeGroupEvent};
 }

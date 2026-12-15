@@ -228,3 +228,150 @@ test('Stage 2 US-006: QQ song send/file and Bili shot suppress automatic short v
  await until(()=>sent().length>beforeNormal&&ttsCalls>=1);
  assert.equal(ttsCalls,1,'Ordinary QQ turn still triggers automatic short voice when voiceChance=1');
 });
+
+test('R1-1: QQ defaults stickers.faces=false, strips <face:...> in text/voice without follow-up face message, and syncs live via companion_expression',{timeout:90000},async t=>{
+ // 1. Real companion fixture: legacy aurabot/config.json without faces=false starts with faces=false and omits <face:...> rule
+ const {mock,directory,bridge,data}=await linkedFixture(t,{expressions:true,loginDelayMs:0});
+ await until(()=>mock.calls.some(c=>c.action==='get_login_info'));
+ const cc='qq-faces-cc';
+ await bridge.request('create',{sessionId:cc,whalenestChatId:'dm-alice',cwd:directory.root,model:directory.options.model});
+ assert.equal((await bridge.request('companionStatus',{sessionId:cc})).expressions.settings.qqFacesEnabled,false);
+ assert.equal(JSON.parse(await readFile(join(data,'config.json'),'utf8')).stickers.faces,false,'Native aurabot config must sync stickers.faces=false by default');
+
+ const push=(id,text)=>mock.push({post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:id,time:Math.floor(Date.now()/1000),message:[{type:'text',data:{text}}],sender:{user_id:10000001,nickname:'主人'}});
+ const sent=()=>mock.calls.filter(c=>c.action==='send_private_msg');
+ const beforeOff=sent().length;
+ push(9961,'你好呀');
+ await until(()=>sent().length>beforeOff);
+ const traceFile=join(directory.root,'trace.jsonl');
+ let traces=(await readFile(traceFile,'utf8')).trim().split('\n').map(JSON.parse);
+ const qqTurnOff=traces.findLast(r=>r.messages.some(m=>m.source?.kind==='aurabot'&&JSON.stringify(m.content).includes('你好呀')));
+ assert.ok(qqTurnOff,'Expected QQ turn trace');
+ assert.equal(JSON.stringify(qqTurnOff).includes('<face:'),false,'QQ system prompt must omit <face:...> guide when qqFacesEnabled=false');
+
+ // 2. Toggle qqFacesEnabled=true via companion_expression -> live syncs native stickers.faces=true and restores <face:...> rule
+ await bridge.turn(cc,'enable-qq-faces',call('companion_expression',{action:'update',patch:{qqFacesEnabled:true}}));
+ assert.equal((await bridge.request('companionStatus',{sessionId:cc})).expressions.settings.qqFacesEnabled,true);
+ assert.equal(JSON.parse(await readFile(join(data,'config.json'),'utf8')).stickers.faces,true,'Enabling qqFacesEnabled must sync native stickers.faces=true');
+ const beforeOn=sent().length;
+ push(9962,'再打个招呼');
+ await until(()=>sent().length>beforeOn);
+ traces=(await readFile(traceFile,'utf8')).trim().split('\n').map(JSON.parse);
+ const qqTurnOn=traces.findLast(r=>r.messages.some(m=>m.source?.kind==='aurabot'&&JSON.stringify(m.content).includes('再打个招呼')));
+ assert.equal(JSON.stringify(qqTurnOn).includes('<face:'),true,'QQ system prompt must include <face:...> guide when qqFacesEnabled=true');
+
+ // Toggle back to false -> live syncs back to false
+ await bridge.turn(cc,'disable-qq-faces',call('companion_expression',{action:'update',patch:{qqFacesEnabled:false}}));
+ assert.equal(JSON.parse(await readFile(join(data,'config.json'),'utf8')).stickers.faces,false);
+
+ // 3. Direct Hub check: with faces=false, text strips <face:...> and voice does not send follow-up face message
+ const {createHub}=await import('../src/aurabot-hub.generated.mjs');
+ const {normalize}=await import('../vendor/aurabot/src/core/config.js');
+ const wavFile=join(directory.root,'face-voice.wav');
+ await writeFile(wavFile,await readFile(new URL('./fixtures/media/audio.wav',import.meta.url)));
+ const hubCfg=normalize({enabled:true,dryRun:false,botQQ:'20000002',ownerQQ:'10000001',workspaceDir:directory.root,voice:{enabled:true,autoChance:0,emojiSeparate:true},stickers:{faces:false,autoEnabled:false}});
+ const delivered=[];
+ const hub=createHub({
+  dsh:{get:()=>null},
+  getConfig:()=>hubCfg,
+  log:{info(){},warn(){},debug(){},error(){}},
+  onebot:{call:async(action,params)=>{if(action==='send_private_msg')delivered.push({action,params});return {message_id:'m-'+delivered.length};}},
+  stickers:{},
+  tts:{speak:async()=>({file:wavFile,engine:'fixture'})},
+ });
+ t.after(()=>hub.dispose());
+
+ await hub.deliver('private:10000001','晚安<face:呲牙>');
+ assert.equal(delivered.length,1);
+ assert.deepEqual(delivered[0].params.message,[{type:'text',data:{text:'晚安'}}]);
+ assert.equal(delivered[0].params.message.some(s=>s.type==='face'),false);
+
+ delivered.length=0;
+ await hub.deliver('private:10000001','<voice>晚安<face:呲牙></voice>');
+ assert.equal(delivered.length,1,'Voice reply with <face:...> must not send a follow-up QQ face message when faces=false');
+ assert.equal(delivered[0].params.message[0].type,'record');
+
+ delivered.length=0;
+ hubCfg.stickers.faces=true;
+ await hub.deliver('private:10000001','晚安<face:呲牙>');
+ assert.equal(delivered.length,1);
+ assert.equal(delivered[0].params.message.some(s=>s.type==='face'),true);
+});
+
+test('R1-2: QQ group multi-bubble replies allow at most one trailing automatic custom sticker while preserving guardrails',async t=>{
+ const {createHub}=await import('../src/aurabot-hub.generated.mjs');
+ const {normalize}=await import('../vendor/aurabot/src/core/config.js');
+ const {mkdtemp,mkdir,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const root=await mkdtemp(join(tmpdir(),'whalenest-r12-group-sticker-'));
+ const prevDir=process.env.AURABOT_DATA_DIR;
+ process.env.AURABOT_DATA_DIR=join(root,'aurabot');
+ t.after(async()=>{
+  if(prevDir===undefined)delete process.env.AURABOT_DATA_DIR;
+  else process.env.AURABOT_DATA_DIR=prevDir;
+  await rm(root,{recursive:true,force:true});
+ });
+ const stickerDir=join(root,'aurabot/stickers');
+ await mkdir(stickerDir,{recursive:true});
+ const gif=await readFile(new URL('./fixtures/media/animation.gif',import.meta.url));
+ await writeFile(join(stickerDir,'group-ok.gif'),gif);
+ const stickerItem={md5:'r12md5',name:'群聊庆祝',file:'group-ok.gif',tags:['庆祝']};
+ const cfg=normalize({enabled:true,dryRun:false,botQQ:'20000002',ownerQQ:'10000001',workspaceDir:root,
+  voice:{enabled:false,autoChance:0},stickers:{enabled:true,autoEnabled:true,autoChance:1,faces:false},
+  allow:{groups:['30000001']}});
+ const groupMsgs=[];
+ let failText=false;
+ const hub=createHub({
+  dsh:{get:()=>null},
+  getConfig:()=>cfg,
+  log:{info(){},warn(){},debug(){},error(){}},
+  onebot:{call:async(action,params)=>{
+   if(action==='send_group_msg'){
+    if(failText&&params.message.some(s=>s.type==='text'))throw new Error('simulated send failure');
+    groupMsgs.push(params.message);
+    return {message_id:'g-'+groupMsgs.length};
+   }
+   return {};
+  }},
+  stickers:{
+   match:()=>stickerItem,
+   segmentFor:()=>({type:'image',data:{file:'base64://'+gif.toString('base64')}}),
+   markUsed(){},
+  },
+  stickerDelivery:{
+   pickAuto:(_chatId,scene)=>scene?stickerItem:null,
+   send:async(_chatId,_item,_opts,send)=>{const r=await send();return {state:'confirmed',messageId:String(r.message_id)};},
+  },
+ });
+ t.after(()=>hub.dispose());
+
+ // 1. Group 2-bubble reply with stickerScene -> 2 text bubbles + 1 trailing custom sticker (max 1)
+ await hub.deliver('group:30000001','第一条气泡|||第二条气泡',{
+  stickerScene:{scene:'庆祝',topics:[],direction:''},
+  operationId:'r12-op-1',
+ });
+ assert.equal(groupMsgs.length,3,'Group 2-bubble reply must append 1 trailing custom sticker after bubbles confirm');
+ assert.equal(groupMsgs[0][0].type,'text');
+ assert.equal(groupMsgs[1][0].type,'text');
+ assert.equal(groupMsgs[2][0].type,'image');
+ assert.equal(groupMsgs.filter(m=>m.some(s=>s.type==='image')).length,1,'At most 1 custom sticker per turn');
+
+ // 2. Guardrail: manualMedia=true still blocks automatic sticker on multi-bubble group reply
+ groupMsgs.length=0;
+ await hub.deliver('group:30000001','手动媒体一|||手动媒体二',{
+  stickerScene:{scene:'庆祝',topics:[],direction:''},
+  manualMedia:true,
+  operationId:'r12-op-2',
+ });
+ assert.equal(groupMsgs.length,2,'manualMedia must still suppress automatic sticker');
+ assert.equal(groupMsgs.some(m=>m.some(s=>s.type==='image')),false);
+
+ // 3. Guardrail: delivery failure suppresses automatic sticker
+ groupMsgs.length=0;
+ failText=true;
+ await hub.deliver('group:30000001','失败气泡一|||失败气泡二',{
+  stickerScene:{scene:'庆祝',topics:[],direction:''},
+  operationId:'r12-op-3',
+ });
+ assert.equal(groupMsgs.some(m=>m.some(s=>s.type==='image')),false,'Failed text bubble must suppress automatic sticker');
+});

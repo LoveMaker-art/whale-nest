@@ -8,14 +8,14 @@ export {parseBiliJson} from './bili-json.mjs';
 
 export function createBiliHttp({getCookie=()=>'',fetchImpl=fetch,now=Date.now,deviceId=randomUUID(),getDeviceId=()=>deviceId,subtitleArchive,getAccountGeneration=()=>0}={}) {
  let keys,anonymousBuvid='';const subtitleFlights=new Map();
- const cookies=()=>{const value=getCookie();assert.ok(!/[\r\n]/.test(value),'Invalid cookie');return value+(anonymousBuvid&&!/(?:^|;\s*)buvid3=/.test(value)?(value?'; ':'')+'buvid3='+anonymousBuvid:'');};
+ const cookies=(anonymous=false)=>{const value=anonymous?'':getCookie();assert.ok(!/[\r\n]/.test(value),'Invalid cookie');return value+(anonymousBuvid&&!/(?:^|;\s*)buvid3=/.test(value)?(value?'; ':'')+'buvid3='+anonymousBuvid:'');};
  async function decode(response){
   const reader=response.body?.getReader();assert.ok(reader,'B 站返回空响应');let total=0;const chunks=[];
   try{while(true){const {value,done}=await reader.read();if(done)break;total+=value.byteLength;assert.ok(total<=8*1024*1024,'B 站响应超过8MiB');chunks.push(Buffer.from(value));}}catch(e){await reader.cancel().catch(()=>{});throw e;}
   return parseBiliJson(Buffer.concat(chunks).toString('utf8'));
  }
- async function raw(url,{method='GET',form,jsonBody,multipart,allowCodes=[],signal}={}){
-  const headers={'user-agent':UA,referer:'https://www.bilibili.com/',origin:'https://www.bilibili.com',cookie:cookies()};let body;
+ async function raw(url,{method='GET',form,jsonBody,multipart,allowCodes=[],signal,anonymous=false}={}){
+  const headers={'user-agent':UA,referer:'https://www.bilibili.com/',origin:'https://www.bilibili.com',cookie:cookies(anonymous)};let body;
   if(form){headers['content-type']='application/x-www-form-urlencoded';body=new URLSearchParams(form).toString();}
   else if(jsonBody){headers['content-type']='application/json';body=JSON.stringify(jsonBody);}
   else if(multipart)body=multipart;
@@ -25,23 +25,23 @@ export function createBiliHttp({getCookie=()=>'',fetchImpl=fetch,now=Date.now,de
   if(envelope.code!==0&&!allowCodes.includes(envelope.code))throw Object.assign(new Error('B 站业务错误 '+String(envelope.code)),{code:envelope.code,definitelyNotApplied:[-101,-111,-400,-403,-404].includes(envelope.code)});
   return envelope.data??{};
  }
- async function nav({signal}={}){const data=await raw('https://api.bilibili.com/x/web-interface/nav',{allowCodes:[-101],signal});
+ async function nav({signal,anonymous=false}={}){const data=await raw('https://api.bilibili.com/x/web-interface/nav',{allowCodes:[-101],signal,anonymous});
   if(data.wbi_img){const key=url=>String(url??'').split('/').at(-1).split('.')[0];keys={img:key(data.wbi_img.img_url),sub:key(data.wbi_img.sub_url),at:now()};}
   return {isLogin:data.isLogin===true,mid:String(data.mid??''),name:String(data.uname??'')};
  }
- async function ensureBuvid(signal){if(anonymousBuvid||/(?:^|;\s*)buvid3=/.test(cookies()))return;const data=await raw('https://api.bilibili.com/x/frontend/finger/spi',{signal});anonymousBuvid=String(data.b_3??'');}
- async function request(path,{params={},signed=false,host='api',...options}={}) {
+ async function ensureBuvid(signal,anonymous=false){if(anonymousBuvid||(!anonymous&&/(?:^|;\s*)buvid3=/.test(cookies())))return;const data=await raw('https://api.bilibili.com/x/frontend/finger/spi',{signal,anonymous});anonymousBuvid=String(data.b_3??'');}
+ async function request(path,{params={},signed=false,host='api',anonymous=false,...options}={}) {
   assert.ok(path.startsWith('/')&&!path.includes('://'),'Fixed API path required');
   const origin=host==='vc'?'https://api.vc.bilibili.com':'https://api.bilibili.com';let query;
-  if(signed){await ensureBuvid(options.signal);if(!keys||now()-keys.at>6*3600000)await nav({signal:options.signal});assert.ok(keys?.img&&keys?.sub,'未取得 WBI 签名信息');query=wbiSign(params,keys.img,keys.sub,now());}
+  if(signed){await ensureBuvid(options.signal,anonymous);if(!keys||now()-keys.at>6*3600000)await nav({signal:options.signal,anonymous});assert.ok(keys?.img&&keys?.sub,'未取得 WBI 签名信息');query=wbiSign(params,keys.img,keys.sub,now());}
   else query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)])).toString();
-  return raw(origin+path+(query?'?'+query:''),options);
+  return raw(origin+path+(query?'?'+query:''),{...options,anonymous});
  }
  const csrf=()=>{const value=cookies().split(/;\s*/).find(part=>part.startsWith('bili_jct='))?.slice(9);assert.ok(value,'B 站登录凭据缺少写操作校验信息');return value;};
  function auth(){assert.match(cookies(),/(?:^|;\s*)SESSDATA=.+/,'需要先登录 B 站');return csrf();}
- async function search(keyword,{limit=10,order='totalrank'}={}){
+ async function search(keyword,{limit=10,order='totalrank',anonymous=false,signal}={}){
   assert.ok(Number.isInteger(limit)&&limit>=1&&limit<=50&&['totalrank','click','pubdate','dm'].includes(order),'搜索数量或排序无效');const results=[],seen=new Set();
-  for(let page=1;page<=3&&results.length<limit;page++){const data=await request('/x/web-interface/wbi/search/type',{signed:true,params:{search_type:'video',keyword,order,page}});const rows=data.result??[];assert.ok(Array.isArray(rows),'搜索返回格式错误');
+  for(let page=1;page<=3&&results.length<limit;page++){const data=await request('/x/web-interface/wbi/search/type',{signed:true,anonymous,signal,params:{search_type:'video',keyword,order,page}});const rows=data.result??[];assert.ok(Array.isArray(rows),'搜索返回格式错误');
    for(const v of rows)if(!seen.has(v.bvid)){seen.add(v.bvid);results.push({bvid:v.bvid,aid:v.aid,title:String(v.title??'').replace(/<[^>]*>/g,''),author:v.author,desc:String(v.description??'').replace(/<[^>]*>/g,''),play:Number(v.play)||0,pubdate:Number(v.pubdate)*1000,duration:v.duration});}
    if(rows.length<20)break;
   }return results.slice(0,limit);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,rm,readFile,writeFile,chmod} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -325,4 +325,90 @@ test('P2-4: QQ img2img last prefers new image over quoted image in same message,
  assert.equal(streamCancelled,true,'Oversized stream must cancel reader immediately');
  assert.ok(pulledChunks<=12,`Stream must abort near 10 MiB without downloading all 30 MiB (pulled ${pulledChunks})`);
  assert.equal(getImageCalls,0,'Streaming size limit rejection must not retry via get_image');
+});
+
+test('R2: qq_draw_image falls back to options.media.ffmpeg when aurabot.bili.ffmpegPath is empty, and preserves an explicit valid ffmpegPath',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'whalenest-r2-ffmpeg-'));
+ const prevAurabotDir=process.env.AURABOT_DATA_DIR;
+ const prevPath=process.env.PATH;
+ t.after(async()=>{
+  if(prevAurabotDir===undefined)delete process.env.AURABOT_DATA_DIR;
+  else process.env.AURABOT_DATA_DIR=prevAurabotDir;
+  if(prevPath===undefined)delete process.env.PATH;
+  else process.env.PATH=prevPath;
+  await rm(root,{recursive:true,force:true});
+ });
+ const dataDir=join(root,'data');
+ await mkdir(join(dataDir,'aurabot'),{recursive:true});
+ process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+
+ // Create a >500 KiB valid PNG buffer (valid PNG header + padded bytes so mimeOf==='image/png' && length > 500 KiB)
+ const basePng=await readFile(new URL('./fixtures/media/image.png',import.meta.url));
+ const largePng=Buffer.concat([basePng,Buffer.alloc(550*1024,0)]);
+ assert.ok(largePng.length>500*1024);
+
+ // Create stub ffmpeg executables that record invocation and emit a small valid JPEG
+ const makeStubFfmpeg=async(name,marker)=>{
+  const script=join(root,name);
+  await writeFile(script,
+   `#!/bin/sh\n`+
+   `echo "${name}" >> "${marker}"\n`+
+   `cat > /dev/null\n`+
+   `printf '\\377\\330\\377\\340\\000\\020JFIF\\000\\001\\001\\000\\000\\001\\000\\001\\000\\000\\377\\331'\n`,
+   {mode:0o700});
+  await chmod(script,0o700);
+  return script;
+ };
+ const fallbackMarker=join(root,'fallback-called.txt');
+ const explicitMarker=join(root,'explicit-called.txt');
+ const fallbackFfmpeg=await makeStubFfmpeg('stub-media-ffmpeg',fallbackMarker);
+ const explicitFfmpeg=await makeStubFfmpeg('stub-explicit-ffmpeg',explicitMarker);
+
+ const qqRoute={channel:'qq',account:'20000002',sender:'10000001',conversation:'10000001',kind:'private'};
+ const onebot={state:'connected'};
+ const hub={
+  turnSendersAllOwner:()=>true,
+  canSeeImages:async()=>true,
+  sendSegments:async()=>({message_id:'qq-r2-img-1'}),
+ };
+ const admittedCalls=[];
+ const dsh={
+  attachments:{
+   admitPromptContent:async blocks=>{
+    admittedCalls.push(blocks);
+    return [{type:'image',attachment:{id:'att-shrunk-'+admittedCalls.length,mediaType:blocks[0].mediaType}}];
+   },
+  },
+ };
+
+ // 1. bili.ffmpegPath === '' and PATH empty -> must fall back to options.media.ffmpeg and return admitted attachment block
+ process.env.PATH='';
+ const cfgEmpty=normalize({enabled:true,dryRun:false,botQQ:'20000002',ownerQQ:'10000001',imageGen:{enabled:true,seeOwn:true},bili:{ffmpegPath:''}});
+ const options1={instanceId:'r2-fallback',dataDir,cwd:root,owners:[qqRoute],qq:{enabled:true},image:{enabled:true,model:'qwen-image-3.0'},media:{ffmpeg:fallbackFfmpeg}};
+ let factory1;
+ const adapter1=createImageAdapter({},options1,{
+  getConfig:()=>cfgEmpty,getNative:()=>({hub,onebot}),getRoute:()=>qqRoute,
+  client:{enabled:true,generate:async()=>largePng,recover:async()=>largePng},
+ });
+ adapter1.module().setup({core:{hub,local:{active:()=>false}},dsh,config:()=>cfgEmpty,lazy:()=>({addEvent(){}}),route(){},onDispose(){},log:{info(){},warn(){},debug(){}},tool(fn){factory1=fn;}});
+ const tool1=factory1({chat:{chatId:'private:10000001',kind:'private',userId:'10000001'},sessionId:'qq-r2-1'})[0];
+ const res1=await tool1.execute({prompt:'海边小鲸鱼'},actor('r2-1','请画一只海边小鲸鱼',{sessionId:'qq-r2-1',source:{kind:'aurabot',humanText:'请画一只海边小鲸鱼',speaker:{role:'owner',chat:'private'}}}));
+ assert.equal(res1.ok,true);
+ assert.equal(res1.image?.attachment?.id,'att-shrunk-1','>500 KiB painting must shrink via options.media.ffmpeg and register attachment');
+ assert.equal(admittedCalls[0][0].mediaType,'image/jpeg');
+ assert.match(await readFile(fallbackMarker,'utf8'),/stub-media-ffmpeg/,'Fallback options.media.ffmpeg executable must be invoked');
+
+ // 2. Explicit valid bili.ffmpegPath -> must be preferred over options.media.ffmpeg
+ const cfgExplicit=normalize({enabled:true,dryRun:false,botQQ:'20000002',ownerQQ:'10000001',imageGen:{enabled:true,seeOwn:true},bili:{ffmpegPath:explicitFfmpeg}});
+ let factory2;
+ const adapter2=createImageAdapter({},options1,{
+  getConfig:()=>cfgExplicit,getNative:()=>({hub,onebot}),getRoute:()=>qqRoute,
+  client:{enabled:true,generate:async()=>largePng,recover:async()=>largePng},
+ });
+ adapter2.module().setup({core:{hub,local:{active:()=>false}},dsh,config:()=>cfgExplicit,lazy:()=>({addEvent(){}}),route(){},onDispose(){},log:{info(){},warn(){},debug(){}},tool(fn){factory2=fn;}});
+ const tool2=factory2({chat:{chatId:'private:10000001',kind:'private',userId:'10000001'},sessionId:'qq-r2-2'})[0];
+ const res2=await tool2.execute({prompt:'星空小鲸鱼'},actor('r2-2','请画一只星空小鲸鱼',{sessionId:'qq-r2-2',source:{kind:'aurabot',humanText:'请画一只星空小鲸鱼',speaker:{role:'owner',chat:'private'}}}));
+ assert.equal(res2.ok,true);
+ assert.equal(res2.image?.attachment?.id,'att-shrunk-2');
+ assert.match(await readFile(explicitMarker,'utf8'),/stub-explicit-ffmpeg/,'Explicit valid bili.ffmpegPath must take precedence over options.media.ffmpeg');
 });

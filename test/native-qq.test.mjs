@@ -235,3 +235,115 @@ test('Stage 2 US-003 & US-006 native: failed QQ first turn preserves onboarding 
   assert.equal((await f.bridge.control('policyState')).qqOnboarding?.state,'skipped');
  }
 });
+
+test('R4-1: owner @ in unwhitelisted group sends throttled private hint without replying in group or auto-whitelisting',{timeout:60000},async t=>{
+ const {mock,bridge,data}=await linkedFixture(t,{loginDelayMs:0});
+ await until(()=>mock.calls.some(r=>r.action==='get_login_info'));
+ await bridge.control('nativeConfigure',{allow:{private:[],groups:['30000001']}});
+ const dmSent=()=>mock.calls.filter(r=>r.action==='send_private_msg'&&String(r.params.user_id)==='10000001');
+ const groupSent=()=>mock.calls.filter(r=>r.action==='send_group_msg');
+ const pushGroup=(groupId,userId,id,message)=>mock.push({
+  post_type:'message',message_type:'group',self_id:20000002,user_id:userId,group_id:groupId,message_id:id,
+  time:Math.floor(Date.now()/1000),message,sender:{user_id:userId,nickname:userId===10000001?'主人':'群友',role:'member'},
+ });
+
+ // 1. Owner @bot in unwhitelisted group -> 1 private hint with group ID, 0 group replies, whitelist untouched
+ pushGroup(904830926,10000001,6101,[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:' 在吗'}}]);
+ await until(()=>dmSent().length===1);
+ const hintText=dmSent()[0].params.message.filter(s=>s.type==='text').map(s=>s.data.text).join('');
+ assert.match(hintText,/904830926/,'private hint must include the unwhitelisted group ID');
+ assert.match(hintText,/白名单/,'private hint must mention whitelist');
+ await delay(200);
+ assert.equal(groupSent().length,0,'must remain silent in unwhitelisted group');
+ const cfgAfter=JSON.parse(await readFile(join(data,'config.json'),'utf8'));
+ assert.deepEqual(cfgAfter.allow.groups,['30000001'],'must never auto-add unwhitelisted group');
+
+ // 2. Repeat owner @bot in same group within 10 minutes -> throttled (no second hint)
+ pushGroup(904830926,10000001,6102,[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:' 再喊一次'}}]);
+ await delay(250);
+ assert.equal(dmSent().length,1,'same group must be throttled within 10m cooldown');
+ assert.equal(groupSent().length,0);
+
+ // 3. Non-owner @bot in another unwhitelisted group -> 0 notifications
+ pushGroup(904830927,10000003,6103,[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:' 群友喊一下'}}]);
+ // 4. Owner speaking WITHOUT @bot in another unwhitelisted group -> 0 notifications
+ pushGroup(904830928,10000001,6104,[{type:'text',data:{text:' 没艾特机器人'}}]);
+ await delay(250);
+ assert.equal(dmSent().length,1,'non-owner @ and non-@ messages must never trigger hints');
+ assert.equal(groupSent().length,0);
+
+ // 5. Paused state -> 0 notifications even when owner @bot in a new unwhitelisted group
+ await bridge.control('policyConfigure',{paused:true});
+ pushGroup(904830929,10000001,6105,[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:' 暂停时喊一下'}}]);
+ await delay(250);
+ assert.equal(dmSent().length,1,'paused state must suppress unwhitelisted group hints');
+ await bridge.control('policyConfigure',{paused:false});
+
+ // 6. Whitelisted group -> normal group reply, NO whitelist hint
+ pushGroup(30000001,10000001,6106,[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:' 白名单群里喊一下'}}]);
+ await until(()=>groupSent().length>=1);
+ assert.equal(dmSent().length,1,'whitelisted group must not trigger whitelist hint');
+});
+
+test('R4-2: QQ group chat blocks diagnostic qq_api actions while keeping normal group queries and owner private calls',{timeout:60000},async t=>{
+ const {mock,directory,bridge}=await linkedFixture(t,{nativeModules:true,loginDelayMs:0});
+ await until(()=>mock.calls.some(r=>r.action==='get_login_info'));
+ const diagGroups=['30000001','30000002','30000003'];
+ const allowGroups=[...diagGroups,'30000004','30000005'];
+ await bridge.control('nativeConfigure',{allow:{private:[],groups:allowGroups}});
+ const groupSent=()=>mock.calls.filter(r=>r.action==='send_group_msg');
+ const dmSent=()=>mock.calls.filter(r=>r.action==='send_private_msg');
+ const readTrace=async()=>(await readFile(join(directory.root,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+ let id=6200;
+
+ // Group chat: owner invokes diagnostic actions (distinct groups so groupBuf older history does not shadow FOUNDATION_TOOL)
+ const blockedActions=['get_status','get_online_clients','get_version_info'];
+ for(let i=0;i<blockedActions.length;i++){
+  const action=blockedActions[i],gid=Number(diagGroups[i]);
+  const n=groupSent().length;
+  mock.push({
+   post_type:'message',message_type:'group',self_id:20000002,user_id:10000001,group_id:gid,message_id:++id,
+   time:Math.floor(Date.now()/1000),
+   message:[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:'群里查诊断 '+call('qq_api_call',{action,param:'{}'})}}],
+   sender:{user_id:10000001,nickname:'主人',role:'owner'},
+  });
+  await until(()=>groupSent().length>n);
+  assert.equal(mock.calls.filter(c=>c.action===action).length,0,`group chat must block OneBot ${action}`);
+ }
+ const groupTrace=(await readTrace()).findLast(r=>r.messages.some(m=>m.source?.kind==='aurabot'&&m.source?.speaker?.chat==='group'));
+ assert.match(JSON.stringify(groupTrace.messages),/系统诊断接口/,'group diagnostic refusal should explain why');
+ assert.match(JSON.stringify(groupTrace.messages.filter(m=>m.role==='system')),/普通群聊闲聊.*qq_api_find/,'social rules must forbid casual qq_api calls');
+
+ // Group chat: normal group notice query still works
+ const nNotice=groupSent().length;
+ mock.push({
+  post_type:'message',message_type:'group',self_id:20000002,user_id:10000001,group_id:30000004,message_id:++id,
+  time:Math.floor(Date.now()/1000),
+  message:[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:'查群公告 '+call('qq_api_call',{action:'_get_group_notice',param:JSON.stringify({group_id:30000004})})}}],
+  sender:{user_id:10000001,nickname:'主人',role:'owner'},
+ });
+ await until(()=>groupSent().length>nNotice);
+ assert.equal(mock.calls.filter(c=>c.action==='_get_group_notice').length,1,'normal group notice query must remain allowed');
+
+ // Group chat: owner-requested set_group_card still works
+ const nCard=groupSent().length;
+ mock.push({
+  post_type:'message',message_type:'group',self_id:20000002,user_id:10000001,group_id:30000005,message_id:++id,
+  time:Math.floor(Date.now()/1000),
+  message:[{type:'at',data:{qq:'20000002'}},{type:'text',data:{text:'改群名片 '+call('qq_api_call',{action:'set_group_card',param:JSON.stringify({group_id:30000005,user_id:10000001,card:'新名片'})})}}],
+  sender:{user_id:10000001,nickname:'主人',role:'owner'},
+ });
+ await until(()=>groupSent().length>nCard);
+ assert.equal(mock.calls.filter(c=>c.action==='set_group_card').length,1,'owner-requested group card update must remain allowed');
+
+ // Owner private chat: get_status still works
+ const nDm=dmSent().length;
+ mock.push({
+  post_type:'message',message_type:'private',sub_type:'friend',self_id:20000002,user_id:10000001,message_id:++id,
+  time:Math.floor(Date.now()/1000),
+  message:[{type:'text',data:{text:'私聊查状态 '+call('qq_api_call',{action:'get_status',param:'{}'})}}],
+  sender:{user_id:10000001,nickname:'主人'},
+ });
+ await until(()=>dmSent().length>nDm);
+ assert.equal(mock.calls.filter(c=>c.action==='get_status').length,1,'owner private chat must retain get_status');
+});

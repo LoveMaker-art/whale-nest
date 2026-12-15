@@ -320,3 +320,44 @@ test('Stage 2 US-003: non-Chinese/Latin replies skip automatic Chinese TTS and f
  assert.equal(r2.replacementText,'');
  assert.equal(policy.status().onboarding.firstVoiceDone,true);
 });
+
+test('R1-1: qqFacesEnabled defaults to false for new and legacy configs, projects to stickers.faces, and toggles via companion_expression',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'whalenest-qq-faces-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
+ const route={channel:'clawchat',account:'agent',sender:'owner',kind:'private',conversation:'chat'};
+ const options={instanceId:'qq-faces',dataDir,cwd:root,owners:[route],clawchat:{route},expressions:{enabled:true}};
+ const cfg=normalize({mood:{enabled:true,judge:false},stickers:{caption:false,faces:true},dryRun:true});
+ assert.equal(cfg.stickers.faces,true,'Upstream normalize defaults stickers.faces to true');
+
+ // 1. Fresh config defaults qqFacesEnabled=false and projects stickers.faces=false
+ const settings=createExpressionSettings(options,cfg);
+ assert.equal(settings.read().qqFacesEnabled,false);
+ assert.equal(settings.project(cfg,{paused:false}).stickers.faces,false);
+
+ // 2. Legacy settings.json missing qqFacesEnabled also defaults to false
+ await mkdir(join(dataDir,'expressions'),{recursive:true});
+ await writeFile(join(dataDir,'expressions/settings.json'),JSON.stringify({enabled:true,voiceEnabled:true,stickersEnabled:true,voiceChance:0.15,stickerChance:0.3,voiceMaxChars:80}));
+ const legacySettings=createExpressionSettings(options,cfg);
+ assert.equal(legacySettings.read().qqFacesEnabled,false);
+ assert.equal(legacySettings.project(cfg,{paused:false}).stickers.faces,false);
+
+ // 3. companion_expression tool exposes and persists qqFacesEnabled toggle
+ const expressions=await createExpressions({},options,{getConfig:()=>cfg,mood:createMood({getConfig:()=>cfg}),policy:{status:()=>({settings:{paused:false}})},settings:legacySettings});
+ t.after(()=>expressions.dispose());
+ const tool=expressions.tools(route,'session').find(x=>x.name==='companion_expression');
+ assert.equal(tool.parameters.properties.patch.properties.qqFacesEnabled?.type,'boolean');
+ const manualExec={callId:'expr-1',agent:{id:'session',session:{seq:1,eventAt:n=>n===0?{type:'user/message',data:{message:{source:{kind:'user',connectInputId:'u1'},content:[{type:'text',text:'把QQ小黄脸打开'}]}}}:{type:'assistant/message',data:{message:{content:[{type:'tool-call',id:'expr-1'}]}}}}}};
+ const enabledRes=await tool.execute({action:'update',patch:{qqFacesEnabled:true}},manualExec);
+ assert.equal(enabledRes.ok,true);
+ assert.equal(enabledRes.settings.qqFacesEnabled,true);
+ assert.equal(legacySettings.project(cfg,{paused:false}).stickers.faces,true);
+ // Reload from disk verifies persistence
+ assert.equal(createExpressionSettings(options,cfg).read().qqFacesEnabled,true);
+ assert.equal(createExpressionSettings(options,cfg).project(cfg,{paused:false}).stickers.faces,true);
+ // Turn back off
+ const disabledRes=await tool.execute({action:'update',patch:{qqFacesEnabled:false}},manualExec);
+ assert.equal(disabledRes.settings.qqFacesEnabled,false);
+ assert.equal(createExpressionSettings(options,cfg).project(cfg,{paused:false}).stickers.faces,false);
+ // Non-boolean rejected
+ assert.throws(()=>legacySettings.configure({qqFacesEnabled:'yes'}),/Invalid expression switch/);
+});

@@ -196,7 +196,7 @@ async function buildBackgroundSources(provenance) {
           }`);
   hub = replace(hub, "    if (opts.simulate) return items\n    // 一条都没发出去", `    if (opts.simulate) return items
     if (opts.stickerScene && !opts.manualMedia && !opts.backgroundJob && normalReplyConfirmed && !failures.length &&
-        !(inGroup && items.length >= 2) && items.every(item => item.kind === 'text' || item.kind === 'voice')) {
+        items.every(item => item.kind === 'text' || item.kind === 'voice')) {
       const sticker = stickerDelivery?.pickAuto(chatId, opts.stickerScene)
       const result = sticker && await sendSticker(chatId, sticker, undefined, undefined, { operationId: opts.operationId, automatic: true })
       if (result?.state === 'confirmed') items = [...items, { kind: 'sticker', value: sticker }]

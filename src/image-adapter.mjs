@@ -123,7 +123,20 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
    }
    const turn=stickerTurn(exec,options,route,String(sessionId));return deliver(route,String(sessionId),args.file,'whalenest-painting-send-'+hash([options.instanceId,routeKey(route),String(sessionId),String(turn.message.id??turn.message.source.connectInputId),args.file]),exec.signal);
   }});}
- function module(){return {...originalModule,setup(api){return originalModule.setup({...api,imagePorts:ports,tool(factory){return api.tool(where=>{
+ function resolveFfmpegPath(configured){
+  const own=String(configured??'').trim();
+  if(own&&existsSync(own))return own;
+  const fallback=String(options.media?.ffmpeg??'').trim();
+  return fallback||own;
+ }
+ function module(){return {...originalModule,setup(api){
+  const config=()=>{
+   const cfg=api.config();
+   const ffmpegPath=resolveFfmpegPath(cfg?.bili?.ffmpegPath);
+   if(!ffmpegPath||ffmpegPath===cfg?.bili?.ffmpegPath)return cfg;
+   return {...cfg,bili:{...cfg?.bili,ffmpegPath}};
+  };
+  return originalModule.setup({...api,config,imagePorts:ports,tool(factory){return api.tool(where=>{
    const result=factory(where);return (Array.isArray(result)?result:[result]).filter(Boolean).map(t=>({...t,description:'仅在主人本轮明确想画图或改图时调用平台图像模型（支持各种自然说法如「来张海边日落」「把背景换成星空」；若主人只是闲聊、转述他人话语、询问功能或明确禁止画图则绝不调用）。主人要求排除的对象/元素请直接明确写进prompt。一次一张，产生实际图像用量；image只用当前会话last/quote或已保存作品文件名。先保存作品，再发回当前会话；状态未知不重新生成，用companion_paintings查询或恢复已有结果。保留原shape构图选择。',output:{...t.output,render(args,value){return [{type:'text',text:JSON.stringify({ok:value.ok,generated:value.generated,saved:value.saved,state:value.state,file:value.file,operationId:value.operationId,messageId:value.messageId,note:'state=confirmed表示平台已确认发送；能否把图片交给模型看是另一件事，不能据此补发'})},...t.output.render(args,value)];}}}));
   });}});}};}
  return {ports,module,managementTool,status,adaptTool:t=>({...t,name:'draw_image'}),client};

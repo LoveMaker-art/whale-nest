@@ -88,9 +88,9 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
   }
   function tools(route,sessionId) {
     authorize(route);
-    return [defineTool({name:'companion_expression',description:'主人管理心情驱动的自动语音与表情。action=status查看；action=update，patch可设enabled/voiceEnabled/stickersEnabled布尔开关、voiceChance/stickerChance基础概率0..1、voiceMaxChars自动朗读上限1..80。不开启后台活动或模型判心情。',
+    return [defineTool({name:'companion_expression',description:'主人管理心情驱动的自动语音与表情。action=status查看；action=update，patch可设enabled/voiceEnabled/stickersEnabled/qqFacesEnabled布尔开关（qqFacesEnabled控制QQ系统小黄脸，默认false关闭，仅主人明确要求开启时设为true）、voiceChance/stickerChance基础概率0..1、voiceMaxChars自动朗读上限1..80。不开启后台活动或模型判心情。',
       render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}],
-      properties:{action:str('status/update'),patch:{type:'object',properties:{enabled:{type:'boolean'},voiceEnabled:{type:'boolean'},stickersEnabled:{type:'boolean'},voiceChance:{type:'number'},stickerChance:{type:'number'},voiceMaxChars:{type:'integer'}},additionalProperties:false}},
+      properties:{action:str('status/update'),patch:{type:'object',properties:{enabled:{type:'boolean'},voiceEnabled:{type:'boolean'},stickersEnabled:{type:'boolean'},qqFacesEnabled:{type:'boolean'},voiceChance:{type:'number'},stickerChance:{type:'number'},voiceMaxChars:{type:'integer'}},additionalProperties:false}},
       execute(args,exec){requireManualOwnerTurn(exec);assert.ok(['status','update'].includes(args.action??'status'),'Unknown expression action');return args.action==='update'?configure(args.patch??{}):{ok:true,...status()};}}),
     stickers.tool(route,sessionId)];
   }

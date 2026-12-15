@@ -233,7 +233,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       modules: Object.fromEntries(BUILTINS.map(m => [m.id, { enabled: enabledModules.has(m.id) }])),
       mood: { enabled: true, judge: false },
       voice: {autoChance:options.expressions?.voiceChance??0.15,autoMaxChars:options.expressions?.voiceMaxChars??80},
-      stickers: {autoChance:options.expressions.stickerChance,collect:false,caption:false},
+      stickers: {autoChance:options.expressions.stickerChance,faces:false,collect:false,caption:false},
       memory: { enabled: true, dailyConsolidate: options.memory?.automatic === true, shortTerm: false,
         extractIdleMinutes: options.memory?.automatic ? options.memory.extractIdleMinutes ?? 30 : 0,
         ...(options.memory?.consolidateTimes ? { consolidateTimes: options.memory.consolidateTimes } : {}),
@@ -248,6 +248,10 @@ export async function createCompanion(ctx, options, ports = {}) {
     if(options.image?.enabled)cfg=saveConfig({...cfg,modules:{...cfg.modules,imagegen:{...cfg.modules?.imagegen,enabled:true}},imageGen:{...cfg.imageGen,enabled:true,img2img:true,ownerOnly:true,size:options.image.size??'1024x1024'}});
     if(cfg.song?.enabled)cfg=saveConfig({...cfg,song:{...cfg.song,enabled:false}});
     if(options.singing?.enabled)cfg=saveConfig({...cfg,modules:{...cfg.modules,song:{...cfg.modules?.song,enabled:true,useBuiltin:true}}});
+    const configuredFfmpeg=String(cfg.bili?.ffmpegPath??'').trim();
+    const mediaFfmpeg=String(options.media?.ffmpeg??'').trim();
+    if(mediaFfmpeg&&existsSync(mediaFfmpeg)&&(!configuredFfmpeg||!existsSync(configuredFfmpeg)))
+      cfg=saveConfig({...cfg,bili:{...cfg.bili,ffmpegPath:mediaFfmpeg}});
     if(options.qq?.nativeModules)cfg=saveConfig(enableQQNativeModules(cfg));
     assert.ok(!cfg.enabled || options.qq?.enabled === true, 'QQ requires explicit channel configuration');
     if(cfg.enabled)assert.ok(options.owners.some(owner=>owner.channel==='qq'&&owner.sender===cfg.ownerQQ&&owner.account===cfg.botQQ),
@@ -259,7 +263,16 @@ export async function createCompanion(ctx, options, ports = {}) {
     const memoryAdapter = createMemoryAdapter(ctx,{...options,memoryPersonId:ownerId},policy);
     const getConfig = () => native?.getConfig() ?? cfg;
     const qqNative=createQQNative(options,()=>native,{policy,now:ports.now});
-    const expressionSettings=createExpressionSettings(options,cfg);
+    const syncQQFaces=settings=>{
+      const faces=Boolean(settings?.qqFacesEnabled);
+      if(native){
+        const current=native.getConfig();
+        if(current.stickers?.faces!==faces)native.setConfig({...current,stickers:{...current.stickers,faces}});
+      }
+    };
+    const expressionSettings=createExpressionSettings(options,cfg,{onChange:syncQQFaces});
+    const expectedQQFaces=Boolean(expressionSettings.read().qqFacesEnabled);
+    if(cfg.stickers?.faces!==expectedQQFaces)cfg=saveConfig({...cfg,stickers:{...cfg.stickers,faces:expectedQQFaces}});
     const voice=createVoiceAdapter(ctx,options,{getConfig,setConfig:value=>native.setConfig(value),getNative:()=>native,expressionSettings,policy});
     const stickerSelection=createStickerSelection(options,{getConfig,settings:expressionSettings,policy,
       mood:()=>modules?.use('mood')?.effects()??{sticker:1},store:()=>modules?.use('stickers'),random:ports.random,now:ports.now});

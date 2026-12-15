@@ -760,3 +760,184 @@ for script in ('serve-qq-gateway.py', 'stop-qq-desktop.py', 'qq-pre-stop.py'):
  assert.equal(JSON.parse(stopRes.stdout).state,'stopped');
  assert.deepEqual(findBytecode(tempDeploy),[],'Direct invocation of stop-qq-desktop.py without -B must not create __pycache__ or *.pyc');
 });
+
+test('R5: serve-qq-gateway waits for SnowLuma PID discovery, retries transient /load failures, and fails cleanly on early QQ exit or retry exhaustion',()=>{
+ const scriptPath=fileURLToPath(new URL('../deploy/serve-qq-gateway.py',import.meta.url));
+ const helperDir=fileURLToPath(new URL('../deploy',import.meta.url));
+ const code=`import importlib.util, json, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[2])
+spec = importlib.util.spec_from_file_location('serve_qq_gateway', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+assert hasattr(mod, 'attach_managed_qq'), 'serve-qq-gateway.py must define attach_managed_qq'
+src = Path(sys.argv[1]).read_text()
+assert 'attach_managed_qq(' in src, '__main__ must call attach_managed_qq instead of unguarded /load'
+
+class FakeProc:
+    def __init__(self, pid, exit_after=None):
+        self.pid = pid
+        self.exit_after = exit_after
+        self.polls = 0
+    def poll(self):
+        self.polls += 1
+        if self.exit_after is not None and self.polls >= self.exit_after:
+            return 1
+        return None
+
+def run_stub(handler_factory):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler_factory)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f'http://127.0.0.1:{server.server_port}/api/'
+
+# 1. Race recovery: 1st GET /processes misses PID -> 2nd finds PID -> 1st /load returns 500 -> 2nd returns success:false -> 3rd succeeds
+events = []
+state = {'gets': 0, 'loads': 0}
+class RaceHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_args): pass
+    def do_GET(self):
+        assert self.headers.get('x-snowluma-token') == 'tok-race'
+        events.append(('GET', self.path))
+        state['gets'] += 1
+        payload = {'list': []} if state['gets'] == 1 else {'list': [{'pid': 43210, 'connected': False}]}
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header('content-type', 'application/json')
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        assert self.headers.get('x-snowluma-token') == 'tok-race'
+        self.rfile.read(int(self.headers.get('content-length') or 0))
+        events.append(('POST', self.path))
+        state['loads'] += 1
+        if state['loads'] == 1:
+            body = b'{"error":"not ready"}'
+            self.send_response(500)
+            self.send_header('content-type', 'application/json')
+            self.send_header('content-length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        payload = {'success': False, 'message': 'transient'} if state['loads'] == 2 else {'success': True}
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header('content-type', 'application/json')
+        self.send_header('content-length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server, base_url = run_stub(RaceHandler)
+try:
+    call_api = lambda route, data=None, token=None, timeout=10: mod.api(route, data=data, token=token, timeout=timeout, base_url=base_url)
+    res = mod.attach_managed_qq(
+        FakeProc(43210), FakeProc(54321), 'tok-race',
+        call_api=call_api,
+        discovery_timeout=5.0, discovery_interval=0.02,
+        load_attempts=4, load_retry_delay=0.02,
+    )
+    assert res.get('success') is True, res
+    assert events == [
+        ('GET', '/api/processes'),
+        ('GET', '/api/processes'),
+        ('POST', '/api/processes/43210/load'),
+        ('POST', '/api/processes/43210/load'),
+        ('POST', '/api/processes/43210/load'),
+    ], events
+finally:
+    server.shutdown()
+    server.server_close()
+
+# 2. Early QQ process exit during discovery aborts immediately without waiting full timeout
+counters = {'empty_gets': 0, 'fail_loads': 0}
+class EmptyHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_args): pass
+    def do_GET(self):
+        counters['empty_gets'] += 1
+        body = json.dumps({'list': []}).encode()
+        self.send_response(200)
+        self.send_header('content-type', 'application/json')
+        self.end_headers()
+        self.wfile.write(body)
+
+server2, base_url2 = run_stub(EmptyHandler)
+try:
+    call_api2 = lambda route, data=None, token=None, timeout=10: mod.api(route, data=data, token=token, timeout=timeout, base_url=base_url2)
+    try:
+        mod.attach_managed_qq(
+            FakeProc(43210, exit_after=2), FakeProc(54321), 'tok-exit',
+            call_api=call_api2,
+            discovery_timeout=10.0, discovery_interval=0.02,
+            load_attempts=3, load_retry_delay=0.02,
+        )
+        raise AssertionError('Expected RuntimeError on early QQ exit')
+    except RuntimeError as err:
+        assert 'exited' in str(err).lower(), str(err)
+    assert counters['empty_gets'] <= 2, f"Expected fast abort on early QQ exit, got {counters['empty_gets']} polls"
+finally:
+    server2.shutdown()
+    server2.server_close()
+
+# 3. Exhausting /load retries raises RuntimeError cleanly
+class AlwaysFailLoadHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_args): pass
+    def do_GET(self):
+        body = json.dumps({'list': [{'pid': 43210, 'connected': False}]}).encode()
+        self.send_response(200)
+        self.send_header('content-type', 'application/json')
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get('content-length') or 0))
+        counters['fail_loads'] += 1
+        body = b'{"error":"still broken"}'
+        self.send_response(500)
+        self.send_header('content-type', 'application/json')
+        self.send_header('content-length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server3, base_url3 = run_stub(AlwaysFailLoadHandler)
+try:
+    call_api3 = lambda route, data=None, token=None, timeout=10: mod.api(route, data=data, token=token, timeout=timeout, base_url=base_url3)
+    try:
+        mod.attach_managed_qq(
+            FakeProc(43210), FakeProc(54321), 'tok-fail',
+            call_api=call_api3,
+            discovery_timeout=5.0, discovery_interval=0.02,
+            load_attempts=3, load_retry_delay=0.02,
+        )
+        raise AssertionError('Expected RuntimeError on retry exhaustion')
+    except RuntimeError:
+        pass
+    assert counters['fail_loads'] == 3, f"Expected exactly 3 load attempts, got {counters['fail_loads']}"
+finally:
+    server3.shutdown()
+    server3.server_close()
+
+# 4. Discovery timeout raises cleanly when PID never appears
+server4, base_url4 = run_stub(EmptyHandler)
+try:
+    call_api4 = lambda route, data=None, token=None, timeout=10: mod.api(route, data=data, token=token, timeout=timeout, base_url=base_url4)
+    try:
+        mod.attach_managed_qq(
+            FakeProc(43210), FakeProc(54321), 'tok-timeout',
+            call_api=call_api4,
+            discovery_timeout=0.06, discovery_interval=0.02,
+            load_attempts=3, load_retry_delay=0.02,
+        )
+        raise AssertionError('Expected RuntimeError on discovery timeout')
+    except RuntimeError as err:
+        assert 'discover' in str(err).lower(), str(err)
+finally:
+    server4.shutdown()
+    server4.server_close()
+
+print('R5 attach race tests passed')
+`;
+ const result=spawnSync('python3',['-B','-c',code,scriptPath,helperDir],{encoding:'utf8',timeout:15000});
+ assert.equal(result.status,0,result.stdout+result.stderr);
+});

@@ -418,3 +418,81 @@ test('ClawChat expressions afterReply delivers tier-2 direction-fallback sticker
   assert.equal(sent.length, 1, 'Tier-2 direction-fallback sticker must be delivered on ClawChat afterReply');
   assert.equal(markUsedCount, 1);
 });
+
+test('guide() includes turn marker on consecutive drawn turns to bypass runtime-context dedup, keeps undrawn empty, and fallbackDecision matches 本鱼', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'whalenest-sticker-r2-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  const stickerDir = join(dataDir, 'aurabot/stickers');
+  await mkdir(stickerDir, { recursive: true });
+  await writeFile(join(stickerDir, 'fixture.png'), 'fixture');
+  const prev = process.env.AURABOT_DATA_DIR;
+  process.env.AURABOT_DATA_DIR = join(dataDir, 'aurabot');
+  t.after(() => {
+    if (prev === undefined) delete process.env.AURABOT_DATA_DIR;
+    else process.env.AURABOT_DATA_DIR = prev;
+  });
+
+  const route = { channel: 'clawchat', account: 'agent', sender: 'owner', kind: 'private', conversation: 'dm-owner' };
+  const options = { instanceId: 'sticker-r2', dataDir, cwd: root, owners: [route], clawchat: { route }, expressions: { enabled: true, stickerChance: 0.5 } };
+  const cfg = normalize({ botQQ: '20000002', stickers: { enabled: true, autoEnabled: true, autoChance: 0.5, caption: false }, dryRun: true });
+  const settings = createExpressionSettings(options, cfg);
+  const policy = { status: () => ({ settings: { paused: false } }) };
+  const items = [
+    { md5: 'moyu-1', name: '摸鱼', file: 'fixture.png', tags: ['熟人玩笑', '摸鱼', '上班', '划水', '大肥鱼自己'] },
+  ];
+  const store = { library: () => ({ items }) };
+  let drawVal = 0;
+  const selection = createStickerSelection(options, {
+    getConfig: () => cfg,
+    settings,
+    policy,
+    mood: () => ({ sticker: 1 }),
+    store: () => store,
+    random: () => drawVal,
+  });
+
+  // Consecutive drawn turns emit distinct turn-tagged guidance headers
+  selection.prepare('multi', 1, ['今天好开心']);
+  const g1 = selection.guide('multi');
+  assert.ok(g1.startsWith('本轮已抽中自动配表情（第 1 轮）。'), `Turn 1 guide should include turn number: ${g1.slice(0, 40)}`);
+  assert.equal(selection.guide('multi'), g1, 'Same turn should remain stable across repeated guide() reads');
+
+  selection.prepare('multi', 2, ['再来聊会儿']);
+  const g2 = selection.guide('multi');
+  assert.ok(g2.startsWith('本轮已抽中自动配表情（第 2 轮）。'), `Turn 2 guide should include turn number: ${g2.slice(0, 40)}`);
+  assert.notEqual(g2, g1, 'Consecutive drawn turns must produce different guide strings to refresh DSH runtime-context');
+  assert.equal(g2.includes('大肥鱼'), false, 'guide() must never expose 大肥鱼');
+
+  // Undrawn turn still returns empty string so KV cache is untouched
+  drawVal = 0.99;
+  selection.prepare('multi', 3, ['普通聊天']);
+  assert.equal(selection.guide('multi'), '', 'Undrawn turn must return empty string');
+
+  // Null/undefined turn falls back cleanly without emitting 第 null/undefined 轮
+  drawVal = 0;
+  selection.prepare('multi', null, ['普通聊天']);
+  const gNull = selection.guide('multi');
+  assert.ok(gNull.startsWith('本轮已抽中自动配表情。'), `Null turn should omit turn marker cleanly: ${gNull.slice(0, 40)}`);
+
+  // Without store, guide() still includes the turn marker when drawn
+  const noStoreSelection = createStickerSelection(options, {
+    getConfig: () => cfg,
+    settings,
+    policy,
+    mood: () => ({ sticker: 1 }),
+    random: () => 0,
+  });
+  noStoreSelection.prepare('nostore', 4, ['聊会儿天']);
+  assert.ok(noStoreSelection.guide('nostore').startsWith('本轮已抽中自动配表情（第 4 轮）。'));
+
+  // fallbackDecision recognizes 本鱼 as 大肥鱼自己 signal when model omits sticker frame
+  selection.prepare('fb', 5, ['上班好累想摸鱼']);
+  await Array.fromAsync(selection.stream({ sessionId: 'fb' }, async function* () {
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: '本鱼也在偷偷摸鱼呢' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  }));
+  const fbDecision = selection.scene('fb', 5);
+  assert.deepEqual(fbDecision, { scene: '熟人玩笑', direction: '大肥鱼自己', topics: ['摸鱼'] });
+  assert.equal(selection.pick(route, fbDecision, store)?.md5, 'moyu-1');
+});

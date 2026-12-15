@@ -57,7 +57,7 @@ function relevance(item,decision,{relaxDirection=false}={}) {
 const fallbackScenes = new Set(['熟人玩笑','吃喝','音乐','休闲','晚安','节日','庆祝','问候','感谢']);
 const fallbackGuards = /没(?:有)?在|不用|不要|不想|不必|并没|只是.{0,5}(?:提到|引用)|难过|痛苦|去世|崩溃|委屈|生病|抑郁|求助/;
 const roleSignals = {
-  大肥鱼自己:/我|大肥鱼|小鲸鱼/,
+  大肥鱼自己:/我|本鱼|大肥鱼|小鲸鱼/,
   给对方:/祝你|恭喜你|送你|给你|为你|谢谢你/,
   一起:/一起|我们|咱们/,
   围观:/围观|吃瓜|看戏/,
@@ -236,9 +236,13 @@ export function createStickerSelection(options,{getConfig,settings,policy,mood,s
     },
     forget(id){ active.delete(id); },
     guide(id) {
-      if(!active.get(id)?.attempt)return '';
+      const round=active.get(id);
+      if(!round?.attempt)return '';
+      const header=round.turn!=null
+        ?guidance.replace('本轮已抽中自动配表情。',`本轮已抽中自动配表情（第 ${round.turn} 轮）。`)
+        :guidance;
       const items=guideStore?.()?.library().items;
-      if(!items)return guidance;
+      if(!items)return header;
       const terms=new Map();
       const sceneDirs=new Map();
       for(const item of items){
@@ -261,7 +265,7 @@ export function createStickerSelection(options,{getConfig,settings,policy,mood,s
         const dirSuffix=availableDirs.length?'（方向：'+availableDirs.join('/')+'）':'';
         return scene+'：'+[...topics].join('、')+dirSuffix;
       }).join('\n');
-      return guidance+'\n'+(vocabulary||'图库没有可用场景，请跳过。');
+      return header+'\n'+(vocabulary||'图库没有可用场景，请跳过。');
     },
     scene(id,turn) {
       const round=active.get(id);

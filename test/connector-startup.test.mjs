@@ -6,6 +6,7 @@ import {tmpdir,hostname} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {nativeSdkProfile,inspectConnectorStartup,prepareConnectorStartup,restoreConnectorStartup} from '../src/connector-startup.mjs';
 import {createCompanion} from '../src/companion.mjs';
+import {createCompanionPolicy} from '../src/companion-policy.mjs';
 
 const historical='- id: sandbox-policy\n  config:\n    mode: danger-full-access\n    workspaceRoot: !!js process.cwd()\n- id: system-prompt\n  config:\n    personaSuffix: |\n      fixture persona\n- id: sdk-jsonrpc-server\n  disabled: true\n';
 function fixture(t) {
@@ -132,4 +133,140 @@ test('createCompanion init failure surfaces original error without ReferenceErro
     },
   );
   assert.equal(existsSync(leasePath), false);
+});
+
+function qqPolicyFixture(t, { createAurabotConfig = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'whalenest-companion-qq-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  const aurabotDir = join(dataDir, 'aurabot');
+  const cwd = join(root, 'workspace');
+  mkdirSync(aurabotDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+
+  const savedAurabotDir = process.env.AURABOT_DATA_DIR;
+  t.after(() => {
+    if (savedAurabotDir === undefined) delete process.env.AURABOT_DATA_DIR;
+    else process.env.AURABOT_DATA_DIR = savedAurabotDir;
+  });
+  process.env.AURABOT_DATA_DIR = aurabotDir;
+
+  const at = Date.parse('2026-12-08T04:00:00Z');
+  const cc = { channel: 'clawchat', account: 'agent', sender: 'alice', kind: 'private', conversation: 'dm' };
+  const qq = { channel: 'qq', account: '20000002', sender: '10000001', kind: 'private', conversation: '10000001' };
+  const baseOptions = {
+    instanceId: 'qq-guard-test',
+    dataDir,
+    cwd,
+    model: { provider: 'fixture', model: 'fixture-model' },
+    owners: [cc, qq],
+    clawchat: { route: cc },
+    qq: { enabled: true },
+    activities: { automatic: true, contactEnabled: true },
+    expressions: { enabled: false, stickerChance: 0 },
+  };
+  const policy = createCompanionPolicy(baseOptions, cc, { now: () => at, available: () => true });
+  policy.configure({ proactivePlatform: 'qq', idleMinutes: 0, awakeFrom: 0, awakeTo: 24 });
+  const queued = policy.queueContact('待发QQ搭话');
+  assert.equal(policy.status().settings.proactivePlatform, 'qq');
+  assert.equal(policy.proactiveGeneration(), 1);
+  assert.equal(policy.getJob(queued.id).state, 'queued');
+
+  const aurabotConfigPath = join(aurabotDir, 'config.json');
+  if (createAurabotConfig) {
+    // Deliberately omit modules so any premature saveConfig() would rewrite this file on disk
+    writeFileSync(aurabotConfigPath, JSON.stringify({ enabled: true, dryRun: true, ownerQQ: '10000001', botQQ: '20000002' }));
+  }
+
+  return {
+    dataDir,
+    aurabotConfigPath,
+    policyPath: join(dataDir, 'companion-policy.json'),
+    leasePath: join(dataDir, 'runtime.lock'),
+    cc,
+    qq,
+    queuedId: queued.id,
+    baseOptions,
+    now: () => at,
+  };
+}
+
+test('createCompanion fail-closed when aurabot QQ is enabled but options.qq.enabled=false preserves companion-policy.json and aurabot/config.json byte-for-byte', async t => {
+  const f = qqPolicyFixture(t);
+  const policyBefore = readFileSync(f.policyPath, 'utf8');
+  const configBefore = readFileSync(f.aurabotConfigPath, 'utf8');
+
+  await assert.rejects(
+    createCompanion({}, { ...f.baseOptions, qq: { enabled: false } }, { now: f.now }),
+    error => {
+      assert.ok(error instanceof assert.AssertionError);
+      assert.match(error.message, /QQ requires explicit channel configuration/);
+      return true;
+    },
+  );
+
+  const policyAfter = readFileSync(f.policyPath, 'utf8');
+  assert.equal(policyAfter, policyBefore, 'companion-policy.json must remain byte-for-byte unchanged on startup assertion failure');
+  const parsedPolicy = JSON.parse(policyAfter);
+  assert.equal(parsedPolicy.settings.proactivePlatform, 'qq');
+  assert.equal(parsedPolicy.proactiveGeneration, 1);
+  assert.equal(parsedPolicy.jobs[f.queuedId].state, 'queued');
+  assert.equal(readFileSync(f.aurabotConfigPath, 'utf8'), configBefore, 'aurabot/config.json must not be rewritten on startup assertion failure');
+  assert.equal(existsSync(f.leasePath), false, 'runtime.lock must be cleaned up');
+});
+
+test('createCompanion fail-closed when aurabot QQ is enabled but options.owners QQ identity mismatches preserves companion-policy.json and aurabot/config.json', async t => {
+  const f = qqPolicyFixture(t);
+  const policyBefore = readFileSync(f.policyPath, 'utf8');
+  const configBefore = readFileSync(f.aurabotConfigPath, 'utf8');
+
+  const cases = [
+    [f.cc, { ...f.qq, sender: '99999999', conversation: '99999999' }],
+    [f.cc, { ...f.qq, account: '88888888' }],
+    [f.cc],
+  ];
+  for (const owners of cases) {
+    await assert.rejects(
+      createCompanion({}, { ...f.baseOptions, owners, qq: { enabled: true } }, { now: f.now }),
+      error => {
+        assert.ok(error instanceof assert.AssertionError);
+        assert.match(error.message, /QQ owner\/bot must match the explicitly linked channel identities/);
+        return true;
+      },
+    );
+    const policyAfter = readFileSync(f.policyPath, 'utf8');
+    assert.equal(policyAfter, policyBefore, 'companion-policy.json must remain byte-for-byte unchanged on QQ identity mismatch');
+    const parsedPolicy = JSON.parse(policyAfter);
+    assert.equal(parsedPolicy.settings.proactivePlatform, 'qq');
+    assert.equal(parsedPolicy.proactiveGeneration, 1);
+    assert.equal(parsedPolicy.jobs[f.queuedId].state, 'queued');
+    assert.equal(readFileSync(f.aurabotConfigPath, 'utf8'), configBefore, 'aurabot/config.json must not be rewritten on QQ identity mismatch');
+    assert.equal(existsSync(f.leasePath), false, 'runtime.lock must be cleaned up');
+  }
+});
+
+test('createCompanion fail-closed on sharedMemoryOwnerId mismatch before writing seed aurabot/config.json or mutating companion-policy.json', async t => {
+  const f = qqPolicyFixture(t, { createAurabotConfig: false });
+  writeFileSync(join(f.dataDir, 'runtime.json'), JSON.stringify({
+    schema: 1,
+    instanceId: f.baseOptions.instanceId,
+    sharedMemoryOwnerId: '10000001',
+    sessions: {},
+    inputs: {},
+    outbox: {},
+  }));
+  const policyBefore = readFileSync(f.policyPath, 'utf8');
+
+  await assert.rejects(
+    createCompanion({}, { ...f.baseOptions, qq: { enabled: false } }, { now: f.now }),
+    error => {
+      assert.ok(error instanceof assert.AssertionError);
+      assert.match(error.message, /Owner identity changed; explicit memory\/data migration required/);
+      return true;
+    },
+  );
+
+  assert.equal(readFileSync(f.policyPath, 'utf8'), policyBefore, 'companion-policy.json must remain byte-for-byte unchanged on sharedMemoryOwnerId mismatch');
+  assert.equal(existsSync(f.aurabotConfigPath), false, 'seed aurabot/config.json must not be written when startup validation fails');
+  assert.equal(existsSync(f.leasePath), false, 'runtime.lock must be cleaned up');
 });

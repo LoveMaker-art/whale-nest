@@ -156,7 +156,7 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
         const voice=items.some(i=>i.kind==='voice');
         const hasImage=/!\[[^\]]*\]\(/.test(text);
         const pick=scene&&!hasImage&&stickerSelection.pick(route,scene,store);
-        record={textHash:hash(text),voice:Boolean(voice),stickerId:pick?.md5??null,stickerScene:pick?scene:null,
+        record={textHash:hash(text),voice:Boolean(voice),stickerId:pick?.md5??null,stickerScene:pick?(stickerSelection.resolvedScene?.(pick,scene)??scene):null,
           mood:mood.label(),effects,createdAt:new Date().toISOString()};
         writeState(file,record);
       }

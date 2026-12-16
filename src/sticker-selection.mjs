@@ -11,7 +11,8 @@ const directions = stickerDirections;
 const reserved = new Set([...stickerScenes,...directions,NEVER_RANDOM,'通用']);
 const open = '<whalenest-sticker>';
 const close = '</whalenest-sticker>';
-const guidance = '本轮已抽中自动配表情。需调用工具时先调用工具勿因配图跳过，回复含通话或作品链接时输出 <whalenest-sticker>跳过</whalenest-sticker>。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景和最具体的话题，可加补充词。表达方向为自己、给对方、一起或围观。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
+const displayDirection = direction => direction==='大肥鱼自己'?'自己':direction;
+const guidance = '本轮已抽中自动配表情。需调用工具时先调用工具勿因配图跳过，回复含通话或作品链接时输出 <whalenest-sticker>跳过</whalenest-sticker>。正文末尾必须另起一行输出一个内部结果，格式为 <whalenest-sticker>场景|话题|表达方向</whalenest-sticker>。从本轮词表选一个场景并原样选词表里最具体的话题词（勿自造拼词），可加补充词。表达方向为自己、给对方、一起或围观，优先选该场景括号内标注的可用方向。根据整句对话及正文语义选择，近义口语可映射到词表。认真倾诉、否定、引用转述或语境不明时输出 <whalenest-sticker>跳过</whalenest-sticker>。禁止为配图调用发送工具或在正文解释。';
 const safeTopic = value => typeof value==='string'&&/^[\p{L}\p{N}]{1,8}$/u.test(value);
 const normalized = value => value.normalize('NFKC').toLowerCase();
 const itemTopics = item => (item.tags??[]).filter(tag=>safeTopic(tag)&&!reserved.has(tag));
@@ -29,24 +30,34 @@ function parseDecision(value) {
   return {scene,topics:[...new Set(topics.map(normalized))],direction};
 }
 
-function relevance(item,decision) {
+function relevance(item,decision,{relaxDirection=false}={}) {
   const scene=typeof decision==='string'?decision:decision?.scene;
   if(!stickerScenes.includes(scene)||!item?.tags?.includes(scene))return 0;
   const topics=itemTopics(item);
   if(typeof decision==='string')return legacyScenes.includes(scene)&&!topics.length?1:0;
   if(!directions.includes(decision.direction)||!Array.isArray(decision.topics)||!decision.topics.length)return 0;
   const roles=item.tags.filter(tag=>directions.includes(tag));
-  if(roles.length&&!roles.includes(decision.direction))return 0;
+  if(!relaxDirection&&roles.length&&!roles.includes(decision.direction))return 0;
   const [primary,...other]=decision.topics;
   if(primary==='通用')return topics.length?0:1;
   const terms=new Set(topics.map(normalized));
-  if(!terms.has(primary))return 0;
-  return 1+other.filter(term=>terms.has(term)).length*2+Number(roles.length>0);
+  let primaryScore=0;
+  if(terms.has(primary)){
+    primaryScore=10;
+  }else{
+    let fuzzyHits=0;
+    for(const term of terms){
+      if(term.length>=2&&((primary.length>=3&&primary.includes(term))||(primary.length>=2&&term.includes(primary))))fuzzyHits++;
+    }
+    if(!fuzzyHits)return 0;
+    primaryScore=Math.min(fuzzyHits,2);
+  }
+  return primaryScore+other.filter(term=>terms.has(term)).length*2+Number(roles.length>0);
 }
 const fallbackScenes = new Set(['熟人玩笑','吃喝','音乐','休闲','晚安','节日','庆祝','问候','感谢']);
 const fallbackGuards = /没(?:有)?在|不用|不要|不想|不必|并没|只是.{0,5}(?:提到|引用)|难过|痛苦|去世|崩溃|委屈|生病|抑郁|求助/;
 const roleSignals = {
-  大肥鱼自己:/我|大肥鱼|小鲸鱼/,
+  大肥鱼自己:/我|本鱼|大肥鱼|小鲸鱼/,
   给对方:/祝你|恭喜你|送你|给你|为你|谢谢你/,
   一起:/一起|我们|咱们/,
   围观:/围观|吃瓜|看戏/,
@@ -225,22 +236,36 @@ export function createStickerSelection(options,{getConfig,settings,policy,mood,s
     },
     forget(id){ active.delete(id); },
     guide(id) {
-      if(!active.get(id)?.attempt)return '';
+      const round=active.get(id);
+      if(!round?.attempt)return '';
+      const header=round.turn!=null
+        ?guidance.replace('本轮已抽中自动配表情。',`本轮已抽中自动配表情（第 ${round.turn} 轮）。`)
+        :guidance;
       const items=guideStore?.()?.library().items;
-      if(!items)return guidance;
+      if(!items)return header;
       const terms=new Map();
+      const sceneDirs=new Map();
       for(const item of items){
         if(item.tags?.includes(NEVER_RANDOM))continue;
         const topics=itemTopics(item);
+        const roles=(item.tags??[]).filter(tag=>directions.includes(tag));
         for(const scene of item.tags??[]){
           if(!stickerScenes.includes(scene))continue;
           if(!terms.has(scene))terms.set(scene,new Set());
+          if(!sceneDirs.has(scene))sceneDirs.set(scene,new Set());
           const sceneTerms=terms.get(scene);
           for(const topic of topics.length?topics:['通用'])if(sceneTerms.size<48)sceneTerms.add(topic);
+          const dirSet=sceneDirs.get(scene);
+          for(const role of roles)dirSet.add(role);
         }
       }
-      const vocabulary=[...terms].map(([scene,topics])=>scene+'：'+[...topics].join('、')).join('\n');
-      return guidance+'\n'+(vocabulary||'图库没有可用场景，请跳过。');
+      const vocabulary=[...terms].map(([scene,topics])=>{
+        const dirSet=sceneDirs.get(scene);
+        const availableDirs=directions.filter(dir=>dirSet?.has(dir)).map(displayDirection);
+        const dirSuffix=availableDirs.length?'（方向：'+availableDirs.join('/')+'）':'';
+        return scene+'：'+[...topics].join('、')+dirSuffix;
+      }).join('\n');
+      return header+'\n'+(vocabulary||'图库没有可用场景，请跳过。');
     },
     scene(id,turn) {
       const round=active.get(id);
@@ -295,11 +320,23 @@ export function createStickerSelection(options,{getConfig,settings,policy,mood,s
     pick(route,decision,store) {
       if(!enabled()||!decision)return null;
       const used=readState(usageFile(route),{});
-      const candidates=store.library().items.map(item=>({item,score:relevance(item,decision)}))
-        .filter(({item,score})=>score>0&&available(item,route));
-      candidates.sort((a,b)=>b.score-a.score||(used[a.item.md5]??0)-(used[b.item.md5]??0)
-        ||String(a.item.md5).localeCompare(String(b.item.md5),'en'));
-      return candidates[0]?.item??null;
+      const items=store.library().items;
+      const rank=relaxDirection=>items
+        .map(item=>({item,score:relevance(item,decision,{relaxDirection})}))
+        .filter(({item,score})=>score>0&&available(item,route))
+        .sort((a,b)=>b.score-a.score||(used[a.item.md5]??0)-(used[b.item.md5]??0)
+          ||String(a.item.md5).localeCompare(String(b.item.md5),'en'));
+      const strict=rank(false);
+      if(strict.length)return strict[0].item;
+      if(typeof decision==='string')return null;
+      return rank(true)[0]?.item??null;
+    },
+    resolvedScene(item,decision) {
+      if(!item||!decision||typeof decision!=='object')return decision;
+      if(relevance(item,decision)>0)return decision;
+      if(relevance(item,decision,{relaxDirection:true})<=0)return decision;
+      const role=(item.tags??[]).find(tag=>directions.includes(tag));
+      return role?{...decision,direction:role}:decision;
     },
     usable(route,item,decision) {
       return Boolean(enabled()&&relevance(item,decision)>0&&available(item,route));

@@ -189,6 +189,32 @@ export async function createCompanion(ctx, options, ports = {}) {
     state.ownersFingerprint = ownersFingerprint;
     for (const record of Object.values(state.inputs)) if (record.state === 'running') record.state = 'uncertain';
     const save = () => writeState(stateFile, state);
+    // Optional original memory maintenance uses the instance's shared budget.
+    // Other original background/account modules remain disabled.
+    const seed = normalize({ enabled: false, dryRun: true, safeMode: true, ownerQQ: '1', ownerName: '', ownerLevel: 'full',
+      workspaceDir: resolve(options.cwd ?? directory),
+      persona: {current: readState(join(directory,'persona-state.json'),{currentId:'dafeiyu-original'}).currentId},
+      approvalViaQQ: false, security: { dangerConfirm: false }, model: options.model,
+      modules: Object.fromEntries(BUILTINS.map(m => [m.id, { enabled: enabledModules.has(m.id) }])),
+      mood: { enabled: true, judge: false },
+      voice: {autoChance:options.expressions?.voiceChance??0.15,autoMaxChars:options.expressions?.voiceMaxChars??80},
+      stickers: {autoChance:options.expressions.stickerChance,faces:false,collect:false,caption:false},
+      memory: { enabled: true, dailyConsolidate: options.memory?.automatic === true, shortTerm: false,
+        extractIdleMinutes: options.memory?.automatic ? options.memory.extractIdleMinutes ?? 30 : 0,
+        ...(options.memory?.consolidateTimes ? { consolidateTimes: options.memory.consolidateTimes } : {}),
+        compress: false, mergeGroups: false, vector: { enabled: false } },
+      bili: { enabled: true, comment: false, reply: false, like: false, shareToOwner: false, autoDanmaku: false,
+        danmakuEnabled: false, shotChance: 0, cookie: '' }, speakUp: { enabled: false } });
+    // Validate QQ and owner identity consistency read-only before policy/update init or any config writes.
+    const hasAurabotConfig = existsSync(join(directory,'aurabot/config.json'));
+    let cfg = hasAurabotConfig ? loadConfig() : seed;
+    assert.ok(!cfg.enabled || options.qq?.enabled === true, 'QQ requires explicit channel configuration');
+    if(cfg.enabled)assert.ok(options.owners.some(owner=>owner.channel==='qq'&&owner.sender===cfg.ownerQQ&&owner.account===cfg.botQQ),
+      'QQ owner/bot must match the explicitly linked channel identities');
+    const ownerId=cfg.ownerQQ;
+    assert.ok(/^\d+$/.test(ownerId),'An internal or explicitly linked owner identity is required');
+    const sharedMemoryOwnerId=state.sharedMemoryOwnerId??(existsSync(stateFile)?'1':ownerId);
+    assert.equal(sharedMemoryOwnerId,ownerId,'Owner identity changed; explicit memory/data migration required');
     if (options.clawchat?.route) qqConnection = createQQConnection(options, {
       configPath: ports.configPath, requestReload:ports.qqRequestReload, getNative: () => native,
       queueNotification: notice => {
@@ -224,23 +250,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         save();ports.notificationQueued?.();
       },
     });
-    // Optional original memory maintenance uses the instance's shared budget.
-    // Other original background/account modules remain disabled.
-    const seed = normalize({ enabled: false, dryRun: true, safeMode: true, ownerQQ: '1', ownerName: '', ownerLevel: 'full',
-      workspaceDir: resolve(options.cwd ?? directory),
-      persona: {current: readState(join(directory,'persona-state.json'),{currentId:'dafeiyu-original'}).currentId},
-      approvalViaQQ: false, security: { dangerConfirm: false }, model: options.model,
-      modules: Object.fromEntries(BUILTINS.map(m => [m.id, { enabled: enabledModules.has(m.id) }])),
-      mood: { enabled: true, judge: false },
-      voice: {autoChance:options.expressions?.voiceChance??0.15,autoMaxChars:options.expressions?.voiceMaxChars??80},
-      stickers: {autoChance:options.expressions.stickerChance,faces:false,collect:false,caption:false},
-      memory: { enabled: true, dailyConsolidate: options.memory?.automatic === true, shortTerm: false,
-        extractIdleMinutes: options.memory?.automatic ? options.memory.extractIdleMinutes ?? 30 : 0,
-        ...(options.memory?.consolidateTimes ? { consolidateTimes: options.memory.consolidateTimes } : {}),
-        compress: false, mergeGroups: false, vector: { enabled: false } },
-      bili: { enabled: true, comment: false, reply: false, like: false, shareToOwner: false, autoDanmaku: false,
-        danmakuEnabled: false, shotChance: 0, cookie: '' }, speakUp: { enabled: false } });
-    let cfg = existsSync(join(directory,'aurabot/config.json')) ? loadConfig() : saveConfig(seed);
+    if(!hasAurabotConfig)cfg=saveConfig(seed);
     if(cfg.modules?.diary?.enabled!==true)cfg=saveConfig({...cfg,modules:{...cfg.modules,diary:{...cfg.modules?.diary,enabled:true}}});
     if(cfg.modules?.speakup?.enabled!==true)cfg=saveConfig({...cfg,modules:{...cfg.modules,speakup:{...cfg.modules?.speakup,enabled:true}}});
     if(cfg.modules?.voice?.enabled!==true)cfg=saveConfig({...cfg,modules:{...cfg.modules,voice:{...cfg.modules?.voice,enabled:true}}});
@@ -253,13 +263,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     if(mediaFfmpeg&&existsSync(mediaFfmpeg)&&(!configuredFfmpeg||!existsSync(configuredFfmpeg)))
       cfg=saveConfig({...cfg,bili:{...cfg.bili,ffmpegPath:mediaFfmpeg}});
     if(options.qq?.nativeModules)cfg=saveConfig(enableQQNativeModules(cfg));
-    assert.ok(!cfg.enabled || options.qq?.enabled === true, 'QQ requires explicit channel configuration');
-    if(cfg.enabled)assert.ok(options.owners.some(owner=>owner.channel==='qq'&&owner.sender===cfg.ownerQQ&&owner.account===cfg.botQQ),
-      'QQ owner/bot must match the explicitly linked channel identities');
-    const ownerId=cfg.ownerQQ;
-    assert.ok(/^\d+$/.test(ownerId),'An internal or explicitly linked owner identity is required');
-    state.sharedMemoryOwnerId??=existsSync(stateFile)?'1':ownerId;
-    assert.equal(state.sharedMemoryOwnerId,ownerId,'Owner identity changed; explicit memory/data migration required');
+    state.sharedMemoryOwnerId=sharedMemoryOwnerId;
     const memoryAdapter = createMemoryAdapter(ctx,{...options,memoryPersonId:ownerId},policy);
     const getConfig = () => native?.getConfig() ?? cfg;
     const qqNative=createQQNative(options,()=>native,{policy,now:ports.now});

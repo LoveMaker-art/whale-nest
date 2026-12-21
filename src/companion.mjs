@@ -110,19 +110,27 @@ export function isQQRouteLinked(options, route) {
 
 const QQ_FALLBACK_NOTICE_SOURCES = new Set(['publication-result', 'song-notice', 'plugin-update-result']);
 
+const REAL_USER_SOURCE_KINDS = new Set(['user', 'schedule', 'aurabot']);
+
+function messageHasSelfTest(msg) {
+  if (!msg) return false;
+  if (typeof msg.source?.humanText === 'string' && msg.source.humanText.includes('运维自测')) return true;
+  const text = typeof msg.content === 'string'
+    ? msg.content
+    : Array.isArray(msg.content)
+      ? msg.content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
+      : '';
+  return text.includes('运维自测');
+}
+
 function isSelfTestLlmRequest(request) {
   const messages = Array.isArray(request?.messages) ? request.messages : [];
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (msg?.role !== 'user') continue;
-    const text = typeof msg.content === 'string'
-      ? msg.content
-      : Array.isArray(msg.content)
-        ? msg.content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
-        : '';
-    return text.includes('运维自测');
-  }
-  return false;
+  const userMessages = messages.filter(m => m?.role === 'user');
+  if (!userMessages.length) return false;
+  const realUser = userMessages.findLast(m => REAL_USER_SOURCE_KINDS.has(m?.source?.kind));
+  if (realUser) return messageHasSelfTest(realUser);
+  if (userMessages.some(m => m?.source !== undefined && m?.source !== null)) return false;
+  return messageHasSelfTest(userMessages.at(-1));
 }
 
 function extractHttpStatus(error) {

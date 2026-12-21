@@ -1161,6 +1161,18 @@ test('T10 & E2E: observeLlmStream preserves errors while recording TTFB/4xx/5xx/
     /HTTP 500/,
   );
 
+  // R4 positive: real DSH appends trailing synthetic role='user' (source.kind='runtime-context') after a self-test user message -> MUST still be excluded from TTFB & dur_gt30s
+  await drain(observeLlmStream(telemetry, {
+    messages: [
+      { role: 'user', source: { kind: 'user', connectInputId: 'st-dsh-1' }, content: [{ type: 'text', text: '运维自测：不要污染TTFB' }] },
+      { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<runtime_context>合成注入上下文</runtime_context>' }] },
+    ],
+  }, async function* () {
+    clock.advance(45000);
+    yield { type: 'text-delta', text: '自测回复' };
+    yield { type: 'finish' };
+  }, clock.now));
+
   const llmPayload = telemetry.buildPayload('2026-12-21');
   assert.equal(llmPayload.core.ttfb_p50_ms, 200);
   assert.equal(llmPayload.core.ttfb_p95_ms, 1000);
@@ -1168,6 +1180,31 @@ test('T10 & E2E: observeLlmStream preserves errors while recording TTFB/4xx/5xx/
   assert.equal(llmPayload.core.err_4xx, 1);
   assert.equal(llmPayload.core.err_5xx, 1);
   assert.equal(llmPayload.core.aborted, 1);
+
+  // R4 negative: historical self-test followed by a later ordinary real user message + trailing synthetic runtime-context -> MUST be recorded
+  const dir2 = makeTelemetryDir(t, 'whalenest-llm-obs-after-st-');
+  const clock2 = makeTelemetryClock('2026-12-21T04:00:00.000Z');
+  const telemetry2 = createTelemetry(
+    { dataDir: dir2, telemetry: { endpoint: 'http://127.0.0.1:19999/events' } },
+    { env: { CLAWNEST_INSTANCE_ID: 'cas-llm-obs-after-st' }, now: clock2.now },
+  );
+  await drain(observeLlmStream(telemetry2, {
+    messages: [
+      { role: 'user', source: { kind: 'user', connectInputId: 'old-st' }, content: [{ type: 'text', text: '历史运维自测消息' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '收到自测' }] },
+      { role: 'user', source: { kind: 'user', connectInputId: 'real-later' }, content: [{ type: 'text', text: '今天天气真不错' }] },
+      { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<runtime_context>合成注入上下文</runtime_context>' }] },
+    ],
+  }, async function* () {
+    clock2.advance(450);
+    yield { type: 'text-delta', text: '确实很舒服呀' };
+    clock2.advance(100);
+    yield { type: 'finish' };
+  }, clock2.now));
+  const afterStPayload = telemetry2.buildPayload('2026-12-21');
+  assert.ok(afterStPayload, 'later real user turn after historical self-test must record LLM TTFB');
+  assert.equal(afterStPayload.core.ttfb_p50_ms, 450);
+  assert.equal(afterStPayload.core.ttfb_p95_ms, 450);
 
   // Part 2: Live companion host end-to-end (boot_ok, setup_ready, ClawChat+QQ owner turns, QQ group, self-test/schedule exclusion, snapshots, shutdown flush)
   const received = [];

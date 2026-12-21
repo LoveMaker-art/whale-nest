@@ -6,7 +6,7 @@ import {readState,writeState} from './state.mjs';
 import {localClock} from './companion-policy.mjs';
 
 /** One private archive. Composition is injected from the original module. */
-export function createDiary(options,route,{activities,lifeEvents=null,now=Date.now,compose}={}){
+export function createDiary(options,route,{activities,lifeEvents=null,now=Date.now,compose,telemetry=null}={}){
  assert.ok(resolveDeliveryTarget(options,{origin:route}).ok,'日记仅限已关联主人私聊');
  const scope=ownerScope(options),cc=options.clawchat?.route??route,legacy=hash([options.instanceId,routeKey(cc),senderKey(cc)]);
  const directory=join(resolve(options.dataDir),'diary');mkdirSync(directory,{recursive:true,mode:0o700});const flights=new Map();
@@ -60,7 +60,7 @@ export function createDiary(options,route,{activities,lifeEvents=null,now=Date.n
    const current=raw(date);if(current.state==='deleted'||current.generation?.id!==id)return view(current);
    const body=draft.text.trim(),text=[date+' · 伙伴日记',body,reflection?'补充感想（明确指定，非活动事实）：\n'+reflection:''].filter(Boolean).join('\n\n');
    Object.assign(current,{state:'completed',revision:(old?.revision??0)+1,createdAt:old?.createdAt??now(),updatedAt:now(),sources:refs,creativeBadges,privateLifeCount:lifeRecords.length,body,reflection,text,generator:'aurabot-diary-compose'});
-   current.generation.state='confirmed';current.generation.finishedAt=now();current.requests[requestId]={fingerprint,state:'confirmed',revision:current.revision};writeState(fileFor(date),current);return view(current);
+   current.generation.state='confirmed';current.generation.finishedAt=now();current.requests[requestId]={fingerprint,state:'confirmed',revision:current.revision};writeState(fileFor(date),current);try{telemetry?.recordFeature?.('diary_written',1,{dedupeKey:id});}catch{}return view(current);
   }catch(error){const current=raw(date);if(current?.state==='deleted'||current?.generation?.id!==id)return view(current);
    current.generation.error=String(error.message).slice(0,300);if(current.state==='generating')current.state='uncertain';writeState(fileFor(date),current);return held(current);
   }})();flights.set(date,work);try{return await work;}finally{flights.delete(date);}

@@ -106,7 +106,7 @@ export function createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative,dis
         }else if(!updated.callInvite){
           recordNormalContact(options,{now:at});
         }
-        if(updated.cueEventId)onContactConfirmed?.(updated);
+        onContactConfirmed?.(updated);
       }
       sending.delete(job.id);
     }

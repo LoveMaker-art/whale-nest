@@ -357,6 +357,7 @@ export async function installAurabotBridge(ctx, { handles, activate, ready, conf
     },
     onVoiceCallStarting: callId => core.onVoiceCallStarting?.(callId),
     onVoiceCallClosed: snapshot => core.onVoiceCallClosed?.(snapshot),
+    onVoiceCallFailed: () => core.onVoiceCallFailed?.(),
     voiceInviteHooks: () => core.voiceInviteHooks?.() ?? {},
     settled: () => tail,
     dispose,

@@ -54,7 +54,7 @@ function manualVoiceResult(events) {
 
 /** Reuses the original library and mood. Native completed turns authorize media;
  * the Runtime Adapter only replaces its displayed final text after confirmation. */
-export async function createExpressions(ctx,options,{getConfig,mood,policy,settings:sharedSettings,stickers:sharedStickers,store:sharedStore,stickerSelection,random=Math.random,speech=createSpeechClient(options),senderFor=(route,id)=>createMediaSender(options,route,{sessionId:id})}) {
+export async function createExpressions(ctx,options,{getConfig,mood,policy,settings:sharedSettings,stickers:sharedStickers,store:sharedStore,stickerSelection,random=Math.random,speech=createSpeechClient(options),senderFor=(route,id)=>createMediaSender(options,route,{sessionId:id}),telemetry=null}) {
   const directory=join(options.dataDir,'expressions');
   const cfg=getConfig();
   const settingsStore=sharedSettings??createExpressionSettings(options,cfg),flights=new Map(),controllers=new Map(),cancelled=new Set();
@@ -162,9 +162,18 @@ export async function createExpressions(ctx,options,{getConfig,mood,policy,setti
       }
       const sender=senderFor(route,String(agent.id));
       if(record.voice&&!record.voiceResult){
-        try{const audio=await speech.synthesize(text,'whalenest-expression-voice-'+key,{signal:controller.signal});controller.signal.throwIfAborted();
-          record.voiceResult=await sender.send({filePath:audio.path,duration:audio.duration,requestId:'whalenest-expression-voice-'+key},{signal:controller.signal});
-        }catch{record.voiceResult={state:'unconfirmed',message:'自动语音未获确认，保留文字回复，不自动重试。'};}
+        const voiceReqId='whalenest-expression-voice-'+key;
+        const isSelfTest=userText.includes('运维自测');
+        try{const audio=await speech.synthesize(text,voiceReqId,{signal:controller.signal});controller.signal.throwIfAborted();
+          record.voiceResult=await sender.send({filePath:audio.path,duration:audio.duration,requestId:voiceReqId},{signal:controller.signal});
+          if(confirmedVoice(record.voiceResult))try{telemetry?.recordFeature?.('voice_msg_ok',1,{dedupeKey:voiceReqId,isSelfTest});}catch{}
+          else if(record.voiceResult?.state==='failed')try{telemetry?.recordFeature?.('voice_msg_fail',1,{dedupeKey:voiceReqId,isSelfTest});}catch{}
+        }catch(error){
+          record.voiceResult={state:'unconfirmed',message:'自动语音未获确认，保留文字回复，不自动重试。'};
+          if(!controller.signal.aborted&&error?.name!=='AbortError'&&error?.code!=='ABORT_ERR'){
+            try{telemetry?.recordFeature?.('voice_msg_fail',1,{dedupeKey:voiceReqId,isSelfTest});}catch{}
+          }
+        }
         writeState(file,record);
       }
       const voiceConfirmed=confirmedVoice(record.voiceResult);

@@ -21,6 +21,7 @@ import {workspaceInstructionsSource,planWorkspaceInstructions,applyWorkspaceInst
 import {startManagedServicesWorker} from './managed-services-worker.mjs';
 import {prepareConnectorStartup} from './connector-startup.mjs';
 import {recoverLease,sdkProcesses} from './recovery.mjs';
+import {recordProcessBootEvent} from './telemetry.mjs';
 
 const DEFAULT_VOICE_RETRY_DELAYS = [1000, 2000, 4000];
 const COLD_START_MANAGED_SERVICES_DELAY_MS = 5000;
@@ -231,6 +232,8 @@ export function extendRuntimeEntry(base,{
                       startVoiceSession(latest?.realtime ? latest : options, attempt+1);
                     }, delayMs);
                     voiceRetryTimer.unref?.();
+                  } else if (!closing && generation===voiceGeneration) {
+                    recordProcessBootEvent(options?.dataDir, options, 'voice_call_fail');
                   }
                   return null;
                 });
@@ -247,17 +250,26 @@ export function extendRuntimeEntry(base,{
                   finally { await target.close?.(); }
                 };
                 if(key==='prepare'&&typeof target.prepare==='function')return async(...args)=>{
-                  const result=await target.prepare(...args);
-                  let options;try{options=readOptions();}catch(error){if(error.code==='ENOENT')return result;throw error;}
-                  requireCurrentInstanceBinding(options);
-                  if(voiceSession&&voiceRoute!==JSON.stringify(options.clawchat?.route)){
-                    voiceGeneration++;
-                    clearVoiceRetry();
-                    await (await voiceSession)?.close();voiceSession=undefined;
+                  let result;
+                  try{
+                    result=await target.prepare(...args);
+                    let options;try{options=readOptions();}catch(error){if(error.code==='ENOENT')return result;throw error;}
+                    requireCurrentInstanceBinding(options);
+                    if(voiceSession&&voiceRoute!==JSON.stringify(options.clawchat?.route)){
+                      voiceGeneration++;
+                      clearVoiceRetry();
+                      await (await voiceSession)?.close();voiceSession=undefined;
+                    }
+                    startVoiceSession(options);
+                    observeCoreBinding(options);
+                    return result;
+                  }catch(error){
+                    if(error?.code!=='FIRST_BINDING_PENDING'&&error?.code!=='BUSINESS_INITIALIZATION_FAILED'){
+                      const opts=optionalOptions();
+                      recordProcessBootEvent(opts?.dataDir, opts, 'boot_fail');
+                    }
+                    throw error;
                   }
-                  startVoiceSession(options);
-                  observeCoreBinding(options);
-                  return result;
                 };
                 if (key === 'listModels' && typeof target.listModels === 'function') return async (...args) => {
                   const models = await target.listModels(...args), limits = mediaLimits(optionalOptions());

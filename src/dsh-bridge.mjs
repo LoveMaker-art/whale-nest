@@ -1,9 +1,11 @@
+import {readFileSync} from 'node:fs';
 import {installAurabotBridge} from './connect-bridge.mjs';
 import {createDshBridgeWire} from './dsh-bridge-wire.mjs';
 import {createDshBridgeInteractions} from './dsh-bridge-interactions.mjs';
 import {createDshBridgeSessions} from './dsh-bridge-sessions.mjs';
 import {startDshVoiceRuntime} from './dsh-voice-runtime.mjs';
 import {bridgeProtocol,requiredPositiveInteger,requiredString,optionalString} from './dsh-bridge-contract.mjs';
+import {recordProcessBootEvent} from './telemetry.mjs';
 
 const inject=['agents','agentLoop','sessions','sessionPersistence','llm','tools','systemPrompt','permissionPresets',
  'agentDefaultModel','attachments','fileUploads','fs','remoteAccess','sessionProjections','sessionQuery',
@@ -64,8 +66,9 @@ export function createWhaleDshBridgeEntry({encodeBridgeFrame,pageHistoryEvents,r
     await business?.dispose();offEvents();await interactions.dispose();await hello.catch(()=>{});
     interactions.cancelAll('DSH Bridge disposed');wire.stopReading();await native.closeAll();await wire.dispose();
    }
+   let resolvedConfigPath;
    try{
-    const resolvedConfigPath=config.aurabotConfigPath??resolveConfigPath(config);
+    resolvedConfigPath=config.aurabotConfigPath??resolveConfigPath(config);
     business=await installAurabotBridge(ctx,{...businessAdapters,handles:native.handles,ready:hello,
      configPath:resolvedConfigPath,
      activate:sessionId=>wire.enqueue(()=>methods.resume({sessionId})),
@@ -75,6 +78,12 @@ export function createWhaleDshBridgeEntry({encodeBridgeFrame,pageHistoryEvents,r
     ctx.provide('sdkSessionActivation',{ready:true});markInstalled();
     return dispose;
    }catch(error){
+    if(error?.code!=='FIRST_BINDING_PENDING'){
+     try{
+      const opts=resolvedConfigPath?JSON.parse(readFileSync(resolvedConfigPath,'utf8')):null;
+      recordProcessBootEvent(opts?.dataDir,opts,'boot_fail');
+     }catch{}
+    }
     await wire.send({type:'startupError',code:error?.code==='FIRST_BINDING_PENDING'
       ?'FIRST_BINDING_PENDING':'BUSINESS_INITIALIZATION_FAILED'}).catch(()=>{});
     await dispose();throw error;

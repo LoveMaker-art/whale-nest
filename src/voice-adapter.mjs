@@ -20,7 +20,7 @@ const textOnlyRequest=text=>/(?:不要|不用|别|只用|仅用).{0,6}语音|文
 
 /** Original voice/Hub own the behavior; this port supplies platform I/O and
  * durable identities. It never starts a local model or a second voice engine. */
-export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,expressionSettings,policy,fetchImpl=fetch}={}){
+export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,expressionSettings,policy,fetchImpl=fetch,telemetry=null}={}){
  const delivery=new AsyncLocalStorage(),toolCalls=new AsyncLocalStorage(),flights=new Map(),dir=join(options.dataDir,'voice');
  const enabled=options.speech?.enabled===true;
  const speech=createSpeechClient(options,fetchImpl,{getVoice:()=>selection.current()});
@@ -31,8 +31,16 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
   // without a second score, model call or change to the chosen speaker.
   const mood=getConfig().mood?.enabled?getNative()?.modules.use('mood'):null;
   const emotion={'超开心':'excited','心情不错':'excited','有点低落':'sad','不太开心':'sad'}[mood?.label()];
-  const artifact=await speech.synthesize(text,request.requestId,{...request,emotion});
-  return {...artifact,file:artifact.path,engine:'platform'};
+  try{
+   const artifact=await speech.synthesize(text,request.requestId,{...request,emotion});
+   return {...artifact,file:artifact.path,engine:'platform'};
+  }catch(error){
+   if(String(request?.requestId??'').startsWith('whalenest-qq-voice-')&&error?.name!=='AbortError'&&error?.code!=='ABORT_ERR'&&!request?.signal?.aborted){
+    const d=delivery.getStore();
+    try{telemetry?.recordFeature?.('voice_msg_fail',1,{dedupeKey:request.requestId,isSelfTest:Boolean(d?.isSelfTest)});}catch{}
+   }
+   throw error;
+  }
  }
  const current=(chatId)=>{const value=delivery.getStore();assert.ok(value&&value.chatId===chatId&&value.operationId,'QQ语音需要当前持久回合标识');return value;};
  function key(chatId,text){const d=current(chatId);return 'whalenest-qq-voice-'+hash([options.instanceId,d.operationId,chatId,d.index,text]);}
@@ -44,12 +52,13 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
     const agent=ctx.agents?.list().find(a=>String(a.id)===String(sessionId));
     if(agent){for(let n=agent.session.seq;n>=0;n--){const e=agent.session.eventAt(n),m=e?.data?.message;if(e?.type==='assistant/message'&&m?.content?.some(b=>b.type==='tool-call')){operationId=String(m.id)+':delivery';break;}if(e?.type==='turn/start')break;}}
    }
-   return delivery.run({chatId,operationId,index:0},run);
+   return delivery.run({chatId,operationId,index:0,isSelfTest:String(opts?.userText??'').includes('运维自测')},run);
   },
   request(chatId,text){return {requestId:key(chatId,text)};},
   select(items,args){
    const d=delivery.getStore(),cfg=expressionSettings.project(args.cfg,{paused:policy.status().settings.paused});
    const userText=String(args.opts?.userText??'');
+   if(d&&userText.includes('运维自测'))d.isSelfTest=true;
    const textOnly=textOnlyRequest(userText);
    const replyText=items.filter(i=>i?.kind==='text').map(i=>i.value??'').join('\n');
    const nonChineseReply=isLikelyNonChineseReply(replyText);
@@ -70,8 +79,18 @@ export function createVoiceAdapter(ctx,options,{getConfig,setConfig,getNative,ex
    const id=key(chatId,text),file=join(dir,'qq-outgoing',hash(id)+'.json'),old=readState(file,null);
    if(old){assert.equal(old.state,'confirmed','QQ语音发送结果不确定，禁止重复发送');current(chatId).index++;return {message_id:old.messageId,replayed:true};}
    writeState(file,{state:'uncertain',requestId:id});
-   const result=await send();assert.ok(result?.message_id||result?.messageId,'QQ网关未返回实际语音消息回执');
+   const isSelfTest=Boolean(delivery.getStore()?.isSelfTest);
+   let result;
+   try{
+    result=await send();assert.ok(result?.message_id||result?.messageId,'QQ网关未返回实际语音消息回执');
+   }catch(error){
+    if(error?.name!=='AbortError'&&error?.code!=='ABORT_ERR'){
+     try{telemetry?.recordFeature?.('voice_msg_fail',1,{dedupeKey:id,isSelfTest});}catch{}
+    }
+    throw error;
+   }
    writeState(file,{state:'confirmed',requestId:id,messageId:String(result.message_id??result.messageId)});
+   try{telemetry?.recordFeature?.('voice_msg_ok',1,{dedupeKey:id,isSelfTest});}catch{}
    if(chatId==='private:'+getConfig().ownerQQ)policy.markFirstVoiceDone?.();
    current(chatId).index++;return result;
   },

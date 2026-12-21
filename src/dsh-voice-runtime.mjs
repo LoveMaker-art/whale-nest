@@ -358,6 +358,7 @@ export async function startDshVoiceRuntime({ctx, configPath, handles, methods, b
       port,
     });
   } catch (error) {
+    business?.onVoiceCallFailed?.();
     process.stderr.write('[whalenest-dsh-voice] direct voice bridge skipped: ' + (error?.message ?? error) + '\n');
     return noop;
   }

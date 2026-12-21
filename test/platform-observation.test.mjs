@@ -13,6 +13,7 @@ import {serveLiveware} from '../src/liveware-service.mjs';
 import {queryPlatformPlugins} from '../src/platform-query.mjs';
 import {
   createTelemetry,
+  DEFAULT_CLAWNEST_ENDPOINT,
   deriveClawNestInstallId,
   recordProcessBootEvent,
   resolveCarrierMode,
@@ -314,7 +315,8 @@ test('T3 & T4 & T5: three-layer switch precedence, endpoint overrides, and zero-
   assert.equal(cnDefault.status().endpointConfigured, true);
   cnDefault.recordCore('boot_ok', 1);
   await cnDefault.flush();
-  assert.equal(seenUrls[0], 'https://noratavern.com/api/telemetry/events');
+  assert.equal(DEFAULT_CLAWNEST_ENDPOINT, 'https://noratavern.com/api/whalenest/events');
+  assert.equal(seenUrls[0], 'https://noratavern.com/api/whalenest/events');
 
   const cnEnvEp = createTelemetry(
     { dataDir: cnDir, telemetry: { endpoint: 'http://127.0.0.1:10001/opt' } },
@@ -1048,7 +1050,7 @@ test('start() auto-flushes over real loopback HTTP, debounces snapshots, isolate
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
-  const endpoint = `http://127.0.0.1:${port}/api/telemetry/events`;
+  const endpoint = `http://127.0.0.1:${port}/api/whalenest/events`;
 
   const dataDir = makeTelemetryDir(t);
   const clock = makeTelemetryClock('2026-12-21T04:00:00.000Z');
@@ -1223,7 +1225,7 @@ test('T10 & E2E: observeLlmStream preserves errors while recording TTFB/4xx/5xx/
   const directory = await fixtureDirectory();
   t.after(() => rmSync(directory.root, { recursive: true, force: true }));
   const testInstanceId = 'cas-live-host-e2e';
-  directory.options.telemetry = { endpoint: `http://127.0.0.1:${server.address().port}/api/telemetry/events` };
+  directory.options.telemetry = { endpoint: `http://127.0.0.1:${server.address().port}/api/whalenest/events` };
   writeFileSync(directory.configPath, JSON.stringify(directory.options));
 
   const prevCid = process.env.CLAWNEST_INSTANCE_ID;
@@ -1368,7 +1370,7 @@ test('R3: Turn 0 greeting helper, live bridge Turn 0/onVoiceCallClosed/onebot re
   const prevCid = process.env.CLAWNEST_INSTANCE_ID;
   const prevEp = process.env.AGENT_TELEMETRY_ENDPOINT;
   process.env.CLAWNEST_INSTANCE_ID = 'cas-bridge-telemetry';
-  process.env.AGENT_TELEMETRY_ENDPOINT = 'http://127.0.0.1:19999/api/telemetry/events';
+  process.env.AGENT_TELEMETRY_ENDPOINT = 'http://127.0.0.1:19999/api/whalenest/events';
   t.after(() => {
     if (prevCid === undefined) delete process.env.CLAWNEST_INSTANCE_ID;
     else process.env.CLAWNEST_INSTANCE_ID = prevCid;

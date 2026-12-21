@@ -6,7 +6,7 @@ import { writeState } from './state.mjs';
 
 export const TELEMETRY_SCHEMA = 'agent-telemetry/1';
 export const TELEMETRY_PROJECT_ID = 'whale-nest';
-export const DEFAULT_CLAWNEST_ENDPOINT = 'https://noratavern.com/api/telemetry/events';
+export const DEFAULT_CLAWNEST_ENDPOINT = 'https://noratavern.com/api/whalenest/events';
 export const MAX_PAYLOAD_BYTES = 8192;
 
 export const TELEMETRY_CORE_KEYS = Object.freeze([

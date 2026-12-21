@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeState } from './state.mjs';
@@ -64,6 +64,7 @@ const PROACTIVE_REPLY_WINDOW_MS = 2 * 60 * 60 * 1000;
 const MAX_TTFB_SAMPLES = 512;
 const MAX_DEDUPE_KEYS = 512;
 const RETENTION_DAYS = 7;
+const VALID_PENDING_KINDS = new Set(['boot_ok', 'boot_fail', 'voice_call_fail']);
 
 let cachedPackageVersion = null;
 
@@ -243,6 +244,60 @@ export function resolveCarrierMode(recent7dCounts = {}, qqLinked = false) {
   return qqLinked ? 'both' : 'clawchat_only';
 }
 
+function resolveTelemetryEndpoint(env, options, platform) {
+  if (env && Object.prototype.hasOwnProperty.call(env, 'AGENT_TELEMETRY_ENDPOINT') && env.AGENT_TELEMETRY_ENDPOINT !== undefined) {
+    return validateEndpoint(String(env.AGENT_TELEMETRY_ENDPOINT));
+  }
+  const optTelemetry = options?.telemetry;
+  if (optTelemetry && Object.prototype.hasOwnProperty.call(optTelemetry, 'endpoint') && optTelemetry.endpoint !== undefined) {
+    return validateEndpoint(String(optTelemetry.endpoint));
+  }
+  if (platform === 'clawnest') return DEFAULT_CLAWNEST_ENDPOINT;
+  return '';
+}
+
+function evaluateTelemetryPolicy({ env, options, platform, channel, version, endpoint, userPreference }) {
+  const envTelemetry = String(env?.AGENT_TELEMETRY ?? '').trim().toLowerCase();
+  const envDnt = String(env?.DO_NOT_TRACK ?? '').trim().toLowerCase();
+  const envHardOff = ENV_FALSE_VALUES.has(envTelemetry) || DNT_TRUE_VALUES.has(envDnt);
+  const envExplicitOn = !envHardOff && ENV_TRUE_VALUES.has(envTelemetry);
+  const envOverride = envHardOff ? 'disabled' : (envExplicitOn ? 'enabled' : null);
+
+  const enabled = userPreference !== null
+    ? userPreference
+    : (platform === 'clawnest' ? true : (envExplicitOn || options?.telemetry?.enabled === true));
+
+  const endpointConfigured = Boolean(endpoint);
+  let effectiveEnabled = false;
+  let reason = 'default-local-disabled';
+
+  if (envHardOff) {
+    effectiveEnabled = false;
+    reason = 'env-disabled';
+  } else if (!enabled) {
+    effectiveEnabled = false;
+    reason = userPreference === false ? 'user-disabled' : 'default-local-disabled';
+  } else if (!endpointConfigured) {
+    effectiveEnabled = false;
+    reason = 'endpoint-unconfigured';
+  } else {
+    effectiveEnabled = true;
+    reason = 'enabled';
+  }
+
+  return {
+    enabled,
+    effectiveEnabled,
+    platform,
+    channel,
+    version,
+    reason,
+    endpointConfigured,
+    envOverride,
+    userPreference,
+  };
+}
+
 export function createTelemetry(options = {}, ports = {}) {
   const env = ports.env ?? process.env;
   const fetchImpl = ports.fetchImpl ?? globalThis.fetch;
@@ -264,6 +319,7 @@ export function createTelemetry(options = {}, ports = {}) {
   const telemetryDir = dataDir ? join(dataDir, 'telemetry') : '';
   const configPath = telemetryDir ? join(telemetryDir, 'config.json') : '';
   const statePath = telemetryDir ? join(telemetryDir, 'state.json') : '';
+  const pendingDir = telemetryDir ? join(telemetryDir, 'pending') : '';
 
   const rawInstanceId = String(env?.CLAWNEST_INSTANCE_ID ?? '').trim();
   const platform = rawInstanceId ? 'clawnest' : 'local';
@@ -277,19 +333,7 @@ export function createTelemetry(options = {}, ports = {}) {
     )
     : null;
 
-  function resolveEndpoint() {
-    if (env && Object.prototype.hasOwnProperty.call(env, 'AGENT_TELEMETRY_ENDPOINT') && env.AGENT_TELEMETRY_ENDPOINT !== undefined) {
-      return validateEndpoint(String(env.AGENT_TELEMETRY_ENDPOINT));
-    }
-    const optTelemetry = options?.telemetry;
-    if (optTelemetry && Object.prototype.hasOwnProperty.call(optTelemetry, 'endpoint') && optTelemetry.endpoint !== undefined) {
-      return validateEndpoint(String(optTelemetry.endpoint));
-    }
-    if (platform === 'clawnest') return DEFAULT_CLAWNEST_ENDPOINT;
-    return '';
-  }
-
-  const endpoint = resolveEndpoint();
+  const endpoint = resolveTelemetryEndpoint(env, options, platform);
 
   function readUserPreference() {
     const cfg = readJsonSafe(configPath);
@@ -300,50 +344,13 @@ export function createTelemetry(options = {}, ports = {}) {
   let userPreference = readUserPreference();
 
   function evaluateConfig() {
-    const envTelemetry = String(env?.AGENT_TELEMETRY ?? '').trim().toLowerCase();
-    const envDnt = String(env?.DO_NOT_TRACK ?? '').trim().toLowerCase();
-    const envHardOff = ENV_FALSE_VALUES.has(envTelemetry) || DNT_TRUE_VALUES.has(envDnt);
-    const envExplicitOn = !envHardOff && ENV_TRUE_VALUES.has(envTelemetry);
-    const envOverride = envHardOff ? 'disabled' : (envExplicitOn ? 'enabled' : null);
-
-    const enabled = userPreference !== null
-      ? userPreference
-      : (platform === 'clawnest' ? true : (envExplicitOn || options?.telemetry?.enabled === true));
-
-    const endpointConfigured = Boolean(endpoint);
-    let effectiveEnabled = false;
-    let reason = 'default-local-disabled';
-
-    if (envHardOff) {
-      effectiveEnabled = false;
-      reason = 'env-disabled';
-    } else if (!enabled) {
-      effectiveEnabled = false;
-      reason = userPreference === false ? 'user-disabled' : 'default-local-disabled';
-    } else if (!endpointConfigured) {
-      effectiveEnabled = false;
-      reason = 'endpoint-unconfigured';
-    } else {
-      effectiveEnabled = true;
-      reason = 'enabled';
-    }
-
-    return {
-      enabled,
-      effectiveEnabled,
-      platform,
-      channel,
-      version,
-      reason,
-      endpointConfigured,
-      envOverride,
-      userPreference,
-    };
+    return evaluateTelemetryPolicy({ env, options, platform, channel, version, endpoint, userPreference });
   }
 
   let currentStatus = evaluateConfig();
   let dirty = false;
   let started = false;
+  let drainingPending = false;
   let initialTimer = null;
   let flushTimer = null;
   let saveTimer = null;
@@ -439,7 +446,7 @@ export function createTelemetry(options = {}, ports = {}) {
     return state.days[day];
   }
 
-  function saveNow() {
+  function writeStateNow() {
     if (!statePath || !dirty) return false;
     pruneOldDays();
     const ok = writeJsonSafe(statePath, state);
@@ -447,8 +454,81 @@ export function createTelemetry(options = {}, ports = {}) {
     return ok;
   }
 
-  // Persist freshly minted/recast local identity immediately when enabled
-  if (dirty && currentStatus.effectiveEnabled) saveNow();
+  function drainPendingEvents() {
+    if (drainingPending || !pendingDir || !currentStatus.effectiveEnabled) return 0;
+    drainingPending = true;
+    try {
+      if (!existsSync(pendingDir)) return 0;
+      let entries;
+      try {
+        entries = readdirSync(pendingDir).filter((name) => name.endsWith('.json')).sort();
+      } catch {
+        return 0;
+      }
+      if (entries.length === 0) return 0;
+
+      const cutoff = shanghaiDay(now() - (RETENTION_DAYS - 1) * DAY_MS);
+      const consumedFiles = [];
+      const corruptFiles = [];
+      let mergedCount = 0;
+
+      for (const name of entries) {
+        const filePath = join(pendingDir, name);
+        const evt = readJsonSafe(filePath);
+        if (
+          !evt
+          || evt.schema !== 1
+          || typeof evt.eventId !== 'string'
+          || !evt.eventId
+          || !VALID_PENDING_KINDS.has(evt.kind)
+        ) {
+          corruptFiles.push(filePath);
+          continue;
+        }
+        const evtAt = Number.isFinite(Number(evt.at)) ? Number(evt.at) : now();
+        const evtDay = shanghaiDay(evtAt);
+        if (evtDay >= cutoff) {
+          const dedupeKey = `pending:${evt.eventId}`;
+          let applied = false;
+          if (evt.kind === 'boot_ok') applied = recordCore('boot_ok', 1, { dedupeKey, at: evtAt });
+          else if (evt.kind === 'boot_fail') applied = recordCore('boot_fail', 1, { dedupeKey, at: evtAt });
+          else if (evt.kind === 'voice_call_fail') applied = recordFeature('voice_call_fail', 1, { dedupeKey, at: evtAt });
+          if (applied) mergedCount += 1;
+        }
+        consumedFiles.push(filePath);
+      }
+
+      for (const bad of corruptFiles) {
+        try { unlinkSync(bad); } catch {}
+      }
+
+      if (consumedFiles.length > 0) {
+        // Crash-safe ordering: persist merged state.json BEFORE unlinking pending files.
+        const savedOk = !dirty || writeStateNow();
+        if (savedOk) {
+          for (const done of consumedFiles) {
+            try { unlinkSync(done); } catch {}
+          }
+        }
+      }
+      return mergedCount;
+    } catch {
+      return 0;
+    } finally {
+      drainingPending = false;
+    }
+  }
+
+  function saveNow() {
+    drainPendingEvents();
+    return writeStateNow();
+  }
+
+  // Drain any pre-boot pending events and persist freshly minted/recast identity when enabled
+  if (currentStatus.effectiveEnabled) {
+    drainPendingEvents();
+    if (dirty) writeStateNow();
+  }
 
   function computeRecent7dCarrierCounts() {
     pruneOldDays();
@@ -519,14 +599,22 @@ export function createTelemetry(options = {}, ports = {}) {
     return true;
   }
 
-  function recordCore(field, delta = 1, at = now()) {
+  function recordCore(field, delta = 1, optsOrAt = undefined) {
     if (!currentStatus.effectiveEnabled) return false;
     if (!CORE_KEY_SET.has(field)) return false;
     if (field === 'ttfb_p50_ms' || field === 'ttfb_p95_ms') return false;
+    const opts = typeof optsOrAt === 'object' && optsOrAt !== null ? optsOrAt : { at: optsOrAt };
+    const at = opts.at !== undefined ? opts.at : now();
     if (field === 'setup_ready') return markSetupReady(at);
     const inc = Math.trunc(Number(delta));
     if (!Number.isFinite(inc) || inc <= 0) return false;
     const bucket = ensureBucket(shanghaiDay(at));
+    if (opts.dedupeKey !== undefined && opts.dedupeKey !== null && String(opts.dedupeKey) !== '') {
+      const hashed = sha256Hex(`core:${field}:${String(opts.dedupeKey)}`).slice(0, 24);
+      if (bucket.dedupeKeys.includes(hashed)) return false;
+      if (bucket.dedupeKeys.length >= MAX_DEDUPE_KEYS) bucket.dedupeKeys.shift();
+      bucket.dedupeKeys.push(hashed);
+    }
     bucket.core[field] = toNonNegInt(bucket.core[field]) + inc;
     bucket.seq += 1;
     dirty = true;
@@ -680,6 +768,7 @@ export function createTelemetry(options = {}, ports = {}) {
   }
 
   function buildPayload(day = shanghaiDay(now())) {
+    drainPendingEvents();
     pruneOldDays();
     const bucket = state.days[day];
     if (!bucket) return null;
@@ -736,6 +825,7 @@ export function createTelemetry(options = {}, ports = {}) {
   }
 
   async function doFlush({ timeoutMs = requestTimeoutMs, ignoreBackoff = false } = {}) {
+    drainPendingEvents();
     pruneOldDays();
     if (!currentStatus.effectiveEnabled || !endpoint || typeof fetchImpl !== 'function') {
       return { ok: false, sent: 0, reason: currentStatus.reason };
@@ -813,6 +903,7 @@ export function createTelemetry(options = {}, ports = {}) {
     try {
       started = false;
       clearTimers();
+      drainPendingEvents();
       if (currentStatus.effectiveEnabled && getSnapshots) {
         refreshSnapshots(true);
       }
@@ -845,15 +936,24 @@ export function createTelemetry(options = {}, ports = {}) {
 
 export function recordProcessBootEvent(dataDir, options = {}, kind, ports = {}) {
   try {
-    if (!dataDir) return false;
-    const telemetry = createTelemetry({ ...(options ?? {}), dataDir }, ports);
-    if (!telemetry.status().effectiveEnabled) return false;
-    let recorded = false;
-    if (kind === 'boot_ok') recorded = telemetry.recordCore('boot_ok', 1);
-    else if (kind === 'boot_fail') recorded = telemetry.recordCore('boot_fail', 1);
-    else if (kind === 'voice_call_fail') recorded = telemetry.recordFeature('voice_call_fail', 1);
-    if (recorded) telemetry.save();
-    return recorded;
+    if (!dataDir || !VALID_PENDING_KINDS.has(kind)) return false;
+    const resolvedDir = resolve(String(dataDir));
+    const env = ports.env ?? process.env;
+    const now = typeof ports.now === 'function' ? ports.now : Date.now;
+    const version = typeof ports.version === 'string' && ports.version.trim()
+      ? ports.version.trim()
+      : readPackageVersion();
+    const platform = String(env?.CLAWNEST_INSTANCE_ID ?? '').trim() ? 'clawnest' : 'local';
+    const channel = resolveChannel(env, options, version);
+    const endpoint = resolveTelemetryEndpoint(env, options, platform);
+    const cfg = readJsonSafe(join(resolvedDir, 'telemetry', 'config.json'));
+    const userPreference = cfg && typeof cfg.enabled === 'boolean' ? cfg.enabled : null;
+    const policyStatus = evaluateTelemetryPolicy({ env, options, platform, channel, version, endpoint, userPreference });
+    if (!policyStatus.effectiveEnabled) return false;
+    const ts = Math.trunc(Number(now()));
+    const eventId = randomUUID();
+    const pendingFile = join(resolvedDir, 'telemetry', 'pending', `${ts}-${eventId}.json`);
+    return writeJsonSafe(pendingFile, { schema: 1, eventId, kind, at: ts });
   } catch {
     return false;
   }

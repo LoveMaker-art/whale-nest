@@ -210,6 +210,10 @@ export function apply(ctx) {
           result = true;
         }
         else if (command.method === 'resolveUnknown') result = await control.waterfall('schedule/resolve-agent', 'untrusted-session', () => { throw new Error('unexpected fallback'); });
+        else if (command.method === 'telemetryPayload') result = control.whaleNest.telemetry.buildPayload();
+        else if (command.method === 'emitOnebotState') { control.whaleNest.native.modules.emit('onebot/state', command.params.state); result = true; }
+        else if (command.method === 'voiceCallClosed') { control.whaleNest.onVoiceCallClosed(command.params); result = true; }
+        else if (command.method === 'voiceCallFailed') { control.whaleNest.onVoiceCallFailed(); result = true; }
         else throw new Error('Unknown fixture command');
         writeFileSync(path + '.result', JSON.stringify({ id: command.id, ok: true, result }));
       } catch (error) { writeFileSync(path + '.result', JSON.stringify({ id: command.id, ok: false, error: error.stack })); }

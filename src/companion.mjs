@@ -30,6 +30,7 @@ import {createSongAdapter} from './song-adapter.mjs';
 import {createLifeEvents} from './life-events.mjs';
 import {analyzeCallTurns,createCallSummaryService} from './call-summary.mjs';
 import {createTelemetry,resolveCarrierMode} from './telemetry.mjs';
+import {isOfficialFirstGreeting} from './greeting.mjs';
 import {songGuideCompact} from './song-guidance.mjs';
 import {installPromptHygiene, personaEchoText} from './prompt-hygiene.mjs';
 import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
@@ -670,9 +671,9 @@ export async function createCompanion(ctx, options, ports = {}) {
         const userEvents=turnEvents.filter(e=>e.type==='user/message').map(e=>e.data?.message??e.data);
         if(!userEvents.length)return;
         const lastUser=userEvents.at(-1);
-        const textOfMsg=m=>humanMessageText(m?.source?.humanText??(Array.isArray(m?.content)?m.content.filter(b=>b?.type==='text').map(b=>b.text).join('\n'):''));
-        const userText=textOfMsg(lastUser);
-        if(userText.includes('运维自测'))return;
+        const rawText=lastUser?.source?.humanText??(Array.isArray(lastUser?.content)?lastUser.content.filter(b=>b?.type==='text').map(b=>b.text).join('\n'):'');
+        const userText=humanMessageText(rawText);
+        if(userText.includes('运维自测')||isOfficialFirstGreeting(rawText,options)||isOfficialFirstGreeting(userText,options))return;
         if(state.externalRoutes?.[id]){
           if(voiceSessions.has(id))return;
           if(lastUser?.source?.kind!=='user')return;
@@ -808,6 +809,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       save(); // A restart with an ambiguous running input never blindly reruns it.
       try {
         const userText = humanMessageText(input.text);
+        const firstGreeting = isOfficialFirstGreeting(input.text, options) || isOfficialFirstGreeting(userText, options);
         if(owner&&input.source==='user'){const accepted=policy.input(userText,{id:input.id,route:input.route});if(accepted!==false&&!userText.includes('运维自测'))supersedeCallInviteByText(options,{now:nowFn(),lifeEvents,channel:input.route.channel});}
         if (input.source === 'user' && !userText.includes('运维自测')) modules.emit('activity', { kind: 'in', text: userText,
           nickname: chat.nickname, direct: chat.kind === 'private', owner: chat.userId === ownerId, chatId: chat.chatId });
@@ -834,7 +836,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           state: text && text !== '[SKIP]' ? 'pending' : 'suppressed' };
         state.outbox[id] = intent;
         save();
-        if (input.source === 'user' && !userText.includes('运维自测')) {
+        if (input.source === 'user' && !userText.includes('运维自测') && !firstGreeting) {
           if (owner) telemetry.recordUserTurn({ channel: input.route.channel === 'qq' ? 'qq' : 'clawchat', ok: true });
           else if (chat.kind !== 'private' && input.route.channel === 'qq' && text && text !== '[SKIP]') {
             telemetry.recordUserTurn({ channel: 'qq', ok: true, isGroup: true });
@@ -842,7 +844,9 @@ export async function createCompanion(ctx, options, ports = {}) {
         }
         return { ...record, intent: structuredClone(intent) };
       } catch (error) {
-        if (input.source === 'user' && owner && !humanMessageText(input.text).includes('运维自测')) {
+        const failedUserText = humanMessageText(input.text);
+        const failedFirstGreeting = isOfficialFirstGreeting(input.text, options) || isOfficialFirstGreeting(failedUserText, options);
+        if (input.source === 'user' && owner && !failedUserText.includes('运维自测') && !failedFirstGreeting) {
           try { telemetry.recordUserTurn({ channel: input.route.channel === 'qq' ? 'qq' : 'clawchat', ok: false }); } catch {}
         }
         record.state = 'uncertain'; save(); throw error;
@@ -1060,6 +1064,7 @@ export async function createCompanion(ctx, options, ports = {}) {
         }catch{}
         return callSummary?.onCallClosed(snapshot);
       },
+      onVoiceCallFailed: () => { try { telemetry.recordFeature('voice_call_fail', 1); } catch {} },
       telemetry,
       voiceInviteHooks:()=>({lifeEvents,mood:modules?.use('mood')}),
       speech: originalSpeech,

@@ -264,7 +264,7 @@ export function extendRuntimeEntry(base,{
                     observeCoreBinding(options);
                     return result;
                   }catch(error){
-                    if(error?.code!=='FIRST_BINDING_PENDING'){
+                    if(error?.code!=='FIRST_BINDING_PENDING'&&error?.code!=='BUSINESS_INITIALIZATION_FAILED'){
                       const opts=optionalOptions();
                       recordProcessBootEvent(opts?.dataDir, opts, 'boot_fail');
                     }

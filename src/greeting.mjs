@@ -19,6 +19,31 @@ const managedInstructions=new Set([sha(instruction),
 // inputs and user edits retain custom ownership; no platform internals are read.
 const factoryGreeting='8a3d888bc7d163abf47f04fdedb308a2a7d189945aeb30d0d0c0067c40bf9a57';
 const isFactoryGreeting=value=>typeof value==='string'&&sha(value)===factoryGreeting;
+const OFFICIAL_GREETING_MARKER='<!-- whalenest: current persona for the official first greeting -->';
+
+export function isOfficialFirstGreeting(text,options=null){
+  if(typeof text!=='string'||!text.trim())return false;
+  const trimmedStart=text.trimStart();
+  if(trimmedStart.startsWith(OFFICIAL_GREETING_MARKER))return true;
+  const trimmed=text.trim();
+  const candidates=new Set([text,trimmedStart,trimmed,trimmed+'\n']);
+  for(const candidate of candidates){
+    if(!candidate)continue;
+    if(isFactoryGreeting(candidate)||managedInstructions.has(sha(candidate)))return true;
+  }
+  if(options?.dataDir){
+    try{
+      const record=readState(join(options.dataDir,'greeting-input.json'),null);
+      const digests=[record?.sha256,record?.pendingSha256].filter(h=>typeof h==='string'&&h.length>0);
+      if(digests.length){
+        for(const candidate of candidates){
+          if(candidate&&digests.includes(sha(candidate)))return true;
+        }
+      }
+    }catch{}
+  }
+  return false;
+}
 
 export function currentGreetingPersona(options){
   const config=readState(join(options.dataDir,'aurabot/config.json'),null);

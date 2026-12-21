@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,statSync,writeFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir,hostname} from 'node:os';
 import {join} from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
@@ -32,7 +32,10 @@ import {createSongAdapter} from '../src/song-adapter.mjs';
 import {finishQQTransition,qqManagementFile} from '../src/qq-transition.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
 import {observeLlmStream} from '../src/companion.mjs';
+import {isOfficialFirstGreeting,syncGreeting} from '../src/greeting.mjs';
+import {startDshVoiceRuntime} from '../src/dsh-voice-runtime.mjs';
 import {fixtureDirectory,boot,input,owners} from './host-helper.mjs';
+import {bridgeDirectory,bootBridge} from './bridge-helper.mjs';
 import {normalize} from '../vendor/aurabot/src/core/config.js';
 import {createMood} from '../vendor/aurabot/src/features/companion.js';
 
@@ -901,12 +904,19 @@ test('T11: multimodal, diary, QQ link transition, and runtime boot/voice failure
   const rtAdapter = registeredProvider.create({ homePath: rtDir });
   t.after(() => rtAdapter.close());
   await assert.rejects(() => rtAdapter.prepare(), /pending binding/);
-  assert.equal(existsSync(join(rtDir, 'telemetry', 'state.json')), false, 'FIRST_BINDING_PENDING must not record boot_fail');
+  assert.equal(existsSync(join(rtDir, 'telemetry', 'pending')), false, 'FIRST_BINDING_PENDING must not record boot_fail');
 
+  // BUSINESS_INITIALIZATION_FAILED is already recorded by dsh-bridge -> runtime-extension must not double-count
+  prepareError = Object.assign(new Error('bridge init failed'), { code: 'BUSINESS_INITIALIZATION_FAILED' });
+  await assert.rejects(() => rtAdapter.prepare(), /bridge init failed/);
+  assert.equal(existsSync(join(rtDir, 'telemetry', 'pending')), false, 'BUSINESS_INITIALIZATION_FAILED must not double-count boot_fail');
+
+  // Ordinary host-side prepare crash records exactly 1 boot_fail into pending/ without touching state.json
   prepareError = new Error('real prepare crash');
   await assert.rejects(() => rtAdapter.prepare(), /real prepare crash/);
+  assert.equal(existsSync(join(rtDir, 'telemetry', 'state.json')), false, 'recordProcessBootEvent must not write state.json directly');
 
-  // Now let prepare succeed so startVoiceSession runs and exhausts its 1ms retry -> voice_call_fail
+  // Now let prepare succeed so startVoiceSession runs and exhausts its 1ms retry -> voice_call_fail in pending/
   prepareError = null;
   writeState(join(rtDir, 'first-binding.json'), {
     identity: { account: route.account, agent: 'ag', owner: route.sender, conversation: route.conversation },
@@ -914,11 +924,15 @@ test('T11: multimodal, diary, QQ link transition, and runtime boot/voice failure
   });
   await rtAdapter.prepare();
   await delay(40);
-  const rtState = readState(join(rtDir, 'telemetry', 'state.json'), null);
-  assert.ok(rtState, 'runtime-extension should persist telemetry state in dataDir/telemetry');
-  const rtBucket = Object.values(rtState.days)[0];
-  assert.equal(rtBucket.core.boot_fail, 1);
-  assert.equal(rtBucket.features.voice_call_fail, 1);
+  const rtReader = createTelemetry(
+    { dataDir: rtDir, telemetry: { endpoint: 'http://127.0.0.1:19999/events' } },
+    { env: { CLAWNEST_INSTANCE_ID: 'cas-rt-fail' } },
+  );
+  const rtPayload = rtReader.buildPayload();
+  assert.ok(rtPayload, 'createTelemetry should drain pending boot/voice failure events');
+  assert.equal(rtPayload.core.boot_fail, 1);
+  assert.equal(rtPayload.features.voice_call_fail, 1);
+  assert.deepEqual(readdirSync(join(rtDir, 'telemetry', 'pending')), [], 'drained pending files must be unlinked');
 });
 
 test('T12: 7-day Asia/Shanghai rolling buffer, dirty seq sync, exponential backoff, timeout degradation, and shutdown flush', async (t) => {
@@ -1201,6 +1215,9 @@ test('T10 & E2E: observeLlmStream preserves errors while recording TTFB/4xx/5xx/
     await host.request('receive', { input: input('qq-g-1', '群聊热闹一下', { channel: 'qq', account: 'bot', sender: 'guest-9', kind: 'group', conversation: 'group-88' }) });
     // Self-test turn -> excluded
     await host.request('receive', { input: input('st-1', '运维自测不要计入留存') });
+    // Turn 0 official first greeting (raw marker & <clawchat_turn_context> wrapped) -> excluded
+    await host.request('receive', { input: input('t0-raw', '<!-- whalenest: current persona for the official first greeting -->\n以下是我当前的人格，首次见面。') });
+    await host.request('receive', { input: input('t0-wrapped', '<clawchat_turn_context>\nsender: owner\n</clawchat_turn_context>\n\n<!-- whalenest: current persona for the official first greeting -->\n首次问候') });
     // Schedule turn -> excluded
     await host.request('receive', { input: { ...input('bg-1', '定时任务不计入留存'), source: 'schedule' } });
   } finally {
@@ -1227,4 +1244,148 @@ test('T10 & E2E: observeLlmStream preserves errors while recording TTFB/4xx/5xx/
   assert.ok(!raw.includes('你好呀'));
   assert.ok(!raw.includes('QQ私聊消息'));
   assert.ok(!raw.includes('group-88'));
+});
+
+test('R3: Turn 0 greeting helper, live bridge Turn 0/onVoiceCallClosed/onebot reconnect, pending lossless merge, and in-process onVoiceCallFailed', { timeout: 60000 }, async (t) => {
+  // 1. Pure isOfficialFirstGreeting helper (marker, greeting-input.json digest, normal text)
+  const gDir = makeTelemetryDir(t, 'whalenest-greeting-check-');
+  mkdirSync(join(gDir, 'aurabot'), { recursive: true });
+  const prevAurabot = process.env.AURABOT_DATA_DIR;
+  process.env.AURABOT_DATA_DIR = join(gDir, 'aurabot');
+  t.after(() => {
+    if (prevAurabot === undefined) delete process.env.AURABOT_DATA_DIR;
+    else process.env.AURABOT_DATA_DIR = prevAurabot;
+  });
+  const gOpts = { instanceId: 'g-inst', dataDir: gDir, cwd: gDir };
+  syncGreeting(gOpts, undefined, { hold: false });
+  const greetingText = readFileSync(join(gDir, 'clawchat/greeting.md'), 'utf8');
+  assert.equal(isOfficialFirstGreeting(greetingText, gOpts), true);
+  assert.equal(isOfficialFirstGreeting('  <!-- whalenest: current persona for the official first greeting -->\nhi', gOpts), true);
+  // Custom digest stored in greeting-input.json also matches
+  writeState(join(gDir, 'greeting-input.json'), {
+    schema: 1,
+    instanceId: 'g-inst',
+    sha256: (await import('node:crypto')).createHash('sha256').update('custom-first-greeting-body').digest('hex'),
+  });
+  assert.equal(isOfficialFirstGreeting('custom-first-greeting-body', gOpts), true);
+  assert.equal(isOfficialFirstGreeting('你好呀，普通聊天', gOpts), false);
+
+  // 2. Cross-process pending queue lossless merge (no state.json overwrite race)
+  const pDir = makeTelemetryDir(t, 'whalenest-pending-merge-');
+  const pClock = makeTelemetryClock('2026-12-21T04:00:00.000Z');
+  const pEnv = { CLAWNEST_INSTANCE_ID: 'cas-pending-race' };
+  const sentPkts = [];
+  const live = createTelemetry(
+    { dataDir: pDir, telemetry: { endpoint: 'http://127.0.0.1:19999/events' } },
+    {
+      env: pEnv,
+      now: pClock.now,
+      fetchImpl: async (_url, init) => { sentPkts.push(JSON.parse(init.body)); return { ok: true, status: 202 }; },
+    },
+  );
+  live.recordCore('boot_ok', 1);
+  live.save();
+  // Parent process writes voice_call_fail to pending/ while live telemetry is running
+  assert.equal(recordProcessBootEvent(pDir, { telemetry: { endpoint: 'http://127.0.0.1:19999/events' } }, 'voice_call_fail', { env: pEnv, now: pClock.now }), true);
+  assert.equal(readdirSync(join(pDir, 'telemetry', 'pending')).length, 1);
+  // Live telemetry records a user turn and saves + shuts down -> BOTH voice_call_fail and user_turns_ok survive!
+  live.recordUserTurn({ channel: 'clawchat', ok: true });
+  live.save();
+  await live.shutdown();
+  assert.equal(sentPkts.length, 1);
+  assert.equal(sentPkts[0].core.boot_ok, 1);
+  assert.equal(sentPkts[0].core.user_turns_ok, 1);
+  assert.equal(sentPkts[0].features.voice_call_fail, 1);
+  assert.deepEqual(readdirSync(join(pDir, 'telemetry', 'pending')), []);
+
+  // 3. In-process dsh-voice-runtime bridge failure calls business.onVoiceCallFailed() instead of touching state.json
+  const vDir = makeTelemetryDir(t, 'whalenest-dsh-voice-fail-');
+  const busyServer = createServer();
+  await new Promise((resolve) => busyServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => busyServer.close(resolve)));
+  const busyPort = busyServer.address().port;
+  const vCfg = join(vDir, 'instance.json');
+  writeState(vCfg, {
+    instanceId: 'v-fail',
+    dataDir: vDir,
+    cwd: vDir,
+    realtime: { enabled: true, sessionEnabled: true, bridgePort: busyPort, port: busyPort + 1 },
+    clawchat: { route: { channel: 'clawchat', account: 'a', sender: 'owner', conversation: 'dm', kind: 'private' } },
+  });
+  let inProcessFailCalls = 0;
+  const rtRes = await startDshVoiceRuntime({
+    ctx: { on: () => () => {} },
+    configPath: vCfg,
+    handles: new Map(),
+    methods: {},
+    business: { onVoiceCallFailed: () => { inProcessFailCalls += 1; } },
+    ready: Promise.resolve(),
+  });
+  assert.equal(rtRes.active, false);
+  assert.equal(inProcessFailCalls, 1);
+  assert.equal(existsSync(join(vDir, 'telemetry', 'pending')), false);
+  assert.equal(existsSync(join(vDir, 'telemetry', 'state.json')), false);
+
+  // 4. Live DSH bridge integration: external Turn 0 exclusion, onVoiceCallClosed (+self-test skip & dedupe), onVoiceCallFailed, and onebot/state reconnect
+  const bDir = await bridgeDirectory();
+  const prevCid = process.env.CLAWNEST_INSTANCE_ID;
+  const prevEp = process.env.AGENT_TELEMETRY_ENDPOINT;
+  process.env.CLAWNEST_INSTANCE_ID = 'cas-bridge-telemetry';
+  process.env.AGENT_TELEMETRY_ENDPOINT = 'http://127.0.0.1:19999/api/telemetry/events';
+  t.after(() => {
+    if (prevCid === undefined) delete process.env.CLAWNEST_INSTANCE_ID;
+    else process.env.CLAWNEST_INSTANCE_ID = prevCid;
+    if (prevEp === undefined) delete process.env.AGENT_TELEMETRY_ENDPOINT;
+    else process.env.AGENT_TELEMETRY_ENDPOINT = prevEp;
+  });
+
+  const bridge = await bootBridge(bDir);
+  t.after(async () => {
+    await bridge.close();
+    rmSync(bDir.root, { recursive: true, force: true });
+  });
+  const sessionId = 'telemetry-bridge-session';
+  await bridge.request('create', { sessionId, cwd: bDir.root, whalenestChatId: 'dm-alice', model: bDir.options.model });
+
+  // External Turn 0 greeting (raw + <clawchat_turn_context> wrapped) must NOT increment user_turns_*
+  await bridge.turn(sessionId, 'ext-t0-1', '<!-- whalenest: current persona for the official first greeting -->\n首次见面欢迎语');
+  await bridge.turn(sessionId, 'ext-t0-2', '<clawchat_turn_context>\nsender: alice\n</clawchat_turn_context>\n\n<!-- whalenest: current persona for the official first greeting -->\n带上下文块的欢迎语');
+  // Real user turn -> increments by 1
+  await bridge.turn(sessionId, 'ext-real-1', '今天天气真好呀');
+
+  // onVoiceCallClosed: valid 2-turn call + duplicate callId + self-test call
+  const validCall = {
+    callId: 'vs_call_001',
+    startedAt: Date.now() - 40000,
+    endedAt: Date.now(),
+    turns: [
+      { kind: 'user', heard: '今天下班有点累了想聊聊', played: '辛苦啦我在听呢' },
+      { kind: 'user', heard: '顺便问问晚饭吃什么好', played: '喝点热汤暖暖胃吧' },
+    ],
+  };
+  await bridge.control('voiceCallClosed', validCall);
+  await bridge.control('voiceCallClosed', validCall); // duplicate callId -> deduped
+  await bridge.control('voiceCallClosed', {
+    callId: 'vs_call_selftest',
+    startedAt: Date.now() - 30000,
+    endedAt: Date.now(),
+    turns: [{ kind: 'user', heard: '这是一次运维自测语音通话', played: '收到自测' }],
+  });
+  await bridge.control('voiceCallFailed');
+
+  // onebot/state: cold connect = 0, disconnect -> connect = 1
+  await bridge.control('emitOnebotState', { state: 'connecting' });
+  await bridge.control('emitOnebotState', { state: 'connected' });
+  await bridge.control('emitOnebotState', { state: 'disconnected' });
+  await bridge.control('emitOnebotState', { state: 'connected' });
+
+  const bPayload = await bridge.control('telemetryPayload');
+  assert.equal(bPayload.core.boot_ok, 1);
+  assert.equal(bPayload.core.setup_ready, 1);
+  assert.equal(bPayload.core.user_turns_total, 3, '1 real text turn + 2 valid voice call turns (Turn 0 & self-test call excluded)');
+  assert.equal(bPayload.core.user_turns_ok, 3);
+  assert.equal(bPayload.features.clawchat_user_turns, 3);
+  assert.equal(bPayload.features.voice_call_ok, 1);
+  assert.equal(bPayload.features.voice_call_fail, 1);
+  assert.equal(bPayload.features.qq_reconnect, 1);
 });

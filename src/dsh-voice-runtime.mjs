@@ -10,6 +10,7 @@ import {startPlatformVoiceBridge} from './platform-voice-bridge.mjs';
 import {profileReader,voiceSessionPort,voiceSessionSecret} from './platform-voice-liveware.mjs';
 import {runtimeSerial} from './runtime-serial.mjs';
 import {readState} from './state.mjs';
+import {recordProcessBootEvent} from './telemetry.mjs';
 
 const fault = (code, status = 409) => Object.assign(Error(code), {status, code});
 const prewarmTtlMs = 30000;
@@ -358,6 +359,7 @@ export async function startDshVoiceRuntime({ctx, configPath, handles, methods, b
       port,
     });
   } catch (error) {
+    recordProcessBootEvent(options?.dataDir, options, 'voice_call_fail');
     process.stderr.write('[whalenest-dsh-voice] direct voice bridge skipped: ' + (error?.message ?? error) + '\n');
     return noop;
   }

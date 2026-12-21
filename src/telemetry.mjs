@@ -591,11 +591,17 @@ export function createTelemetry(options = {}, ports = {}) {
     return true;
   }
 
-  function recordProactiveSent(sentAt = now()) {
+  function recordProactiveSent(sentAt = now(), { dedupeKey } = {}) {
     if (!currentStatus.effectiveEnabled) return false;
     const ts = Number(sentAt);
     if (!Number.isFinite(ts)) return false;
     const bucket = ensureBucket(shanghaiDay(ts));
+    if (dedupeKey !== undefined && dedupeKey !== null && String(dedupeKey) !== '') {
+      const hashed = sha256Hex(`proactive_sent:${String(dedupeKey)}`).slice(0, 24);
+      if (bucket.dedupeKeys.includes(hashed)) return false;
+      if (bucket.dedupeKeys.length >= MAX_DEDUPE_KEYS) bucket.dedupeKeys.shift();
+      bucket.dedupeKeys.push(hashed);
+    }
     bucket.features.proactive_sent = toNonNegInt(bucket.features.proactive_sent) + 1;
     bucket.seq += 1;
     state.pending_proactive_reply = {
@@ -807,6 +813,9 @@ export function createTelemetry(options = {}, ports = {}) {
     try {
       started = false;
       clearTimers();
+      if (currentStatus.effectiveEnabled && getSnapshots) {
+        refreshSnapshots(true);
+      }
       saveNow();
       if (currentStatus.effectiveEnabled && endpoint) {
         await flush({ timeoutMs: shutdownTimeoutMs, ignoreBackoff: true });

@@ -15,7 +15,7 @@ import {isDefiniteFailure} from '../vendor/aurabot/src/onebot/client.js';
 import {createHash} from 'node:crypto';
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
-export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,client=createImageClient(options),senderFor=(route,id)=>createMediaSender(options,route,{sessionId:id}),lifeEvents,now=Date.now}){
+export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,client=createImageClient(options),senderFor=(route,id)=>createMediaSender(options,route,{sessionId:id}),lifeEvents,now=Date.now,telemetry=null}){
  const directory=join(options.dataDir,'media/image-operations'),scope=ownerScope(options),flights=new Map();
  const recordFile=id=>{assert.match(id,/^whalenest-image-[a-f0-9]{64}$/);return join(directory,id+'.json');};
  function actor(where,exec,routeOverride){
@@ -96,8 +96,14 @@ export function createImageAdapter(ctx,options,{getConfig,getNative,getRoute,cli
    const old=readState(file,null);if(old){assert.equal(old.scope,scope,'作品请求归属冲突');assert.equal(old.fingerprint,fingerprint,'同一主人回合只生成一张，请发新请求后再修改描述');return old.result??{ok:false,generated:!!old.file,saved:!!old.file,state:old.state,file:old.file,operationId:id,message:'原请求已存在，请查询或恢复已有结果，禁止另起付费请求重试'};}
    if(flights.has(id))return flights.get(id);
    call.id=id;call.parameters=parameters;call.record={scope,requestId:id,parameters,fingerprint,state:'running',route:call.route,sessionId:call.sessionId,createdAt:new Date().toISOString()};writeState(file,call.record);
-   const promise=(async()=>{try{const result=await run(call);call.record.result=result;call.record.state=result.state==='confirmed'?'confirmed':call.record.file?'saved':'held';writeState(file,call.record);return result;}
-    catch(error){call.record.state=call.record.file?'saved':'held';call.record.error=error.message;writeState(file,call.record);return {ok:false,generated:!!call.record.file,saved:!!call.record.file,file:call.record.file,operationId:id,state:call.record.state,message:error.message};}})();
+   const isSelfTest=String(call.turn?.text??'').includes('运维自测');
+   const promise=(async()=>{try{const result=await run(call);call.record.result=result;call.record.state=result.state==='confirmed'?'confirmed':call.record.file?'saved':'held';writeState(file,call.record);
+     if(result?.state==='confirmed')try{telemetry?.recordFeature?.('image_ok',1,{dedupeKey:id,isSelfTest});}catch{}
+     else if(result?.state==='failed')try{telemetry?.recordFeature?.('image_fail',1,{dedupeKey:id,isSelfTest});}catch{}
+     return result;}
+    catch(error){call.record.state=call.record.file?'saved':'held';call.record.error=error.message;writeState(file,call.record);
+     if(error?.name!=='AbortError'&&error?.code!=='ABORT_ERR'&&!call.signal?.aborted)try{telemetry?.recordFeature?.('image_fail',1,{dedupeKey:id,isSelfTest});}catch{}
+     return {ok:false,generated:!!call.record.file,saved:!!call.record.file,file:call.record.file,operationId:id,state:call.record.state,message:error.message};}})();
    flights.set(id,promise);try{return await promise;}finally{flights.delete(id);}
   },
  };

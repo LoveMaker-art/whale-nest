@@ -28,7 +28,8 @@ import {blocksAutomaticSticker,createStickerSelection} from './sticker-selection
 import {createImageAdapter} from './image-adapter.mjs';
 import {createSongAdapter} from './song-adapter.mjs';
 import {createLifeEvents} from './life-events.mjs';
-import {createCallSummaryService} from './call-summary.mjs';
+import {analyzeCallTurns,createCallSummaryService} from './call-summary.mjs';
+import {createTelemetry,resolveCarrierMode} from './telemetry.mjs';
 import {songGuideCompact} from './song-guidance.mjs';
 import {installPromptHygiene, personaEchoText} from './prompt-hygiene.mjs';
 import {realtimeCallTool,realtimeCallUrl} from './chat-liveware.mjs';
@@ -108,6 +109,58 @@ export function isQQRouteLinked(options, route) {
 
 const QQ_FALLBACK_NOTICE_SOURCES = new Set(['publication-result', 'song-notice', 'plugin-update-result']);
 
+function isSelfTestLlmRequest(request) {
+  const messages = Array.isArray(request?.messages) ? request.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role !== 'user') continue;
+    const text = typeof msg.content === 'string'
+      ? msg.content
+      : Array.isArray(msg.content)
+        ? msg.content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
+        : '';
+    return text.includes('运维自测');
+  }
+  return false;
+}
+
+function extractHttpStatus(error) {
+  const direct = Number(error?.status ?? error?.statusCode ?? error?.data?.httpStatus ?? error?.response?.status);
+  if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct;
+  const match = /\bHTTP\s*([45]\d\d)\b/i.exec(String(error?.message ?? ''));
+  return match ? Number(match[1]) : undefined;
+}
+
+export async function* observeLlmStream(telemetry, request, run, nowFn = Date.now) {
+  if (!telemetry || isSelfTestLlmRequest(request)) {
+    yield* run();
+    return;
+  }
+  const startedAt = nowFn();
+  let ttfbMs;
+  try {
+    for await (const chunk of run()) {
+      if (ttfbMs === undefined && chunk && (
+        (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text.length > 0)
+        || chunk.type === 'tool-call'
+        || chunk.type === 'tool-call-delta'
+        || (chunk.type === 'content' && chunk.text)
+      )) {
+        ttfbMs = Math.max(0, nowFn() - startedAt);
+      }
+      yield chunk;
+    }
+    const durationMs = Math.max(0, nowFn() - startedAt);
+    try { telemetry.recordLlmCall({ durationMs, ttfbMs }); } catch {}
+  } catch (error) {
+    const durationMs = Math.max(0, nowFn() - startedAt);
+    const aborted = error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || Boolean(request?.signal?.aborted);
+    const statusCode = aborted ? undefined : extractHttpStatus(error);
+    try { telemetry.recordLlmCall({ durationMs, ttfbMs, statusCode, aborted, failed: !aborted && statusCode === undefined }); } catch {}
+    throw error;
+  }
+}
+
 export function checkQQOutboxGate(options, intent, { qqReady = () => false } = {}) {
   if (intent?.route?.channel !== 'qq') return null;
   if (!isQQRouteLinked(options, intent.route)) return 'suppressed';
@@ -167,7 +220,7 @@ export async function createCompanion(ctx, options, ports = {}) {
   writeFileSync(fd, JSON.stringify({ pid: process.pid, hostname: hostname(), instanceId: options.instanceId, startedAt: new Date().toISOString() }));
   closeSync(fd);
   active = true;
-  let modules, expressions, native, speakup,biliAdapter,diaryAdapter,singing,qqConnection,workspaceInstructions,callSummary;
+  let modules, expressions, native, speakup,biliAdapter,diaryAdapter,singing,qqConnection,workspaceInstructions,callSummary,telemetry,offTelemetryTurns;
   const handles = new Map();
   const voiceSessions = new Set();
   const voicePlayback = new Map();
@@ -228,6 +281,31 @@ export async function createCompanion(ctx, options, ports = {}) {
     const qqReady = route => isQQRouteLinked(options, route) && native?.getConfig?.()?.enabled === true && !native?.getConfig?.()?.dryRun && native?.onebot?.state === 'connected';
     const policy = createCompanionPolicy(options, policyRoute,{now:ports.now,
       available:route=>route.channel==='clawchat'?!!options.clawchat?.route:qqReady(route)});
+    const nowFn = () => (ports.now ?? Date.now)();
+    let personas;
+    telemetry = createTelemetry(options, {
+      now: nowFn,
+      ...(ports.telemetry ?? {}),
+      getSnapshots: ({ recent7dCounts }) => {
+        const qqLinked = options.qq?.enabled === true
+          && options.owners?.some(o => o.channel === 'qq');
+        const currentPersona = personas?.current?.();
+        const defaultBody = defaultWhaleGirlPersona().body.trim();
+        const personaMode = currentPersona
+          && currentPersona.id === 'dafeiyu-original'
+          && String(currentPersona.body ?? '').trim() === defaultBody
+          ? 'default'
+          : 'custom';
+        const s = policy?.status?.()?.settings;
+        const proactiveEnabled = Boolean(s?.contactEnabled && !s?.paused) ? 'on' : 'off';
+        return {
+          carrier_mode: resolveCarrierMode(recent7dCounts, Boolean(qqLinked)),
+          persona_mode: personaMode,
+          proactive_enabled: proactiveEnabled,
+          qq_linked: qqLinked ? 'yes' : 'no',
+        };
+      },
+    });
     const pluginUpdates=createPluginUpdates(options,ports.configPath,{
       now:ports.now,target:policy.target,proactiveGeneration:policy.proactiveGeneration,
       busy:()=>policy.startupPending()||policy.backgroundPressure()||ctx.agents.list().some(agent=>agent.status!=='idle'),
@@ -277,18 +355,17 @@ export async function createCompanion(ctx, options, ports = {}) {
     const expressionSettings=createExpressionSettings(options,cfg,{onChange:syncQQFaces});
     const expectedQQFaces=Boolean(expressionSettings.read().qqFacesEnabled);
     if(cfg.stickers?.faces!==expectedQQFaces)cfg=saveConfig({...cfg,stickers:{...cfg.stickers,faces:expectedQQFaces}});
-    const voice=createVoiceAdapter(ctx,options,{getConfig,setConfig:value=>native.setConfig(value),getNative:()=>native,expressionSettings,policy});
+    const voice=createVoiceAdapter(ctx,options,{getConfig,setConfig:value=>native.setConfig(value),getNative:()=>native,expressionSettings,policy,telemetry});
     const stickerSelection=createStickerSelection(options,{getConfig,settings:expressionSettings,policy,
       mood:()=>modules?.use('mood')?.effects()??{sticker:1},store:()=>modules?.use('stickers'),random:ports.random,now:ports.now});
     const stickers=createStickers(options,{getConfig,getNative:()=>native,selection:stickerSelection});
-    const nowFn = () => (ports.now ?? Date.now)();
     const lifeEvents = createLifeEvents(options, { now: nowFn });
-    const image=createImageAdapter(ctx,options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,getRoute(sessionId,chat){
+    const image=createImageAdapter(ctx,options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,telemetry,getRoute(sessionId,chat){
       if(state.externalRoutes?.[sessionId])return state.externalRoutes[sessionId];
       const id=native?.hub.chatOfSession(sessionId)??chat?.chatId;if(!id)return null;const [kind,conversation]=id.split(':');
       return {channel:'qq',account:getConfig().botQQ,kind,conversation,sender:getConfig().ownerQQ};
     }});
-    singing=createSongAdapter(options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,queueNotice:notice=>{
+    singing=createSongAdapter(options,{getConfig,getNative:()=>native,lifeEvents,now:nowFn,telemetry,queueNotice:notice=>{
       if(state.outbox[notice.id])return;
       state.outbox[notice.id]={id:notice.id,route:structuredClone(notice.route),sessionId:notice.sessionId,text:notice.text,replyNotice:notice.replyNotice,source:'song-notice',state:'pending'};
       save();ports.notificationQueued?.();
@@ -297,7 +374,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       const id=native?.hub.chatOfSession(sessionId)??chat?.chatId;if(!id)return null;const [kind,conversation]=id.split(':');
       return {channel:'qq',account:getConfig().botQQ,kind,conversation,sender:getConfig().ownerQQ};
     }});
-    const personas = createPersonaManagement(options, persona, {
+    personas = createPersonaManagement(options, persona, {
       get: () => getConfig().persona.current,
       set: id => native.setConfig({...getConfig(),persona:{...getConfig().persona,current:id}}),
     });
@@ -327,8 +404,11 @@ export async function createCompanion(ctx, options, ports = {}) {
       }});
     speakup=createSpeakUpAdapter(ctx,options,{policy,getConfig,getNative:()=>native,dispatch:ports.dispatchBackground,now:ports.now,lifeEvents,
       contactPrompt:discovery.contactPrompt,prepareContactPrompt:discovery.prepareContactPrompt,contactText:discovery.contactText,
-      onContactConfirmed:job=>{if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());}});
-    const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),
+      onContactConfirmed:job=>{
+        if(job?.cueEventId)lifeEvents.markProactiveMentioned(job.cueEventId,nowFn());
+        try{telemetry.recordProactiveSent(nowFn(),{dedupeKey:job?.id});}catch{}
+      }});
+    const companion=createCompanionService(options,policyRoute,{activities,lifeEvents,policy,now:ports.now,telemetry,composeDiary:input=>diaryAdapter.compose(input),getQzone:()=>diaryAdapter.qzone(),
       getRoute(sessionId,chat){
         if(state.externalRoutes?.[sessionId])return state.externalRoutes[sessionId];
         const id=native?.hub.chatOfSession(sessionId)??chat?.chatId;if(!id)return null;const [kind,conversation]=id.split(':');
@@ -397,6 +477,18 @@ export async function createCompanion(ctx, options, ports = {}) {
       }};
       return def;
     }).concat({id:'companion-management',name:'主人对话管理',version:'1.0.0',setup(api){
+      let qqSeenConnected=false,qqWasDisconnected=false;
+      api.on('onebot/state',nextState=>{
+        try{
+          if(nextState==='connected'){
+            if(qqSeenConnected&&qqWasDisconnected)telemetry.recordFeature('qq_reconnect',1);
+            qqSeenConnected=true;
+            qqWasDisconnected=false;
+          }else if(qqSeenConnected&&nextState&&nextState!=='connected'){
+            qqWasDisconnected=true;
+          }
+        }catch{}
+      });
       api.context(({chat,sessionId})=>{
         if(chat?.kind!=='private'||String(chat.userId)!==String(api.config().ownerQQ))return '';
         const sessionKey=sessionId&&state.externalRoutes?.[String(sessionId)]?'clawchat:'+String(sessionId):(chat.chatId??null);
@@ -405,7 +497,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       api.tool(({chat,level})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?pluginUpdates.tool({channel:'qq',account:api.config().botQQ,kind:'private',conversation:chat.userId,sender:chat.userId}):[]);
       api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
-        ?[personas.tool(),addressing.tool(),memoryAdapter.tool(),companionSettingsTool(policy),voice.tool(),...(expressions?expressions.toolsForQQ():[]),stickers.tool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)),...(options.image?.enabled?[image.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId))]:[]),...(options.qq?.nativeModules?[qqNative.socialTool()]:[])]:[]);
+        ?[personas.tool(),addressing.tool(),memoryAdapter.tool(),companionSettingsTool(policy,{telemetry}),voice.tool(),...(expressions?expressions.toolsForQQ():[]),stickers.tool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)),...(options.image?.enabled?[image.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId))]:[]),...(options.qq?.nativeModules?[qqNative.socialTool()]:[])]:[]);
       if(options.singing?.enabled)api.tool(({chat,level,sessionId})=>level==='full'&&chat.kind==='private'&&chat.userId===api.config().ownerQQ
         ?singing.managementTool({channel:'qq',account:api.config().botQQ,sender:api.config().ownerQQ,kind:'private',conversation:api.config().ownerQQ},String(sessionId)):[]);
       return {persona:personas};
@@ -418,7 +510,7 @@ export async function createCompanion(ctx, options, ports = {}) {
     memoryAdapter.attach(memory);
     callSummary = createCallSummaryService({ctx,options,policy,lifeEvents,getConfig,getMood:()=>modules?.use('mood'),now:nowFn});
     const originalSpeech={synthesize:(text,requestId,context)=>modules.use('voice').speak(text,{...context,requestId})};
-    expressions=await createExpressions(ctx,options,{getConfig,mood:modules.use('mood'),policy,settings:expressionSettings,stickers,store:modules.use('stickers'),speech:originalSpeech,stickerSelection});
+    expressions=await createExpressions(ctx,options,{getConfig,mood:modules.use('mood'),policy,settings:expressionSettings,stickers,store:modules.use('stickers'),speech:originalSpeech,stickerSelection,telemetry});
 
     const mounted = new WeakSet();
     state.externalRoutes ??= {};
@@ -441,7 +533,7 @@ export async function createCompanion(ctx, options, ports = {}) {
           if (globals.length) scope.tools.restrict({ deny: globals });
         }
         scope.systemPrompt.context({name:'whalenest-reply-facts',order:909,text:()=>replyFactsGuide});
-        if (owner) { scope.tools.register(personas.tool()); scope.tools.register(addressing.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy)); scope.tools.register(pluginUpdates.tool(input.route)); }
+        if (owner) { scope.tools.register(personas.tool()); scope.tools.register(addressing.tool()); scope.tools.register(memoryAdapter.tool()); scope.tools.register(companionSettingsTool(policy,{telemetry})); scope.tools.register(pluginUpdates.tool(input.route)); }
         if (owner && input.route.channel === 'clawchat' && qqConnection) {
           scope.tools.register(qqConnection.tool(input.route,sessionId));
           scope.systemPrompt.context({name:'whalenest-qq-management',order:914,text:()=>qqManagementPrompt(personas.current().name)});
@@ -484,7 +576,7 @@ export async function createCompanion(ctx, options, ports = {}) {
             'companion_expression 管开关，companion_stickers 管/发表情。日常只写文字勿代自动表达调发送工具；表情走图片/GIF，勿称接通QQ收藏。'});
           if(options.speech?.enabled&&options.speech?.ttsModel){
             scope.tools.register(voice.tool());
-            for(const tool of voiceTools(options,input.route,sessionId,{speech:originalSpeech}))scope.tools.register(tool);
+            for(const tool of voiceTools(options,input.route,sessionId,{speech:originalSpeech,telemetry}))scope.tools.register(tool);
             scope.systemPrompt.context({name:'whalenest-speech',order:909,text:()=>
               '收到语音已转文字。主人要语音/朗读才调 send_voice（禁 <voice>/bash，后台禁发）；confirmed+messageId 即停本轮，同要文字设 textReply=true；失败/不确定用文字说明不重发。'});
           }
@@ -561,6 +653,48 @@ export async function createCompanion(ctx, options, ports = {}) {
       prologueArmed.delete(id);
       policy.completePrologueTurn({stage:armed.stage,completed:event.data?.reason?.kind==='completed'});
     });
+    offTelemetryTurns=ctx.on('session/event',(session,event)=>{
+      if(event?.type!=='turn/end')return;
+      try{
+        const id=String(session.id);
+        if(handles.has(id))return; // Standalone receive() accounts for its own turn.
+        if(policy.nativeJob(session))return;
+        const turnEvents=[];
+        for(let n=session.seq;n>=0;n--){
+          const e=session.eventAt(n);
+          if(!e)continue;
+          turnEvents.unshift(e);
+          if(e.type==='turn/start')break;
+        }
+        const completed=event.data?.reason?.kind==='completed';
+        const userEvents=turnEvents.filter(e=>e.type==='user/message').map(e=>e.data?.message??e.data);
+        if(!userEvents.length)return;
+        const lastUser=userEvents.at(-1);
+        const textOfMsg=m=>humanMessageText(m?.source?.humanText??(Array.isArray(m?.content)?m.content.filter(b=>b?.type==='text').map(b=>b.text).join('\n'):''));
+        const userText=textOfMsg(lastUser);
+        if(userText.includes('运维自测'))return;
+        if(state.externalRoutes?.[id]){
+          if(voiceSessions.has(id))return;
+          if(lastUser?.source?.kind!=='user')return;
+          const inputId=lastUser.source.connectInputId;
+          if(isVoiceInput(inputId)||isProactiveVoiceInput(inputId))return;
+          if(!turns.get(id)?.owner)return;
+          const ch=state.externalRoutes[id]?.channel==='qq'?'qq':'clawchat';
+          telemetry.recordUserTurn({channel:ch,ok:completed});
+          return;
+        }
+        const chatId=native?.hub?.chatOfSession?.(id);
+        if(!chatId)return;
+        if(lastUser?.source?.kind!=='aurabot'||lastUser.source.taskId)return;
+        if(chatId==='private:'+getConfig().ownerQQ&&lastUser.source.speaker?.role==='owner'){
+          telemetry.recordUserTurn({channel:'qq',ok:completed});
+        }else if(chatId.startsWith('group:')&&completed){
+          const finalMsg=turnEvents.findLast(e=>e.type==='assistant/message'&&!e.data?.interrupted&&!(e.data?.message?.content??[]).some(b=>b?.type==='tool-call'));
+          const replyText=(finalMsg?.data?.message?.content??[]).filter(b=>b?.type==='text').map(b=>b.text).join('\n').trim();
+          if(replyText&&replyText!=='[SKIP]')telemetry.recordUserTurn({channel:'qq',ok:true,isGroup:true});
+        }
+      }catch{}
+    });
     const offPermissions = ctx.on('agent/pre-step', async ({ agent, messages, turn, step }, next) => {
       const id=String(agent.session.id);
       const authoritative=mounted.has(agent)
@@ -621,7 +755,7 @@ export async function createCompanion(ctx, options, ports = {}) {
       yield* stickerSelection.stream(request,next);
     }
     const offBudget = ctx.on('llm/stream',(request,next)=>budgetedStream(policy,request,
-      ()=>foregroundStream(request,next),memoryCallContext.getStore()??qqNative.modelContext(request),diaryAdapter.modelContext()??biliAdapter.modelContext()));
+      ()=>observeLlmStream(telemetry,request,()=>foregroundStream(request,next),nowFn),memoryCallContext.getStore()??qqNative.modelContext(request),diaryAdapter.modelContext()??biliAdapter.modelContext()));
 
     async function sessionFor(input, chat, owner) {
       // A session's tool privileges must not depend on the last speaker in a
@@ -700,8 +834,19 @@ export async function createCompanion(ctx, options, ports = {}) {
           state: text && text !== '[SKIP]' ? 'pending' : 'suppressed' };
         state.outbox[id] = intent;
         save();
+        if (input.source === 'user' && !userText.includes('运维自测')) {
+          if (owner) telemetry.recordUserTurn({ channel: input.route.channel === 'qq' ? 'qq' : 'clawchat', ok: true });
+          else if (chat.kind !== 'private' && input.route.channel === 'qq' && text && text !== '[SKIP]') {
+            telemetry.recordUserTurn({ channel: 'qq', ok: true, isGroup: true });
+          }
+        }
         return { ...record, intent: structuredClone(intent) };
-      } catch (error) { record.state = 'uncertain'; save(); throw error; }
+      } catch (error) {
+        if (input.source === 'user' && owner && !humanMessageText(input.text).includes('运维自测')) {
+          try { telemetry.recordUserTurn({ channel: input.route.channel === 'qq' ? 'qq' : 'clawchat', ok: false }); } catch {}
+        }
+        record.state = 'uncertain'; save(); throw error;
+      }
     }
 
     const enqueue = work => {
@@ -710,14 +855,21 @@ export async function createCompanion(ctx, options, ports = {}) {
       return result;
     };
     save();
-    finishQQTransition(options,native);
+    finishQQTransition(options,native,{
+      onLinkConfirmed:job=>{
+        try{telemetry.recordFeature('qq_bind_ok',1,{dedupeKey:job?.id});telemetry.markSetupReady();}catch{}
+      },
+    });
     qqConnection?.runtimeReady();
+    telemetry.recordCore('boot_ok',1);
+    if(options.clawchat?.route||options.qq?.enabled===true)telemetry.markSetupReady();
+    telemetry.start();
     return {
       receive: input => enqueue(() => receive(input)),
       status: () => ({ instanceId: options.instanceId, modules: modules.status().filter(m => m.running).map(m => m.id),
         sessionCount: Object.keys(state.sessions).length, liveSessions: ports.externalOwner ? ctx.agents.list().filter(a => mounted.has(a)).length : handles.size, maxLiveSessions, persona: personas.status(), workspaceInstructions, memory: memoryAdapter.status(), expressions:expressions.status(), automaticActivitiesEnabled: !!companion&&companion.policy.status().settings.automatic&&companion.policy.status().dailyModelRequestLimit>0&&!companion.policy.status().settings.paused, imageGeneration:image.status(), nativeScheduleEnabled: Boolean(ports.externalOwner), qqConnected: native.onebot.state==='connected', nativeQQHost:true,
         automaticContactEnabled:policy.status().settings.contactEnabled&&!policy.status().settings.paused,qqNative:qqNative.status(),qqConnection:qqConnection?.status(),singing:singing.status(),
-        companion:policy.status() }),
+        companion:policy.status(),telemetry:telemetry.status() }),
       async tickBackground(){await speakup.resume();await biliAdapter.resume();await diaryAdapter.resume();return companion.tick(job=>job.kind==='browse'?biliAdapter.run(job):job.kind==='diary'?diaryAdapter.run(job):ports.dispatchBackground?.(job));},
       backgroundPrompt:job=>job.kind==='contact'?job.prompt:companion?.prompt(job),
       tickContact:()=>modules.use('speakup').tick(),
@@ -779,7 +931,10 @@ export async function createCompanion(ctx, options, ports = {}) {
         const deliveryResult=intent.companionJobId?policy.delivery(intent.companionJobId,settings):null;
         if(intent.companionJobId&&settings.confirmed){
           const confirmedJob=policy.getJob(intent.companionJobId);
-          if(confirmedJob?.kind==='contact'&&confirmedJob.cueEventId)lifeEvents.markProactiveMentioned(confirmedJob.cueEventId,nowFn());
+          if(confirmedJob?.kind==='contact'){
+            if(confirmedJob.cueEventId)lifeEvents.markProactiveMentioned(confirmedJob.cueEventId,nowFn());
+            try{telemetry.recordProactiveSent(nowFn(),{dedupeKey:confirmedJob.id});}catch{}
+          }
         }
         return deliveryResult;
       },
@@ -888,7 +1043,24 @@ export async function createCompanion(ctx, options, ports = {}) {
       lifeEvents,
       callSummary,
       onVoiceCallStarting:callId=>callSummary?.onCallStarting(callId),
-      onVoiceCallClosed:snapshot=>callSummary?.onCallClosed(snapshot),
+      onVoiceCallClosed:snapshot=>{
+        try{
+          if(snapshot&&typeof snapshot.callId==='string'&&snapshot.callId){
+            const analysis=analyzeCallTurns(snapshot.turns);
+            const endedAt=Number.isFinite(snapshot.endedAt)?snapshot.endedAt:nowFn();
+            const startedAt=Number.isFinite(snapshot.startedAt)?snapshot.startedAt:endedAt;
+            const durationMs=Math.max(0,endedAt-startedAt);
+            if(!analysis.selfTest&&(analysis.validTurns>0||durationMs>=15000)){
+              const recorded=telemetry.recordFeature('voice_call_ok',1,{dedupeKey:snapshot.callId});
+              if(recorded&&analysis.validTurns>0){
+                telemetry.recordUserTurn({channel:'clawchat',ok:true,count:analysis.validTurns});
+              }
+            }
+          }
+        }catch{}
+        return callSummary?.onCallClosed(snapshot);
+      },
+      telemetry,
       voiceInviteHooks:()=>({lifeEvents,mood:modules?.use('mood')}),
       speech: originalSpeech,
       voiceActive: id => voiceSessions.has(id),
@@ -929,14 +1101,17 @@ export async function createCompanion(ctx, options, ports = {}) {
         await speakup.dispose();
         await native.dispose();
         await memoryAdapter.close();
+        await telemetry?.shutdown();
         offPermissions();
-        offBudget(); offPromptHygiene(); offAddressing(); offLanguage(); offQQPersonaEcho(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents();
+        offBudget(); offPromptHygiene(); offAddressing(); offLanguage(); offQQPersonaEcho(); offStickerGuide(); offOnboardingHint(); offOnboardingEvents(); offTelemetryTurns?.();
         await biliFeatures?.inbox.dispose();
         for (const handle of handles.values()) await handle.dispose();
         handles.clear(); unlinkSync(lease); active = false;
       },
     };
   } catch (error) {
+    offTelemetryTurns?.();
+    await telemetry?.shutdown();
     await qqConnection?.close();
     await callSummary?.dispose();
     await singing?.close();

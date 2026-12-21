@@ -242,7 +242,7 @@ export function recoverQQTransition(options, configPath) {
   job.state='failed'; job.reloadState='recovered'; writeState(file,state);
 }
 
-export function finishQQTransition(options, native) {
+export function finishQQTransition(options, native, { onLinkConfirmed } = {}) {
   const file = qqManagementFile(options), state = readState(file, null), job = state?.transition;
   if (job?.state !== 'data-applied') return;
   if (job.enableQQ) {
@@ -253,4 +253,7 @@ export function finishQQTransition(options, native) {
   state.binding = options.owners.find(owner => owner.channel === 'qq') ?? null;
   job.state = 'confirmed'; job.reloadState='applied';job.completedAt = new Date().toISOString();
   writeState(file, state);
+  if (job.action === 'link') {
+    try { onLinkConfirmed?.(job); } catch {}
+  }
 }

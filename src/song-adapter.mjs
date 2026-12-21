@@ -43,7 +43,7 @@ async function verifiedSongArtifactPath(dataDir,filePath){
 /** One replacement for Aurabot's song slot. QQ and ClawChat share this module,
  * its original completion hooks and one MusicHub archive; no RVC studio runs. */
 export function createSongAdapter(options,{getConfig,getNative,getRoute,client=createSongClient(options),
- senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:resolveSongMaxBytes(options.singing)}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now,lifeEvents}={}){
+ senderFor=(route,id)=>createMediaSender({...options,media:{...options.media,maxBytesEach:resolveSongMaxBytes(options.singing)}},route,{sessionId:id}),queueNotice=()=>{},now=Date.now,lifeEvents,telemetry=null}={}){
  let api,stopped=false,timer,creating=false,lastTickId;const workers=new Map(),controller=new AbortController();
  const qqBase64MaxBytes=()=>Number.isInteger(options.singing?.qqBase64MaxBytes)&&options.singing.qqBase64MaxBytes>=0?options.singing.qqBase64MaxBytes:DEFAULT_QQ_BASE64_MAX_BYTES;
  function routeDeliveryOf(r,route){
@@ -181,6 +181,7 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
  function completed(r){
   if(r.noted)return;r.noted=true;client.save(r);
   if(r.selftest)return;
+  try{telemetry?.recordFeature?.('song_ok',1,{dedupeKey:r.requestId});}catch{}
   const createdAt=Date.parse(r.createdAt??'');
   const recent=!Number.isFinite(createdAt)||now()-createdAt<=24*60*60*1000;
   let shouldNudge=recent;
@@ -234,7 +235,10 @@ export function createSongAdapter(options,{getConfig,getNative,getRoute,client=c
      if(r.delivery?.state==='confirmed')completed(r);
      else if(deliver&&!r.deliveryHeld)notice(r,'send-unconfirmed','歌曲《'+r.parameters.title+'》已保存，但发送尚未确认。保留原作品和发送记录，请查询已有歌曲，不用重新生成。',noticeRoute);
     }
-    if(r.state==='failed')notice(r,'generation-failed','歌曲《'+r.parameters.title+'》制作失败。原平台任务已保留，没有自动重新生成。');
+    if(r.state==='failed'){
+     if(!r.selftest)try{telemetry?.recordFeature?.('song_fail',1,{dedupeKey:r.requestId});}catch{}
+     notice(r,'generation-failed','歌曲《'+r.parameters.title+'》制作失败。原平台任务已保留，没有自动重新生成。');
+    }
    }catch(error){if(!stopped){r=client.inspect(id);r.error=error.message;r.pollingHeld=true;if(r.state==='saved')r.deliveryHeld=true;client.save(r);notice(r,'retrieval-interrupted','歌曲《'+r.parameters.title+'》暂未完成取回或投递，原任务已保留，可以查询或恢复已有结果。');}}
    return r;
   })();workers.set(id,task);try{return await task;}finally{workers.delete(id);}

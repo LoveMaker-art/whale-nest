@@ -19,17 +19,6 @@
 
 自维护实例及宿主兼容要求见[开发与安装](docs/DEVELOPMENT.md)。安装资产为 `.connect-plugin` 和同版本的 `distribution.json`。
 
-## 隐私与匿名统计
-
-鲸栖内置符合 `agent-telemetry/1`（`project_id: whale-nest`）标准的极简匿名聚合统计，严格遵循零原文隐私底线：
-
-- **默认策略**：本地开源自部署**默认关闭（零上报请求）**；ClawNest 云端克隆实例**默认开启**，用于观测真实留存、双端载体分布、多模态功能可用性与模型错误护栏。
-- **零原文底线**：仅按 `Asia/Shanghai` 自然日汇总严格白名单内的非负整数计数（启动就绪、有效互动轮次、模型耗时分位与错误计数、语音/通话/画图/写歌/日记/QQ 绑定与重连次数）及 4 项低基数状态枚举（载体模式、是否默认人格、主动搭话开关、是否已绑 QQ），单包不超过 8 KB；绝不采集聊天原文、人名/昵称、QQ 号、群号、歌曲/图片标题、API Key、模型地址、原始 `CLAWNEST_INSTANCE_ID` 或 IP。所有本地状态与 7 天滚动缓冲仅写入实例数据目录 `dataDir/telemetry/`（`0600` 权限），绝不写入插件安装目录。
-- **随时关闭（三层优先级，从高到低）**：
-  1. **环境变量硬关（最高优先级）**：设置 `AGENT_TELEMETRY=0`（或 `false` / `off` / `no`）或 `DO_NOT_TRACK=1`（或 `true` / `yes`）将强制禁用并停止一切上报。
-  2. **主人私聊随时开关**：在 ClawChat 或 QQ 主人私聊中直接对伙伴说「关闭匿名统计」或「开启匿名统计」（底层通过 `companion_settings` 的 `telemetryEnabled` 参数写入 `dataDir/telemetry/config.json`，不改动 `companion-policy.json`；后台任务与 QQ 群聊无权修改）。
-  3. **自定义端点**：通过 `AGENT_TELEMETRY_ENDPOINT` 环境变量或实例配置 `telemetry.endpoint` 覆盖上报地址（仅接受 `https://` 或本机 `http://127.0.0.1` / `http://localhost`；显式设为 `""` 可禁用上报）。
-
 ## 开发
 
 需要 Node.js 24 和 Python 3.11 或更新版。详见[本地检查](docs/DEVELOPMENT.md#本地检查与回归)。
@@ -53,5 +42,7 @@ npm test
 | `docs/` | 产品设计、架构、功能规格和验收 |
 
 鲸栖自有代码采用 [MIT 许可证](LICENSE)。第三方组件的许可见[来源与许可](docs/UPSTREAM.md)。
+
+> 附注：本地自部署默认不产生任何统计上报；ClawNest 云实例仅汇总不含聊天原文的匿名运行计数，可通过 `AGENT_TELEMETRY=0` / `DO_NOT_TRACK=1` 或在私聊中随时关闭。
 
 [产品设计](docs/PRODUCT.md) · [架构](docs/ARCHITECTURE.md) · [功能验收](docs/STATUS.md)

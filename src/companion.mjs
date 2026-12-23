@@ -678,7 +678,8 @@ export async function createCompanion(ctx, options, ports = {}) {
         const completed=event.data?.reason?.kind==='completed';
         const userEvents=turnEvents.filter(e=>e.type==='user/message').map(e=>e.data?.message??e.data);
         if(!userEvents.length)return;
-        const lastUser=userEvents.at(-1);
+        const lastUser=userEvents.findLast(m=>REAL_USER_SOURCE_KINDS.has(m?.source?.kind));
+        if(!lastUser)return;
         const rawText=lastUser?.source?.humanText??(Array.isArray(lastUser?.content)?lastUser.content.filter(b=>b?.type==='text').map(b=>b.text).join('\n'):'');
         const userText=humanMessageText(rawText);
         if(userText.includes('运维自测')||isOfficialFirstGreeting(rawText,options)||isOfficialFirstGreeting(userText,options))return;

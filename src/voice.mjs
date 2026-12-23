@@ -5,13 +5,16 @@ import {createMediaSender} from './media-delivery.mjs';
 import {nativeOperationId,requireManualOwnerTurn} from './native-tool.mjs';
 import {hash,routeKey,senderKey} from './routing.mjs';
 
+const REAL_USER_SOURCE_KINDS=new Set(['user','schedule','aurabot']);
+
 function isSelfTestTurn(session){
  if(!session||typeof session.eventAt!=='function'||!Number.isInteger(session.seq))return false;
  for(let n=session.seq;n>=0;n--){
   const e=session.eventAt(n);if(!e)continue;
   if(e.type==='user/message'){
    const m=e.data?.message??e.data;
-   const text=Array.isArray(m?.content)?m.content.filter(b=>b?.type==='text').map(b=>b.text).join('\n'):String(m?.content??'');
+   if(!REAL_USER_SOURCE_KINDS.has(m?.source?.kind))continue;
+   const text=String(m?.source?.humanText??(Array.isArray(m?.content)?m.content.filter(b=>b?.type==='text').map(b=>b.text).join('\n'):m?.content??''));
    return text.includes('运维自测');
   }
   if(e.type==='turn/start')break;

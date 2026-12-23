@@ -10,6 +10,7 @@ import {createCompanionPolicy,budgetedStream} from '../src/companion-policy.mjs'
 import {protectQQSocialRollback} from '../src/runtime-upgrade.mjs';
 import {callStateFile} from '../src/call-state.mjs';
 import {writeState} from '../src/state.mjs';
+import {hash} from '../src/routing.mjs';
 
 async function fixture(t,{limit=5,comments=3,friends=false,failLike=false,failModel=false,failComment=false,afterDraft,clock=()=>Date.parse('2030-01-01T04:00:00Z')}={}){
  const root=await mkdtemp(join(tmpdir(),'whalenest-qq-social-'));t.after(()=>rm(root,{recursive:true,force:true}));const dataDir=join(root,'data');await mkdir(join(dataDir,'aurabot'),{recursive:true});process.env.AURABOT_DATA_DIR=join(dataDir,'aurabot');
@@ -218,4 +219,39 @@ test('US-005 rework: in-flight qq_qzone_social completes current item without he
   assert.equal(f.qq.status().lastAutomaticRun?.state,'completed');
   assert.equal(f.qq.status().automaticBlockedReason,'active-call');
  }
+});
+
+test('qq_qzone_social action=run ignores trailing synthetic user/message events when computing operationId',async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'whalenest-qq-social-synth-'));
+ t.after(()=>rm(dataDir,{recursive:true,force:true}));
+ let runs=0;
+ const social={state:()=>({count:runs,lastRun:1,history:[]}),run:async()=>{runs++;return {ok:true,replies:1,comments:0};}};
+ const native={onebot:{state:'connected'},getConfig:()=>({enabled:true,qzoneSocial:{enabled:false}}),modules:{use:id=>id==='qzone-social'?social:{}}};
+ const tool=()=>createQQNative({dataDir,instanceId:'test',qq:{nativeModules:true}},()=>native).socialTool();
+ const synthActor=(realId,callId,synthSuffix)=>{
+  const events=[
+   {type:'user/message',data:{message:{id:realId,source:{kind:'aurabot',humanText:'去逛空间',speaker:{role:'owner',chat:'private'}},content:[{type:'text',text:'去逛空间'}]}}},
+   {type:'user/message',data:{message:{id:'rc-'+synthSuffix,source:{kind:'runtime-context'},content:[{type:'text',text:'<runtime_context/>'}]}}},
+   {type:'user/message',data:{message:{id:'tc-'+synthSuffix,source:{kind:'time-context'},content:[{type:'text',text:'<time_context/>'}]}}},
+   {type:'assistant/message',data:{message:{id:'assistant-'+callId,content:[{type:'tool-call',id:callId}]}}},
+  ];
+  return {callId,agent:{id:'qq-session',session:{seq:events.length-1,eventAt:n=>events[n]}}};
+ };
+ const expectedFirstId='whalenest-qq-social-'+hash(['test','qq-session','real-msg-1']);
+ const first=await tool().execute({action:'run'},synthActor('real-msg-1','call-1','a'));
+ assert.equal(first.ok,true);
+ assert.equal(first.operationId,expectedFirstId);
+ assert.equal(runs,1);
+
+ // Same real message ID with different trailing synthetic context IDs -> must dedupe cleanly
+ const retry=await tool().execute({action:'run'},synthActor('real-msg-1','call-2','b'));
+ assert.deepEqual(retry,first);
+ assert.equal(runs,1,'Trailing synthetic context ID changes must not defeat idempotency');
+
+ // Different real message ID with identical trailing synthetic context IDs -> must run once more
+ const expectedSecondId='whalenest-qq-social-'+hash(['test','qq-session','real-msg-2']);
+ const second=await tool().execute({action:'run'},synthActor('real-msg-2','call-3','b'));
+ assert.equal(second.ok,true);
+ assert.equal(second.operationId,expectedSecondId);
+ assert.equal(runs,2,'Distinct real user messages must not collide on shared synthetic context IDs');
 });

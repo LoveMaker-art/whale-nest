@@ -728,7 +728,9 @@ export function createQQConnection(options, {
           let text = '';
           for (let i = exec.agent.session.seq; i >= 0; i--) {
             const event = exec.agent.session.eventAt(i); if (event?.type !== 'user/message') continue;
-            text = ((event.data.message ?? event.data).content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n'); break;
+            const message = event.data.message ?? event.data;
+            if (message?.source?.kind !== 'user') continue;
+            text = (message.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n'); break;
           }
           return execute(args,{route,sessionId,text,operationId:nativeOperationId(exec)}).catch(error=>{
             const value=view(), proof=value.association;

@@ -214,7 +214,7 @@ export function createQQNative(options,getNative,{policy,now=Date.now,groupHintC
     const cfg=native.getConfig();native.setConfig({...cfg,qzoneSocial:{...cfg.qzoneSocial,enabled:args.enabled}});return {ok:true,...status()};
    }
    assert.equal(action,'run','未知空间操作');assert.ok(native.getConfig().enabled&&native.onebot.state==='connected','QQ未连接');
-   let message;for(let n=exec.agent.session.seq;n>=0;n--){const e=exec.agent.session.eventAt(n);if(e?.type==='user/message'){message=e.data.message??e.data;break;}}
+   let message;for(let n=exec.agent.session.seq;n>=0;n--){const e=exec.agent.session.eventAt(n);if(e?.type!=='user/message')continue;const candidate=e.data.message??e.data;if(['user','schedule','aurabot'].includes(candidate?.source?.kind)){message=candidate;break;}}
    const id='whalenest-qq-social-'+hash([options.instanceId,String(exec.agent.id),String(message.id)]),file=join(options.dataDir,'qq-native/social-requests',id+'.json'),old=readState(file,null);
    if(old)return old.result??{ok:false,operationId:id,state:'uncertain',message:'原空间互动结果未确认，不另起请求重复执行'};
    writeState(file,{operationId:id,state:'uncertain'});

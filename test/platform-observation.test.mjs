@@ -32,7 +32,7 @@ import {createImageAdapter} from '../src/image-adapter.mjs';
 import {createSongAdapter} from '../src/song-adapter.mjs';
 import {finishQQTransition,qqManagementFile} from '../src/qq-transition.mjs';
 import {extendRuntimeEntry} from '../src/runtime-extension.mjs';
-import {observeLlmStream} from '../src/companion.mjs';
+import {createCompanion,observeLlmStream} from '../src/companion.mjs';
 import {isOfficialFirstGreeting,syncGreeting} from '../src/greeting.mjs';
 import {startDshVoiceRuntime} from '../src/dsh-voice-runtime.mjs';
 import {fixtureDirectory,boot,input,owners} from './host-helper.mjs';
@@ -1427,4 +1427,272 @@ test('R3: Turn 0 greeting helper, live bridge Turn 0/onVoiceCallClosed/onebot re
   assert.equal(bPayload.features.voice_call_ok, 1);
   assert.equal(bPayload.features.voice_call_fail, 1);
   assert.equal(bPayload.features.qq_reconnect, 1);
+});
+
+test('offTelemetryTurns handles trailing synthetic user/message events across ClawChat and QQ', async (t) => {
+  // Part 1: offTelemetryTurns (src/companion.mjs) with trailing agent-instructions / runtime-context / time-context
+  const dir = makeTelemetryDir(t, 'whalenest-synth-turn-');
+  const aurabotDir = join(dir, 'aurabot');
+  mkdirSync(aurabotDir, { recursive: true });
+  const prevAurabot = process.env.AURABOT_DATA_DIR;
+  const prevCid = process.env.CLAWNEST_INSTANCE_ID;
+  const prevEp = process.env.AGENT_TELEMETRY_ENDPOINT;
+  process.env.AURABOT_DATA_DIR = aurabotDir;
+  process.env.CLAWNEST_INSTANCE_ID = 'cas-synth-turns';
+  delete process.env.AGENT_TELEMETRY_ENDPOINT;
+  t.after(() => {
+    if (prevAurabot === undefined) delete process.env.AURABOT_DATA_DIR;
+    else process.env.AURABOT_DATA_DIR = prevAurabot;
+    if (prevCid === undefined) delete process.env.CLAWNEST_INSTANCE_ID;
+    else process.env.CLAWNEST_INSTANCE_ID = prevCid;
+    if (prevEp === undefined) delete process.env.AGENT_TELEMETRY_ENDPOINT;
+    else process.env.AGENT_TELEMETRY_ENDPOINT = prevEp;
+  });
+
+  const ownerRoute = { channel: 'clawchat', account: 'local-agent', sender: 'alice', kind: 'private', conversation: 'dm-alice' };
+  const qqOwner = { channel: 'qq', account: '20000002', sender: '10000001' };
+  writeState(join(aurabotDir, 'config.json'), normalize({
+    enabled: true,
+    dryRun: true,
+    safeMode: true,
+    ownerQQ: '10000001',
+    botQQ: '20000002',
+    ownerLevel: 'full',
+    workspaceDir: dir,
+  }));
+  writeState(join(aurabotDir, 'sessions.json'), {
+    chats: {
+      'private:10000001': { sessionId: 'qq-priv-sess' },
+      'group:88888': { sessionId: 'qq-group-sess' },
+    },
+  });
+
+  const sessionEventListeners = [];
+  const cleanups = [];
+  const mockCtx = {
+    agentPresets: {},
+    sessionController: {},
+    plugin(plugin, config) {
+      if (plugin?.name === 'whalenest-original-aurabot') plugin.apply(mockCtx, config);
+      return { dispose: async () => {} };
+    },
+    on(event, fn) {
+      if (event === 'session/event') sessionEventListeners.push(fn);
+      return () => {
+        const idx = sessionEventListeners.indexOf(fn);
+        if (idx >= 0) sessionEventListeners.splice(idx, 1);
+      };
+    },
+    effect(fn) {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+      return () => {};
+    },
+    interval() { return () => {}; },
+    get(name) { return mockCtx[name]; },
+    systemPrompt: { variable: () => () => {}, context: () => () => {}, section: () => () => {} },
+    permissionPresets: { set() {} },
+    tools: { guard: () => () => {}, register() {}, definitions: () => [], restrict() {} },
+    agents: { create: async () => {}, list: () => [], resume: async () => {} },
+    sessions: { flush: async () => {} },
+    llm: {},
+    workspaceRegistry: { list: () => [] },
+    webServer: { register: () => () => {} },
+  };
+
+  const clock = makeTelemetryClock('2026-12-23T04:00:00.000Z');
+  const options = {
+    instanceId: 'synth-turns-inst',
+    dataDir: dir,
+    cwd: dir,
+    model: { provider: 'fixture', model: 'fixture-model' },
+    owners: [{ channel: ownerRoute.channel, account: ownerRoute.account, sender: ownerRoute.sender }, qqOwner],
+    clawchat: { route: ownerRoute, delivery: { configPath: join(dir, 'connect.json') } },
+    qq: { enabled: true },
+    telemetry: { endpoint: 'http://127.0.0.1:19999/events' },
+  };
+  const companion = await createCompanion(mockCtx, options, {
+    externalOwner: true,
+    now: clock.now,
+    telemetry: {
+      env: { CLAWNEST_INSTANCE_ID: 'cas-synth-turns' },
+      fetchImpl: async () => ({ ok: true, status: 202 }),
+    },
+  });
+  try {
+
+  const mockScope = {
+    tools: { register() {}, definitions: () => [], restrict() {}, guard: () => () => {} },
+    systemPrompt: { context: () => () => {}, section: () => () => {} },
+  };
+  const ccSessionId = 'cc-ext-sess';
+  companion.mountExternal(mockScope, { id: ccSessionId, session: { id: ccSessionId, seq: 0, eventAt: () => null } }, ownerRoute);
+
+  const syntheticTail = [
+    { type: 'user/message', data: { message: { id: 's-ai', source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: '<instructions>...</instructions>' }] } } },
+    { type: 'user/message', data: { message: { id: 's-rc', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<runtime_context>...</runtime_context>' }] } } },
+    { type: 'user/message', data: { message: { id: 's-tc', source: { kind: 'time-context' }, content: [{ type: 'text', text: '<time_context>2026-12-23</time_context>' }] } } },
+  ];
+  const emitTurnEnd = (sessionId, events, reason = { kind: 'completed' }) => {
+    const turnEnd = { type: 'turn/end', data: { reason } };
+    const full = [{ type: 'turn/start', data: {} }, ...events, turnEnd];
+    const session = { id: sessionId, seq: full.length - 1, eventAt: (n) => full[n] };
+    for (const listener of [...sessionEventListeners]) listener(session, turnEnd);
+  };
+
+  // 1. ClawChat external session with trailing synthetic user/messages -> +1
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-cc-1', source: { kind: 'user', connectInputId: 'cc-in-1' }, content: [{ type: 'text', text: '今天天气真不错' }] } } },
+    ...syntheticTail,
+    { type: 'assistant/message', data: { message: { id: 'a-cc-1', content: [{ type: 'text', text: '嗯嗯好天气呀' }] } } },
+  ]);
+
+  // 2. Self-test with trailing synthetic context -> 0
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-st-1', source: { kind: 'user', connectInputId: 'cc-st-1' }, content: [{ type: 'text', text: '运维自测：不要计入留存' }] } } },
+    ...syntheticTail,
+    { type: 'assistant/message', data: { message: { id: 'a-st-1', content: [{ type: 'text', text: '收到自测' }] } } },
+  ]);
+
+  // 3. Turn 0 official first greeting with trailing synthetic context -> 0
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-t0-1', source: { kind: 'user', connectInputId: 'cc-t0-1' }, content: [{ type: 'text', text: '<!-- whalenest: current persona for the official first greeting -->\n首次问候' }] } } },
+    ...syntheticTail,
+    { type: 'assistant/message', data: { message: { id: 'a-t0-1', content: [{ type: 'text', text: '你好呀' }] } } },
+  ]);
+
+  // 4. Schedule turn with trailing synthetic context -> 0
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-sch-1', source: { kind: 'schedule' }, content: [{ type: 'text', text: '后台主动巡检' }] } } },
+    ...syntheticTail,
+    { type: 'assistant/message', data: { message: { id: 'a-sch-1', content: [{ type: 'text', text: '巡检完成' }] } } },
+  ]);
+
+  // 5. Only synthetic user/messages -> 0
+  emitTurnEnd(ccSessionId, [
+    ...syntheticTail,
+    { type: 'assistant/message', data: { message: { id: 'a-syn-1', content: [{ type: 'text', text: 'ok' }] } } },
+  ]);
+
+  // 6. Voice input & proactive voice input & active voiceSession with trailing synthetic context -> 0
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-v-1', source: { kind: 'user', connectInputId: 'whalenest-call-11111111-2222-3333-4444-555555555555' }, content: [{ type: 'text', text: '语音电话内容' }] } } },
+    ...syntheticTail,
+  ]);
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-pv-1', source: { kind: 'user', connectInputId: 'whalenest-call-proactive-11111111-2222-3333-4444-555555555555' }, content: [{ type: 'text', text: '主动电话内容' }] } } },
+    ...syntheticTail,
+  ]);
+  companion.setVoiceSession(ccSessionId, true);
+  emitTurnEnd(ccSessionId, [
+    { type: 'user/message', data: { message: { id: 'u-vs-1', source: { kind: 'user', connectInputId: 'cc-in-during-call' }, content: [{ type: 'text', text: '通话中消息' }] } } },
+    ...syntheticTail,
+  ]);
+  companion.setVoiceSession(ccSessionId, false);
+
+  // 7. QQ private owner turn with trailing runtime-context / time-context -> qq_user_turns +1
+  emitTurnEnd('qq-priv-sess', [
+    { type: 'user/message', data: { message: { id: 'u-qq-p1', source: { kind: 'aurabot', speaker: { role: 'owner', chat: 'private' } }, content: [{ type: 'text', text: 'QQ私聊你好' }] } } },
+    syntheticTail[1],
+    syntheticTail[2],
+    { type: 'assistant/message', data: { message: { id: 'a-qq-p1', content: [{ type: 'text', text: '在呢主人' }] } } },
+  ]);
+  // QQ private background taskId with trailing synthetic context -> 0
+  emitTurnEnd('qq-priv-sess', [
+    { type: 'user/message', data: { message: { id: 'u-qq-bg', source: { kind: 'aurabot', taskId: 'bg-task-1', speaker: { role: 'owner', chat: 'private' } }, content: [{ type: 'text', text: '后台任务' }] } } },
+    syntheticTail[1],
+    syntheticTail[2],
+  ]);
+
+  // 8. QQ group turn with trailing runtime-context / time-context -> qq_group_turns +1
+  emitTurnEnd('qq-group-sess', [
+    { type: 'user/message', data: { message: { id: 'u-qq-g1', source: { kind: 'aurabot', speaker: { role: 'guest', chat: 'group' } }, content: [{ type: 'text', text: '群里好热闹' }] } } },
+    syntheticTail[1],
+    syntheticTail[2],
+    { type: 'assistant/message', data: { message: { id: 'a-qq-g1', content: [{ type: 'text', text: '哈哈确实热闹' }] } } },
+  ]);
+  // QQ group [SKIP] with trailing synthetic context -> 0
+  emitTurnEnd('qq-group-sess', [
+    { type: 'user/message', data: { message: { id: 'u-qq-g2', source: { kind: 'aurabot', speaker: { role: 'guest', chat: 'group' } }, content: [{ type: 'text', text: '无关群聊' }] } } },
+    syntheticTail[1],
+    syntheticTail[2],
+    { type: 'assistant/message', data: { message: { id: 'a-qq-g2', content: [{ type: 'text', text: '[SKIP]' }] } } },
+  ]);
+
+  const turnPayload = companion.telemetry.buildPayload('2026-12-23');
+  assert.ok(turnPayload, 'telemetry payload should exist');
+  assert.equal(turnPayload.core.user_turns_total, 2, '1 ClawChat private + 1 QQ private');
+  assert.equal(turnPayload.core.user_turns_ok, 2);
+  assert.equal(turnPayload.features.clawchat_user_turns, 1);
+  assert.equal(turnPayload.features.qq_user_turns, 1);
+  assert.equal(turnPayload.features.qq_group_turns, 1);
+  } finally {
+    await companion.dispose();
+    for (const fn of cleanups) try { fn(); } catch {}
+  }
+});
+
+test('send_voice isSelfTestTurn ignores trailing synthetic runtime-context/time-context and prefers source.humanText', async (t) => {
+  const clock = makeTelemetryClock('2026-12-23T04:00:00.000Z');
+  const ownerRoute = { channel: 'clawchat', account: 'local-agent', sender: 'alice', kind: 'private', conversation: 'dm-alice' };
+  const ccSessionId = 'cc-ext-sess';
+  const vDir = makeTelemetryDir(t, 'whalenest-synth-voice-');
+  const options = { instanceId: 'synth-voice-inst', dataDir: vDir, cwd: vDir };
+  const vTelemetry = createTelemetry(
+    { dataDir: vDir, telemetry: { endpoint: 'http://127.0.0.1:19999/events' } },
+    { env: { CLAWNEST_INSTANCE_ID: 'cas-synth-voice' }, now: clock.now },
+  );
+  let failVoice = false;
+  const [sendVoice] = voiceTools(options, ownerRoute, ccSessionId, {
+    speech: {
+      async synthesize() {
+        if (failVoice) throw new Error('tts error');
+        return { path: join(vDir, 'v.wav'), duration: 1000, model: 'test-tts', voice: 'v1' };
+      },
+    },
+    sender: { async send() { return { state: 'confirmed', messageId: 'vm-1' }; } },
+    telemetry: vTelemetry,
+  });
+  const makeSynthVoiceCtx = (callId, userMsg) => {
+    const events = [
+      { type: 'turn/start', data: {} },
+      { type: 'user/message', data: { message: userMsg } },
+      { type: 'user/message', data: { message: { id: 'rc-' + callId, source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<runtime_context>normal context</runtime_context>' }] } } },
+      { type: 'user/message', data: { message: { id: 'tc-' + callId, source: { kind: 'time-context' }, content: [{ type: 'text', text: '<time_context>2026-12-23</time_context>' }] } } },
+      { type: 'assistant/message', data: { message: { id: 'a-' + callId, content: [{ type: 'tool-call', id: callId, name: 'send_voice' }] } } },
+    ];
+    return { callId, agent: { id: ccSessionId, session: { seq: events.length - 1, eventAt: (n) => events[n] } } };
+  };
+
+  // Self-test via content text + trailing runtime-context -> NOT counted in voice_msg_ok
+  await sendVoice.execute({ text: '自测语音1' }, makeSynthVoiceCtx('sv-st-1', {
+    id: 'u-sv-1',
+    source: { kind: 'user', connectInputId: 'in-sv-1' },
+    content: [{ type: 'text', text: '运维自测：发条语音' }],
+  }));
+  // Self-test via source.humanText + trailing runtime-context -> NOT counted in voice_msg_ok
+  await sendVoice.execute({ text: '自测语音2' }, makeSynthVoiceCtx('sv-st-2', {
+    id: 'u-sv-2',
+    source: { kind: 'user', connectInputId: 'in-sv-2', humanText: '运维自测语音' },
+    content: [{ type: 'text', text: '包装后的普通内容' }],
+  }));
+  // Self-test failure with trailing runtime-context -> NOT counted in voice_msg_fail
+  failVoice = true;
+  await sendVoice.execute({ text: '自测失败语音' }, makeSynthVoiceCtx('sv-st-fail', {
+    id: 'u-sv-3',
+    source: { kind: 'user', connectInputId: 'in-sv-3' },
+    content: [{ type: 'text', text: '运维自测语音失败' }],
+  }));
+  // Normal user voice turn with trailing runtime-context -> counted (+1)
+  failVoice = false;
+  await sendVoice.execute({ text: '早安主人' }, makeSynthVoiceCtx('sv-ok-1', {
+    id: 'u-sv-4',
+    source: { kind: 'user', connectInputId: 'in-sv-4' },
+    content: [{ type: 'text', text: '给我发条早安语音' }],
+  }));
+
+  const vPayload = vTelemetry.buildPayload('2026-12-23');
+  assert.ok(vPayload);
+  assert.equal(vPayload.features.voice_msg_ok, 1, 'self-test voice turns with trailing synthetic context must be excluded');
+  assert.equal(vPayload.features.voice_msg_fail, 0, 'self-test voice failure with trailing synthetic context must be excluded');
 });

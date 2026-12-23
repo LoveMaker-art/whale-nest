@@ -945,3 +945,32 @@ test('v1.5.2-rc3 fix 1&2: connect wakes on-demand SnowLuma gateway even when tok
     assert.ok(Date.now()-startedAt<1000,'close() must abort wake polling immediately instead of waiting wakePollIntervalMs');
   }
 });
+
+test('companion_qq tool filters user/message by source.kind===user and skips trailing runtime-context/time-context',async t=>{
+  const f=fixture(t),{config}=await loginServer(t);
+  f.options.qq={enabled:false,gateway:config};
+  let observedActor=null;
+  const manager=createQQConnection(f.options,{
+    configPath:f.configPath,
+    getNative:()=>f.native,
+    mediaSender:(actor)=>{
+      observedActor=actor;
+      return {send:async()=>({state:'confirmed',messageId:'qr-msg-synth'})};
+    },
+  });
+  t.after(()=>manager.close());
+  const route=f.actor().route;
+  const tool=manager.tool(route,'cc-session');
+  const events=[
+    {type:'turn/start',data:{}},
+    {type:'user/message',data:{message:{id:'u-real',source:{kind:'user',connectInputId:'in-real'},content:[{type:'text',text:'帮我连接QQ'}]}}},
+    {type:'user/message',data:{message:{id:'u-rc',source:{kind:'runtime-context'},content:[{type:'text',text:'<runtime_context>合成上下文</runtime_context>'}]}}},
+    {type:'user/message',data:{message:{id:'u-tc',source:{kind:'time-context'},content:[{type:'text',text:'<time_context>2026-12-23</time_context>'}]}}},
+    {type:'assistant/message',data:{message:{id:'a-call',content:[{type:'tool-call',id:'call-qq-1',name:'companion_qq'}]}}},
+  ];
+  const exec={callId:'call-qq-1',agent:{id:'cc-session',session:{id:'cc-session',seq:events.length-1,eventAt:n=>events[n]}}};
+  const res=await tool.execute({action:'start_login'},exec);
+  assert.equal(res.qrDelivery,'delivered');
+  assert.ok(observedActor,'mediaSender should observe actor from companion_qq tool');
+  assert.equal(observedActor.text,'帮我连接QQ','companion_qq must read real owner user text instead of trailing synthetic context');
+});
